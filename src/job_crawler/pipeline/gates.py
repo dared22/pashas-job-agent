@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -111,15 +112,28 @@ def hard_gate(
 
     max_years = gates.max_years_required
     years_required = job.get("years_required")
+    parsed_years_required = False
     if years_required is not None and not isinstance(years_required, bool):
         try:
-            years_val = float(years_required)
-            if (max_years == 0 and years_val > 0) or (max_years > 0 and years_val >= max_years):
-                return f"experience_{max_years}_plus"
-        except (TypeError, ValueError):
-            pass
+            years_val: float | None = float(years_required)
+        except (OverflowError, TypeError, ValueError):
+            years_val = None
+        if years_val is not None:
+            if legacy_mode:
+                if (max_years == 0 and years_val > 0) or (max_years > 0 and years_val >= max_years):
+                    return f"experience_{max_years}_plus"
+            elif math.isfinite(years_val) and years_val >= 0:
+                if (max_years == 0 and years_val > 0) or (max_years > 0 and years_val >= max_years):
+                    return f"experience_{max_years}_plus"
+                parsed_years_required = True
 
-    if "preferred" not in text:
+    jev_exceeds_raw = None if legacy_mode else job.get("jev_exceeds_max_years")
+    jev_exceeds = jev_exceeds_raw if isinstance(jev_exceeds_raw, bool) else None
+    if jev_exceeds is True and not parsed_years_required:
+        return f"experience_{max_years}_plus"
+
+    skip_years_regex = (not legacy_mode) and (jev_exceeds is False)
+    if not skip_years_regex and "preferred" not in text:
         text_threshold = 1 if max_years == 0 else max_years
         for match in _YEARS_TEXT_RE.finditer(text):
             years_mentioned = int(match.group(1))

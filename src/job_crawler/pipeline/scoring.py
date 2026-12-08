@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
@@ -136,6 +137,31 @@ def score_job_details(
     if posted_at:
         age = max(0, (now_utc - posted_at).days)
         score += 5 if age <= 14 else 3 if age <= 28 else 0
+
+    if not legacy_mode:
+        raw_fit = job.get("jev_fit_score")
+        if (
+            raw_fit is not None
+            and not isinstance(raw_fit, bool)
+            and isinstance(raw_fit, (int, float))
+        ):
+            try:
+                fit_val = float(raw_fit)
+            except (OverflowError, ValueError):
+                fit_val = math.nan
+            if math.isfinite(fit_val) and 1.0 <= fit_val <= 5.0:
+                delta = fit_val - 3.0
+                if delta > 0:
+                    fit_adj = round((delta / 2.0) * profile.jev.scoring_bonus_max)
+                elif delta < 0:
+                    fit_adj = -round(((-delta) / 2.0) * profile.jev.scoring_penalty_max)
+                else:
+                    fit_adj = 0
+                score += fit_adj
+                if fit_adj > 0 and fit_val >= 3.8:
+                    fit_label = f"semantic fit {fit_val:.1f}/5"
+                    if fit_label not in signals:
+                        signals.append(fit_label)
 
     adjustment = job.get("manual_score_adjustment", 0)
     try:

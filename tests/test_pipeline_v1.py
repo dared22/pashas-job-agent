@@ -1018,3 +1018,91 @@ def test_hard_gate_uses_oslo_calendar_date_for_finn_date_only_deadline() -> None
         now=datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc),
     )
     assert expired.artifact.selected_urls == ()
+
+
+def test_jev_hard_gates_years_override_and_legacy_isolation() -> None:
+    profile = custom_profile()  # hard_gates.max_years_required == 3
+
+    # Jev explicitly verified experience does NOT exceed max_years -> suppresses
+    # false positive from "10+ years in business" boilerplate.
+    company_history_job = verified_job(
+        description="Founded over 10+ years ago, we build climate ML models with JAX.",
+        jev_exceeds_max_years=False,
+    ).model_dump()
+    assert hard_gate(company_history_job, NOW, profile) is None
+    # Without Jev signal, regex still catches it as before.
+    no_jev_job = dict(company_history_job, jev_exceeds_max_years=None)
+    assert hard_gate(no_jev_job, NOW, profile) == "experience_3_plus"
+    # Explicit Stage B numeric years_required=4 still rejects even if Jev said False.
+    explicit_years_job = dict(company_history_job, years_required=4)
+    assert hard_gate(explicit_years_job, NOW, profile) == "experience_3_plus"
+    # Explicit Stage B numeric years_required=2 (< 3) overrides Jev True.
+    stage_b_wins_job = verified_job(
+        description="Climate ML engineering role with JAX.",
+        years_required=2,
+        jev_exceeds_max_years=True,
+    ).model_dump()
+    assert hard_gate(stage_b_wins_job, NOW, profile) is None
+    # Negative years_required must NOT override Jev True.
+    negative_years_job = verified_job(
+        description="Climate ML engineering role with JAX.",
+        years_required=-1,
+        jev_exceeds_max_years=True,
+    ).model_dump()
+    assert hard_gate(negative_years_job, NOW, profile) == "experience_3_plus"
+
+    # Jev True rejects even without matching regex phrase in text.
+    jev_too_senior = verified_job(
+        description="Must have extensive multi-decade industry background.",
+        jev_exceeds_max_years=True,
+    ).model_dump()
+    assert hard_gate(jev_too_senior, NOW, profile) == "experience_3_plus"
+    # legacy_mode ignores Jev flags completely and preserves positive-infinity rejection,
+    # whereas Jev-aware mode treats non-finite years_required as invalid Stage B evidence.
+    assert hard_gate(jev_too_senior, NOW, profile, legacy_mode=True) is None
+    legacy_inf_job = dict(jev_too_senior, years_required="inf", jev_exceeds_max_years=False)
+    assert hard_gate(legacy_inf_job, NOW, profile, legacy_mode=True) == "experience_3_plus"
+    assert hard_gate(legacy_inf_job, NOW, profile, legacy_mode=False) is None
+
+    # pure_frontend and nontechnical_pm gates activate cleanly.
+    assert hard_gate(verified_job(pure_frontend=True).model_dump(), NOW, profile) == "pure_frontend"
+    assert hard_gate(verified_job(nontechnical_pm=True).model_dump(), NOW, profile) == "nontechnical_pm"
+
+
+def test_jev_bounded_semantic_scoring_and_malformed_input_safety() -> None:
+    from job_crawler.models.profile import JevConfig
+
+    profile = custom_profile(
+        jev=JevConfig(scoring_bonus_max=10, scoring_penalty_max=8),
+    )
+    base_job = verified_job(
+        description="General graduate role.",
+        skills=(),
+        company="Regular Co",
+        location="Berlin",
+        country="SE",
+        posted_at=None,
+    ).model_dump()
+    base_score, base_signals = score_job(dict(base_job), NOW, profile)
+
+    high_score, high_signals = score_job(dict(base_job, jev_fit_score=5.0), NOW, profile)
+    assert high_score == min(100, base_score + 10)
+    assert "semantic fit 5.0/5" in high_signals
+
+    neutral_score, neutral_signals = score_job(dict(base_job, jev_fit_score=3.0), NOW, profile)
+    assert neutral_score == base_score
+    assert neutral_signals == base_signals
+
+    low_score, low_signals = score_job(dict(base_job, jev_fit_score=1.0), NOW, profile)
+    assert low_score == max(0, base_score - 8)
+    assert not any(s.startswith("semantic fit") for s in low_signals)
+
+    # Malformed / out-of-range / oversized / bool values are safely ignored.
+    for bad in (float("nan"), float("inf"), 0.5, 5.5, True, 10**400, "4.5"):
+        score_bad, _ = score_job(dict(base_job, jev_fit_score=bad), NOW, profile)
+        assert score_bad == base_score
+
+    # legacy_mode completely ignores jev_fit_score.
+    legacy_base, _ = score_job(dict(base_job), NOW, profile, legacy_mode=True)
+    legacy_with_jev, _ = score_job(dict(base_job, jev_fit_score=5.0), NOW, profile, legacy_mode=True)
+    assert legacy_with_jev == legacy_base
