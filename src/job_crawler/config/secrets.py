@@ -14,6 +14,8 @@ from job_crawler.config.paths import AppPaths, expand_user_path, resolve_paths
 
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
+DEFAULT_JEV_MODEL = "typesafe/jev-1.14"
 
 
 def _is_openrouter_url(url: str | None) -> bool:
@@ -35,6 +37,8 @@ class SecretsConfig(BaseModel):
     openrouter_api_key: SecretStr | None = None
     openai_base_url: str | None = None
     openai_model: str = DEFAULT_OPENAI_MODEL
+    jev_model: str | None = None
+    jev_api_url: str | None = None
     brave_api_key: SecretStr | None = None
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
@@ -57,6 +61,11 @@ class SecretsConfig(BaseModel):
     @property
     def has_llm(self) -> bool:
         return self.effective_llm_api_key() is not None
+
+    @property
+    def has_jev(self) -> bool:
+        """Return True when an OpenRouter API key is available for Jev Decisions calls."""
+        return self.effective_jev_api_key() is not None
 
     @property
     def has_brave(self) -> bool:
@@ -89,6 +98,27 @@ class SecretsConfig(BaseModel):
         if self.uses_openrouter:
             return self.get_openrouter_api_key() or self.get_openai_api_key()
         return self.get_openai_api_key()
+
+    def effective_jev_api_key(self) -> str | None:
+        """Return the OpenRouter API key for Jev Decisions calls (never leaks OpenAI keys)."""
+        openrouter_key = self.get_openrouter_api_key()
+        if openrouter_key:
+            return openrouter_key
+        if _is_openrouter_url(self.openai_base_url):
+            return self.get_openai_api_key()
+        return None
+
+    def effective_jev_api_url(self) -> str:
+        """Return the resolved Decisions API endpoint URL for Jev."""
+        return self.jev_api_url or OPENROUTER_DECISIONS_URL
+
+    def effective_jev_model(self, profile_model: str | None = None) -> str:
+        """Return the active Jev decision model slug (env override > profile > default)."""
+        if self.jev_model:
+            return self.jev_model
+        if profile_model and profile_model.strip():
+            return profile_model.strip()
+        return DEFAULT_JEV_MODEL
 
     def effective_llm_provider(self) -> str:
         """Return a short human-readable label for the active LLM provider."""
@@ -194,6 +224,8 @@ def load_secrets(
         "OPENROUTER_API_KEY",
         "OPENAI_BASE_URL",
         "OPENAI_MODEL",
+        "JEV_MODEL",
+        "JEV_API_URL",
         "BRAVE_API_KEY",
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_CHAT_ID",
@@ -206,6 +238,8 @@ def load_secrets(
         openrouter_api_key=_clean_secret(merged.get("OPENROUTER_API_KEY")),
         openai_base_url=_clean_opt(merged.get("OPENAI_BASE_URL")),
         openai_model=_clean_opt(merged.get("OPENAI_MODEL")) or DEFAULT_OPENAI_MODEL,
+        jev_model=_clean_opt(merged.get("JEV_MODEL")),
+        jev_api_url=_clean_opt(merged.get("JEV_API_URL")),
         brave_api_key=_clean_secret(merged.get("BRAVE_API_KEY")),
         telegram_bot_token=_clean_secret(merged.get("TELEGRAM_BOT_TOKEN")),
         telegram_chat_id=_clean_opt(merged.get("TELEGRAM_CHAT_ID")),

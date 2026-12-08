@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from types import MappingProxyType
@@ -250,6 +251,43 @@ class DeliveryConfig(BaseModel):
     default_channel: Literal["terminal", "telegram"] = "terminal"
 
 
+class JevConfig(BaseModel):
+    """Optional OpenRouter Jev System One triage, gating, and semantic-fit settings."""
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = False
+    model: str = "typesafe/jev-1.14"
+    broad_recall: bool = False
+    max_triage_leads: int = Field(default=300, ge=0, le=2000)
+    max_page_fetches: int = Field(default=120, ge=0, le=500)
+    concurrency: int = Field(default=8, ge=1, le=32)
+    reject_threshold: float = Field(default=0.88, ge=0.5, le=1.0)
+    non_english_reject_threshold: float = Field(default=0.95, ge=0.5, le=1.0)
+    min_fit_score_for_stage_b: float = Field(default=2.2, ge=1.0, le=5.0)
+    scoring_bonus_max: int = Field(default=10, ge=0, le=20)
+    scoring_penalty_max: int = Field(default=8, ge=0, le=20)
+
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("jev model must be non-empty")
+        return cleaned
+
+    @field_validator(
+        "reject_threshold",
+        "non_english_reject_threshold",
+        "min_fit_score_for_stage_b",
+    )
+    @classmethod
+    def _validate_finite_float(cls, value: float) -> float:
+        if isinstance(value, bool) or not math.isfinite(value):
+            raise ValueError("jev numeric thresholds must be finite numbers")
+        return float(value)
+
+
 class CandidateProfile(BaseModel):
     """Top-level frozen user profile loaded from profile.yaml."""
 
@@ -267,6 +305,7 @@ class CandidateProfile(BaseModel):
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     coverage: CoverageConfig = Field(default_factory=CoverageConfig)
     delivery: DeliveryConfig = Field(default_factory=DeliveryConfig)
+    jev: JevConfig = Field(default_factory=JevConfig)
 
     @model_validator(mode="after")
     def _validate_unique_tracks(self) -> CandidateProfile:

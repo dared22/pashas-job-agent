@@ -19,9 +19,12 @@ from job_crawler.models.job import (
 )
 from job_crawler.models.llm import (
     CVAnalysisResult,
+    FullTextTriageResult,
     LLMClient,
+    MetadataTriageResult,
     PostingEvidence,
     SuggestedTrack,
+    TriageClient,
 )
 from job_crawler.models.profile import (
     CandidateInfo,
@@ -32,6 +35,7 @@ from job_crawler.models.profile import (
     EmployerTarget,
     GeographyConfig,
     HardGatesConfig,
+    JevConfig,
     LimitsConfig,
     SkillSignal,
     TrackConfig,
@@ -70,13 +74,16 @@ __all__ = [
     "DigestArtifact",
     "EmployerTarget",
     "FinnSourceConfig",
+    "FullTextTriageResult",
     "GeographyConfig",
     "HardGatesConfig",
+    "JevConfig",
     "LLMClient",
     "LedgerRecord",
     "LedgerStatus",
     "LimitsConfig",
     "LinkedInStagingConfig",
+    "MetadataTriageResult",
     "PostingEvidence",
     "RawLead",
     "SelectedJob",
@@ -86,6 +93,7 @@ __all__ = [
     "SourcesConfig",
     "SuggestedTrack",
     "TrackConfig",
+    "TriageClient",
     "VerifiedCandidate",
     "normalize_country_code",
 ]

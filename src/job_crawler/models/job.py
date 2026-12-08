@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from job_crawler.models.profile import normalize_country_code
 from job_crawler.models.source import SourceAttempt
@@ -57,6 +58,9 @@ class VerifiedCandidate(BaseModel):
     pure_frontend: bool | None = None
     nontechnical_pm: bool | None = None
     ml_quant: bool | None = None
+    jev_fit_score: float | None = Field(default=None, ge=1.0, le=5.0)
+    jev_exceeds_max_years: bool | None = None
+    jev_triage_summary: str | None = None
     score: int | None = None
     signals: tuple[str, ...] = ()
     status: LedgerStatus | None = None
@@ -68,6 +72,15 @@ class VerifiedCandidate(BaseModel):
     @classmethod
     def _validate_country(cls, value: str) -> str:
         return normalize_country_code(value, strict=True)
+
+    @field_validator("jev_fit_score")
+    @classmethod
+    def _validate_jev_fit_score(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not math.isfinite(value):
+            raise ValueError("jev_fit_score must be a finite number")
+        return float(value)
 
 
 class SelectedJob(BaseModel):
