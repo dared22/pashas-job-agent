@@ -69,8 +69,8 @@ class FinnSourceConfig(BaseModel):
     enabled: bool = False
     country: str = "NO"
     queries: tuple[str, ...] = ()
-    max_queries_per_run: int = Field(default=6, ge=0, le=30)
-    max_pages_per_query: int = Field(default=1, ge=1, le=5)
+    max_queries_per_run: int = Field(default=6, ge=0, le=50)
+    max_pages_per_query: int = Field(default=1, ge=1, le=10)
 
     @field_validator("country")
     @classmethod

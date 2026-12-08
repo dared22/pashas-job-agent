@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +31,19 @@ from job_crawler.extraction.prefilter import (
     load_ledger_states,
     prefilter_leads_detailed,
 )
+from job_crawler.extraction.triage import (
+    TriageResult,
+    effective_triage_threshold,
+    format_jev_triage_summary,
+    run_jev_triage,
+)
 from job_crawler.models.job import VerifiedCandidate
-from job_crawler.models.llm import LLMClient, PostingEvidence
+from job_crawler.models.llm import (
+    FullTextTriageResult,
+    LLMClient,
+    PostingEvidence,
+    TriageClient,
+)
 from job_crawler.models.profile import CandidateProfile
 from job_crawler.models.source import RawLead
 from job_crawler.sources._utils import (
@@ -84,17 +96,36 @@ CRITICAL ANTI-HALLUCINATION RULES:
 
 
 class ExtractionResult(BaseModel):
-    """Combined outcome of Stage A pre-filtering and Stage B verification."""
+    """Combined outcome of Stage A pre-filtering, optional Stage A.5 triage, and Stage B."""
 
     model_config = ConfigDict(frozen=True)
 
     prefilter: PrefilterResult
+    triage: TriageResult | None = None
     candidates: tuple[VerifiedCandidate, ...] = ()
     llm_calls: int = 0
     verified_count: int = 0
     unverified_count: int = 0
     filtered_geography_count: int = 0
     suppressed_unchanged_count: int = 0
+
+
+@dataclass(frozen=True)
+class PreparedLead:
+    """Deterministic pre-LLM preparation result shared by Stage A.5 triage and Stage B."""
+
+    lead: RawLead
+    posting_text: str
+    location_parse_text: str | None
+    resolved_location: str
+    resolved_country: str | None
+    extra_alternate_urls: tuple[str, ...]
+    structured_location: str | None
+    structured_country: str | None
+    text_truncated: bool
+    user_prompt: str = ""
+    terminal_candidate: VerifiedCandidate | None = None
+    fetched_page: bool = False
 
 
 def has_positive_evidence(evidence: PostingEvidence) -> bool:
@@ -370,6 +401,16 @@ def _is_suppressed_after_fetch(
     return False
 
 
+def _prob_to_decisive_bool(prob: float | None, threshold: float) -> bool | None:
+    if prob is None:
+        return None
+    if prob >= threshold:
+        return True
+    if prob <= (1.0 - threshold):
+        return False
+    return None
+
+
 def evidence_to_candidate(
     lead: RawLead,
     posting_text: str,
@@ -383,10 +424,20 @@ def evidence_to_candidate(
     structured_location: str | None = None,
     structured_country: str | None = None,
     location_text: str | None = None,
+    triage: FullTextTriageResult | None = None,
 ) -> VerifiedCandidate:
-    """Convert a RawLead + optional PostingEvidence into a VerifiedCandidate."""
+    """Convert a RawLead + optional PostingEvidence + optional Jev triage into a VerifiedCandidate."""
     cleaned_text = posting_text.strip()
     verified = bool(evidence_verified and cleaned_text)
+
+    triage_thresh = (
+        effective_triage_threshold(
+            profile,
+            detected_non_english=triage.detected_non_english,
+        )
+        if triage is not None
+        else profile.jev.reject_threshold
+    )
 
     valid_tracks = set(profile.track_map())
     lane: str | None = None
@@ -394,6 +445,24 @@ def evidence_to_candidate(
         candidate_lane = evidence.lane.strip().lower()
         if candidate_lane in valid_tracks:
             lane = candidate_lane
+    elif (
+        triage is not None
+        and triage.track is not None
+        and triage.track in valid_tracks
+        and triage.track_confidence is not None
+        and triage.track_confidence >= triage_thresh
+    ):
+        lane = triage.track
+
+    seniority: str | None = evidence.seniority if evidence is not None else None
+    if (
+        seniority is None
+        and triage is not None
+        and triage.seniority not in (None, "unclear")
+        and triage.seniority_confidence is not None
+        and triage.seniority_confidence >= triage_thresh
+    ):
+        seniority = "senior" if triage.seniority == "senior_plus" else triage.seniority
 
     resolved_location, resolved_country = _resolve_verified_location_and_country(
         lead,
@@ -425,10 +494,43 @@ def evidence_to_candidate(
         if evidence is not None and evidence.deadline is not None
         else lead.deadline
     )
-    rolling = (
-        evidence.rolling
-        if evidence is not None and evidence.rolling is not None
-        else lead.rolling
+    if evidence is not None and evidence.rolling is not None:
+        rolling: bool | None = evidence.rolling
+    elif lead.rolling is not None:
+        rolling = lead.rolling
+    elif triage is not None:
+        rolling = _prob_to_decisive_bool(triage.is_rolling_prob, triage_thresh)
+    else:
+        rolling = None
+
+    phd_required = evidence.phd_required if evidence is not None else None
+    if phd_required is None and triage is not None:
+        phd_required = _prob_to_decisive_bool(triage.phd_required_prob, triage_thresh)
+
+    security_clearance = evidence.security_clearance if evidence is not None else None
+    if security_clearance is None and triage is not None:
+        security_clearance = _prob_to_decisive_bool(
+            triage.security_clearance_prob, triage_thresh
+        )
+
+    pure_frontend = (
+        _prob_to_decisive_bool(triage.pure_frontend_prob, triage_thresh)
+        if triage is not None
+        else None
+    )
+    nontechnical_pm = (
+        _prob_to_decisive_bool(triage.nontechnical_pm_prob, triage_thresh)
+        if triage is not None
+        else None
+    )
+    jev_exceeds_max_years = (
+        _prob_to_decisive_bool(triage.exceeds_max_years_prob, triage_thresh)
+        if triage is not None
+        else None
+    )
+    jev_fit_score = triage.profile_fit_score if triage is not None else None
+    jev_triage_summary = (
+        format_jev_triage_summary(triage) or None if triage is not None else None
     )
 
     compensation = evidence.compensation if evidence is not None else None
@@ -458,13 +560,13 @@ def evidence_to_candidate(
         description=cleaned_text,
         skills=evidence.skills if evidence is not None else None,
         lane=lane,
-        seniority=evidence.seniority if evidence is not None else None,
+        seniority=seniority,
         posted_at=lead.posted_at,
         deadline=deadline,
         rolling=rolling,
         open=open_value,
-        phd_required=evidence.phd_required if evidence is not None else None,
-        security_clearance=evidence.security_clearance if evidence is not None else None,
+        phd_required=phd_required,
+        security_clearance=security_clearance,
         years_required=evidence.years_required if evidence is not None else None,
         language_requirement=evidence.language_requirement if evidence is not None else None,
         work_authorization=evidence.work_authorization if evidence is not None else None,
@@ -473,15 +575,19 @@ def evidence_to_candidate(
         compensation_basis=compensation_basis,
         compensation_source_url=compensation_source_url,
         evidence_verified=verified,
+        pure_frontend=pure_frontend,
+        nontechnical_pm=nontechnical_pm,
+        jev_fit_score=jev_fit_score,
+        jev_exceeds_max_years=jev_exceeds_max_years,
+        jev_triage_summary=jev_triage_summary,
         rejection_reason=rejection_reason,
         source_content_hash=source_hash,
     )
 
 
-def extract_lead_evidence(
+def prepare_lead_for_extraction(
     lead: RawLead,
     profile: CandidateProfile,
-    llm_client: LLMClient,
     *,
     http_client: httpx.Client | None = None,
     timeout: float = DEFAULT_HTTP_TIMEOUT,
@@ -490,18 +596,32 @@ def extract_lead_evidence(
     max_prompt_text_chars: int = DEFAULT_MAX_PROMPT_TEXT_CHARS,
     dns_resolver: DNSResolver | None = None,
     ledger_states: Mapping[str, LedgerEntryState] | None = None,
-) -> tuple[VerifiedCandidate, bool]:
-    """Verify a single RawLead and extract PostingEvidence via LLMClient.
-
-    Returns (VerifiedCandidate, llm_invoked).
-    """
+) -> PreparedLead:
+    """Fetch (if needed) and run all deterministic pre-LLM verification checks for one lead."""
     extra_alts: list[str] = []
     text_truncated = False
     structured_location: str | None = None
     structured_country: str | None = None
     location_parse_text: str | None = None
+    fetched_page = False
+
+    def _terminal(candidate: VerifiedCandidate, *, text: str = "", loc: str = "", ctry: str | None = None) -> PreparedLead:
+        return PreparedLead(
+            lead=lead,
+            posting_text=text,
+            location_parse_text=location_parse_text,
+            resolved_location=loc,
+            resolved_country=ctry,
+            extra_alternate_urls=tuple(extra_alts),
+            structured_location=structured_location,
+            structured_country=structured_country,
+            text_truncated=text_truncated,
+            terminal_candidate=candidate,
+            fetched_page=fetched_page,
+        )
 
     if lead.needs_page_fetch:
+        fetched_page = True
         page = fetch_posting_page(
             lead.url,
             client=http_client,
@@ -513,7 +633,7 @@ def extract_lead_evidence(
         structured_location = page.structured_location
         structured_country = page.structured_country
         if not page.ok or not page.text.strip():
-            return (
+            return _terminal(
                 evidence_to_candidate(
                     lead,
                     posting_text="",
@@ -523,15 +643,14 @@ def extract_lead_evidence(
                     forced_open=False if page.is_closed else None,
                     structured_location=structured_location,
                     structured_country=structured_country,
-                ),
-                False,
+                )
             )
         posting_text = page.text
         location_parse_text = page.main_block_text
         text_truncated = page.truncated
 
         if page.is_auth_wall:
-            return (
+            return _terminal(
                 evidence_to_candidate(
                     lead,
                     posting_text="",
@@ -540,8 +659,7 @@ def extract_lead_evidence(
                     evidence_verified=False,
                     structured_location=structured_location,
                     structured_country=structured_country,
-                ),
-                False,
+                )
             )
 
         is_index = is_index_or_listing_page(
@@ -551,7 +669,7 @@ def extract_lead_evidence(
             job_posting_count=page.job_posting_count,
         )
         if is_index:
-            return (
+            return _terminal(
                 evidence_to_candidate(
                     lead,
                     posting_text="",
@@ -560,8 +678,7 @@ def extract_lead_evidence(
                     evidence_verified=False,
                     structured_location=structured_location,
                     structured_country=structured_country,
-                ),
-                False,
+                )
             )
 
         same_redirect = is_same_posting_redirect(
@@ -570,7 +687,7 @@ def extract_lead_evidence(
             structured_url=page.structured_url,
         )
         if not same_redirect:
-            return (
+            return _terminal(
                 evidence_to_candidate(
                     lead,
                     posting_text="",
@@ -580,8 +697,7 @@ def extract_lead_evidence(
                     forced_open=False if page.is_closed else None,
                     structured_location=structured_location,
                     structured_country=structured_country,
-                ),
-                False,
+                )
             )
 
         if page.is_closed:
@@ -590,7 +706,7 @@ def extract_lead_evidence(
                 and canonicalize_url(page.final_url) != canonicalize_url(lead.url)
             ):
                 extra_alts.append(page.final_url)
-            return (
+            return _terminal(
                 evidence_to_candidate(
                     lead,
                     posting_text=posting_text,
@@ -603,7 +719,7 @@ def extract_lead_evidence(
                     structured_country=structured_country,
                     location_text=location_parse_text,
                 ),
-                False,
+                text=posting_text,
             )
 
         if not is_likely_posting_page(
@@ -618,7 +734,7 @@ def extract_lead_evidence(
             structured_url=page.structured_url,
             main_text=page.main_text or posting_text,
         ):
-            return (
+            return _terminal(
                 evidence_to_candidate(
                     lead,
                     posting_text="",
@@ -627,8 +743,7 @@ def extract_lead_evidence(
                     evidence_verified=False,
                     structured_location=structured_location,
                     structured_country=structured_country,
-                ),
-                False,
+                )
             )
 
         # Record redirect destination as an alias ONLY after verifying same posting identity.
@@ -654,7 +769,7 @@ def extract_lead_evidence(
             extra_alts,
             ledger_states,
         ):
-            return (
+            return _terminal(
                 evidence_to_candidate(
                     lead,
                     posting_text=posting_text,
@@ -667,24 +782,25 @@ def extract_lead_evidence(
                     structured_country=structured_country,
                     location_text=location_parse_text,
                 ),
-                False,
+                text=posting_text,
+                loc=resolved_location,
+                ctry=resolved_country,
             )
     else:
         posting_text = (lead.description or "").strip()
         location_parse_text = posting_text
         if not posting_text or detect_auth_wall(posting_text) is not None:
-            return (
+            return _terminal(
                 evidence_to_candidate(
                     lead,
                     posting_text="",
                     evidence=None,
                     profile=profile,
                     evidence_verified=False,
-                ),
-                False,
+                )
             )
         if detect_closed_posting(posting_text) is not None:
-            return (
+            return _terminal(
                 evidence_to_candidate(
                     lead,
                     posting_text=posting_text,
@@ -693,7 +809,7 @@ def extract_lead_evidence(
                     evidence_verified=True,
                     forced_open=False,
                 ),
-                False,
+                text=posting_text,
             )
         resolved_location, resolved_country = _resolve_verified_location_and_country(
             lead,
@@ -704,7 +820,7 @@ def extract_lead_evidence(
         )
 
     if not matches_target_geography(resolved_country, profile):
-        return (
+        return _terminal(
             evidence_to_candidate(
                 lead,
                 posting_text=posting_text,
@@ -717,7 +833,9 @@ def extract_lead_evidence(
                 structured_country=structured_country,
                 location_text=location_parse_text,
             ),
-            False,
+            text=posting_text,
+            loc=resolved_location,
+            ctry=resolved_country,
         )
 
     user_prompt, prompt_truncated = _build_evidence_prompt_with_completeness(
@@ -729,7 +847,7 @@ def extract_lead_evidence(
         resolved_country=resolved_country,
     )
     if text_truncated or prompt_truncated:
-        return (
+        return _terminal(
             evidence_to_candidate(
                 lead,
                 posting_text=posting_text,
@@ -741,13 +859,68 @@ def extract_lead_evidence(
                 structured_country=structured_country,
                 location_text=location_parse_text,
             ),
-            False,
+            text=posting_text,
+            loc=resolved_location,
+            ctry=resolved_country,
         )
+
+    return PreparedLead(
+        lead=lead,
+        posting_text=posting_text,
+        location_parse_text=location_parse_text,
+        resolved_location=resolved_location,
+        resolved_country=resolved_country,
+        extra_alternate_urls=tuple(extra_alts),
+        structured_location=structured_location,
+        structured_country=structured_country,
+        text_truncated=text_truncated,
+        user_prompt=user_prompt,
+        terminal_candidate=None,
+        fetched_page=fetched_page,
+    )
+
+
+def extract_lead_evidence(
+    lead: RawLead,
+    profile: CandidateProfile,
+    llm_client: LLMClient,
+    *,
+    http_client: httpx.Client | None = None,
+    timeout: float = DEFAULT_HTTP_TIMEOUT,
+    max_page_chars: int = DEFAULT_MAX_PAGE_CHARS,
+    max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+    max_prompt_text_chars: int = DEFAULT_MAX_PROMPT_TEXT_CHARS,
+    dns_resolver: DNSResolver | None = None,
+    ledger_states: Mapping[str, LedgerEntryState] | None = None,
+    prepared: PreparedLead | None = None,
+    triage: FullTextTriageResult | None = None,
+) -> tuple[VerifiedCandidate, bool]:
+    """Verify a single RawLead and extract PostingEvidence via LLMClient.
+
+    Returns (VerifiedCandidate, llm_invoked).
+    """
+    prep = (
+        prepared
+        if prepared is not None
+        else prepare_lead_for_extraction(
+            lead,
+            profile,
+            http_client=http_client,
+            timeout=timeout,
+            max_page_chars=max_page_chars,
+            max_response_bytes=max_response_bytes,
+            max_prompt_text_chars=max_prompt_text_chars,
+            dns_resolver=dns_resolver,
+            ledger_states=ledger_states,
+        )
+    )
+    if prep.terminal_candidate is not None:
+        return prep.terminal_candidate, False
 
     try:
         evidence = llm_client.complete_json(
             EVIDENCE_SYSTEM_PROMPT,
-            user_prompt,
+            prep.user_prompt,
             PostingEvidence,
         )
         if not isinstance(evidence, PostingEvidence):
@@ -755,41 +928,43 @@ def extract_lead_evidence(
     except Exception:
         return (
             evidence_to_candidate(
-                lead,
-                posting_text=posting_text,
+                prep.lead,
+                posting_text=prep.posting_text,
                 evidence=None,
                 profile=profile,
                 evidence_verified=False,
-                extra_alternate_urls=extra_alts,
-                structured_location=structured_location,
-                structured_country=structured_country,
-                location_text=location_parse_text,
+                extra_alternate_urls=prep.extra_alternate_urls,
+                structured_location=prep.structured_location,
+                structured_country=prep.structured_country,
+                location_text=prep.location_parse_text,
+                triage=triage,
             ),
             True,
         )
 
     is_verified = has_positive_evidence(evidence)
     candidate = evidence_to_candidate(
-        lead,
-        posting_text=posting_text,
+        prep.lead,
+        posting_text=prep.posting_text,
         evidence=evidence,
         profile=profile,
         evidence_verified=is_verified,
-        extra_alternate_urls=extra_alts,
-        structured_location=structured_location,
-        structured_country=structured_country,
-        location_text=location_parse_text,
+        extra_alternate_urls=prep.extra_alternate_urls,
+        structured_location=prep.structured_location,
+        structured_country=prep.structured_country,
+        location_text=prep.location_parse_text,
+        triage=triage,
     )
     # Post-LLM v2 hash check: catches unchanged postings whose deadline was learned
     # during extraction rather than present in discovery metadata.
     if (
-        not text_truncated
+        not prep.text_truncated
         and evidence.deadline is not None
         and _is_suppressed_after_fetch(
-            lead,
-            posting_text,
+            prep.lead,
+            prep.posting_text,
             candidate.location,
-            extra_alts,
+            prep.extra_alternate_urls,
             ledger_states,
             resolved_deadline=candidate.deadline,
         )
@@ -868,9 +1043,19 @@ def run_extraction_pipeline(
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     max_prompt_text_chars: int = DEFAULT_MAX_PROMPT_TEXT_CHARS,
     dns_resolver: DNSResolver | None = None,
+    triage_client: TriageClient | None = None,
+    broad_recall: bool | None = None,
+    max_triage_leads: int | None = None,
 ) -> ExtractionResult:
-    """Run Stage A deterministic pre-filtering followed by Stage B verification."""
+    """Run Stage A pre-filtering, optional Stage A.5 Jev triage, and Stage B verification."""
     budget = effective_extraction_limit(profile, max_extractions)
+    use_triage = triage_client is not None
+    effective_broad = profile.jev.broad_recall if broad_recall is None else broad_recall
+    triage_cap: int | None = None
+    if use_triage:
+        raw_cap = profile.jev.max_triage_leads if max_triage_leads is None else max_triage_leads
+        triage_cap = 0 if budget == 0 else max(0, int(raw_cap))
+
     prefilter = prefilter_leads_detailed(
         leads,
         profile,
@@ -879,6 +1064,8 @@ def run_extraction_pipeline(
         legacy_seen_path=legacy_seen_path,
         suppressed_urls=suppressed_urls,
         max_extractions=budget,
+        broad_recall=effective_broad,
+        shortlist_limit=triage_cap,
     )
 
     ledger_states: dict[str, LedgerEntryState] = {}
@@ -893,7 +1080,35 @@ def run_extraction_pipeline(
     llm_calls = 0
     filtered_geography_count = 0
     suppressed_unchanged_count = 0
-    for lead in prefilter.shortlist:
+    triage_result: TriageResult | None = None
+    stage_b_inputs: list[
+        tuple[RawLead, PreparedLead | None, FullTextTriageResult | None]
+    ] = []
+
+    if triage_client is not None and budget > 0 and prefilter.shortlist:
+        triage_result = run_jev_triage(
+            prefilter.shortlist,
+            profile,
+            triage_client,
+            http_client=http_client,
+            timeout=timeout,
+            max_page_chars=max_page_chars,
+            max_response_bytes=max_response_bytes,
+            max_prompt_text_chars=max_prompt_text_chars,
+            dns_resolver=dns_resolver,
+            ledger_states=ledger_states,
+        )
+        filtered_geography_count += triage_result.filtered_geography_count
+        suppressed_unchanged_count += triage_result.suppressed_unchanged_count
+        candidates.extend(triage_result.immediate_candidates)
+        for triaged in triage_result.survivors:
+            prep = triaged.prepared
+            assert isinstance(prep, PreparedLead)
+            stage_b_inputs.append((triaged.lead, prep, triaged.triage))
+    elif triage_client is None:
+        stage_b_inputs = [(lead, None, None) for lead in prefilter.shortlist]
+
+    for lead, prep, triage_info in stage_b_inputs:
         if llm_calls >= budget:
             break
         candidate, used_llm = extract_lead_evidence(
@@ -907,6 +1122,8 @@ def run_extraction_pipeline(
             max_prompt_text_chars=max_prompt_text_chars,
             dns_resolver=dns_resolver,
             ledger_states=ledger_states,
+            prepared=prep,
+            triage=triage_info,
         )
         if used_llm:
             llm_calls += 1
@@ -922,6 +1139,7 @@ def run_extraction_pipeline(
     unverified_count = len(candidates) - verified_count
     return ExtractionResult(
         prefilter=prefilter,
+        triage=triage_result,
         candidates=tuple(candidates),
         llm_calls=llm_calls,
         verified_count=verified_count,

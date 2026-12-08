@@ -95,11 +95,15 @@ def _resolve_doc_url(doc: dict[str, Any]) -> str | None:
 def build_finn_queries(
     profile: CandidateProfile,
     config: FinnSourceConfig,
+    *,
+    broad_recall: bool | None = None,
 ) -> list[str]:
     """Build bounded deduplicated search queries for FINN.no."""
     limit = config.max_queries_per_run
     if limit <= 0:
         return []
+
+    use_broad = profile.jev.broad_recall if broad_recall is None else broad_recall
 
     raw_candidates: list[str] = []
     if config.queries:
@@ -109,6 +113,9 @@ def build_finn_queries(
             raw_candidates.extend(track.search_queries)
         for track in profile.tracks:
             raw_candidates.extend(track.title_keywords)
+        if use_broad:
+            for track in profile.tracks:
+                raw_candidates.extend(track.body_keywords)
         for track in profile.tracks:
             raw_candidates.append(track.name)
 

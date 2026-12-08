@@ -55,10 +55,14 @@ class PlannedQuery:
 def build_brave_queries(
     profile: CandidateProfile,
     max_queries: int,
+    *,
+    broad_recall: bool | None = None,
 ) -> list[PlannedQuery]:
     """Build bounded, round-robin search queries from active tracks and primary countries."""
     if max_queries <= 0:
         return []
+
+    use_broad = profile.jev.broad_recall if broad_recall is None else broad_recall
 
     countries = profile.geography.primary_countries
     if not countries:
@@ -67,6 +71,11 @@ def build_brave_queries(
     per_track_terms: list[tuple[str, list[str]]] = []
     for track in profile.tracks:
         terms = [clean_text(q) for q in track.search_queries if clean_text(q)]
+        if use_broad:
+            for extra in (*track.title_keywords, *track.body_keywords):
+                cleaned_extra = clean_text(extra)
+                if cleaned_extra and cleaned_extra.lower() not in {t.lower() for t in terms}:
+                    terms.append(cleaned_extra)
         if not terms:
             terms = [clean_text(k) for k in track.title_keywords if clean_text(k)]
         if not terms:

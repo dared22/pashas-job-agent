@@ -57,6 +57,7 @@ class PrefilterResult(BaseModel):
     filtered_country_count: int = 0
     filtered_senior_count: int = 0
     filtered_keyword_count: int = 0
+    relaxed_keyword_count: int = 0
     truncated_count: int = 0
 
 
@@ -413,6 +414,8 @@ def prefilter_leads_detailed(
     legacy_seen_path: Path | None = None,
     suppressed_urls: set[str] | frozenset[str] | None = None,
     max_extractions: int | None = None,
+    broad_recall: bool = False,
+    shortlist_limit: int | None = None,
 ) -> PrefilterResult:
     """Run Stage A deterministic pre-filtering with detailed rejection statistics."""
     ledger_states: dict[str, LedgerEntryState] = {}
@@ -491,6 +494,7 @@ def prefilter_leads_detailed(
     filtered_country_count = 0
     filtered_senior_count = 0
     filtered_keyword_count = 0
+    relaxed_keyword_count = 0
 
     ranked_survivors: list[tuple[tuple[int, int, int, int, int, int], str, RawLead]] = []
 
@@ -535,8 +539,11 @@ def prefilter_leads_detailed(
             lead, track_terms, skill_terms
         )
         if total_track_hits == 0:
-            filtered_keyword_count += 1
-            continue
+            if broad_recall:
+                relaxed_keyword_count += 1
+            else:
+                filtered_keyword_count += 1
+                continue
 
         normalized_lead = (
             lead.model_copy(update={"country": effective_country})
@@ -557,7 +564,10 @@ def prefilter_leads_detailed(
 
     ranked_survivors.sort(key=lambda item: (tuple(-x for x in item[0]), item[1]))
 
-    limit = effective_extraction_limit(profile, max_extractions)
+    if shortlist_limit is not None:
+        limit = max(0, int(shortlist_limit))
+    else:
+        limit = effective_extraction_limit(profile, max_extractions)
     shortlist = tuple(item[2] for item in ranked_survivors[:limit])
     truncated_count = max(0, len(ranked_survivors) - len(shortlist))
 
@@ -570,6 +580,7 @@ def prefilter_leads_detailed(
         filtered_country_count=filtered_country_count,
         filtered_senior_count=filtered_senior_count,
         filtered_keyword_count=filtered_keyword_count,
+        relaxed_keyword_count=relaxed_keyword_count,
         truncated_count=truncated_count,
     )
 
@@ -583,6 +594,8 @@ def prefilter_leads(
     legacy_seen_path: Path | None = None,
     suppressed_urls: set[str] | frozenset[str] | None = None,
     max_extractions: int | None = None,
+    broad_recall: bool = False,
+    shortlist_limit: int | None = None,
 ) -> list[RawLead]:
     """Run Stage A deterministic pre-filtering and return the capped shortlist."""
     result = prefilter_leads_detailed(
@@ -593,5 +606,7 @@ def prefilter_leads(
         legacy_seen_path=legacy_seen_path,
         suppressed_urls=suppressed_urls,
         max_extractions=max_extractions,
+        broad_recall=broad_recall,
+        shortlist_limit=shortlist_limit,
     )
     return list(result.shortlist)

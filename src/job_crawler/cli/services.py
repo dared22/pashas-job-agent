@@ -40,14 +40,14 @@ from job_crawler.delivery import (
 )
 from job_crawler.delivery.store import _fsync_directory, _interprocess_lock
 from job_crawler.extraction import run_extraction_pipeline
-from job_crawler.llm import OpenAICompatClient
+from job_crawler.llm import OpenAICompatClient, OpenRouterJevClient
 from job_crawler.llm.openai_client import (
     _resolve_effective_base_url,
     _validate_and_split_base_url,
 )
 from job_crawler.models.delivery import DeliveryChannelType, DeliveryRecord, DeliveryResult
 from job_crawler.models.job import LedgerRecord
-from job_crawler.models.llm import LLMClient
+from job_crawler.models.llm import LLMClient, TriageClient
 from job_crawler.models.profile import CandidateProfile
 from job_crawler.models.source import SourcesConfig
 from job_crawler.onboarding import run_onboarding_wizard
@@ -65,6 +65,7 @@ from job_crawler.sources import (
 )
 
 LLMClientFactory = Callable[[SecretsConfig], LLMClient]
+TriageClientFactory = Callable[[SecretsConfig, CandidateProfile], TriageClient | None]
 HTTPClientFactory = Callable[[], httpx.Client | None]
 TelegramChannelFactory = Callable[[SecretsConfig, DeliveryStore], DeliveryChannel]
 NowFactory = Callable[[], datetime]
@@ -75,6 +76,18 @@ _DEFAULT_LINKEDIN_STAGING_PATH = Path("state/linkedin_candidates.json")
 
 def _default_llm_client_factory(secrets: SecretsConfig) -> LLMClient:
     return OpenAICompatClient.from_secrets(secrets)
+
+
+def _default_triage_client_factory(
+    secrets: SecretsConfig,
+    profile: CandidateProfile,
+) -> TriageClient | None:
+    if not secrets.has_jev:
+        return None
+    return OpenRouterJevClient.from_secrets(
+        secrets,
+        profile_model=profile.jev.model,
+    )
 
 
 def _default_telegram_channel_factory(
@@ -94,9 +107,10 @@ def _default_now() -> datetime:
 
 @dataclass(frozen=True)
 class RuntimeFactories:
-    """Injectable runtime factories for LLM, HTTP, Telegram, and clock dependencies."""
+    """Injectable runtime factories for LLM, Jev triage, HTTP, Telegram, and clock dependencies."""
 
     llm_client_factory: LLMClientFactory = _default_llm_client_factory
+    triage_client_factory: TriageClientFactory = _default_triage_client_factory
     discovery_http_client_factory: HTTPClientFactory = lambda: None
     extraction_http_client_factory: HTTPClientFactory = lambda: None
     telegram_channel_factory: TelegramChannelFactory = _default_telegram_channel_factory
@@ -413,6 +427,11 @@ def _handle_run(
     discovery_client = factories.discovery_http_client_factory()
     extraction_client = factories.extraction_http_client_factory()
     llm_client = factories.llm_client_factory(cli_ctx.secrets)
+    triage_client: TriageClient | None = (
+        factories.triage_client_factory(cli_ctx.secrets, profile)
+        if profile.jev.enabled
+        else None
+    )
     linkedin_base_dir = _resolve_linkedin_base_dir(sources_cfg, cli_ctx.paths.state_dir)
 
     try:
@@ -432,8 +451,10 @@ def _handle_run(
             legacy_seen_path=cli_ctx.paths.legacy_seen_path,
             http_client=extraction_client,
             max_extractions=options.max_extractions,
+            triage_client=triage_client,
         )
     finally:
+        _close_if_closable(triage_client)
         _close_if_closable(llm_client)
         _close_if_closable(discovery_client)
         _close_if_closable(extraction_client)
@@ -831,5 +852,6 @@ __all__ = [
     "NowFactory",
     "RuntimeFactories",
     "TelegramChannelFactory",
+    "TriageClientFactory",
     "build_default_services",
 ]
