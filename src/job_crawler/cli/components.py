@@ -64,18 +64,15 @@ def _print_plain(console: Console, text: str) -> None:
     console.print(text, markup=False, highlight=False, emoji=False)
 
 
-def _styled_table(title: str) -> Table:
-    return Table(
-        title=Text(title, style=f"bold {PINK_PRIMARY}"), box=box.ROUNDED,
-        border_style=PINK_PRIMARY, header_style=f"bold {CYAN_ACCENT}", expand=True,
-    )
+def _styled_table(title: str, cols: Sequence[tuple[str, dict[str, Any]]] = ()) -> Table:
+    t = Table(title=Text(title, style=f"bold {PINK_PRIMARY}"), box=box.ROUNDED, border_style=PINK_PRIMARY, header_style=f"bold {CYAN_ACCENT}", expand=True)
+    for hdr, kw in cols:
+        t.add_column(hdr, **kw)
+    return t
 
 
 def _styled_panel(body: Any, *, title: str | None = None, border_style: str = PINK_PRIMARY) -> Panel:
-    return Panel(
-        body, title=Text(title, style=f"bold {border_style}") if title is not None else None,
-        title_align="left", box=box.ROUNDED, border_style=border_style, padding=(0, 1),
-    )
+    return Panel(body, title=Text(title, style=f"bold {border_style}") if title is not None else None, title_align="left", box=box.ROUNDED, border_style=border_style, padding=(0, 1))
 
 
 @contextmanager
@@ -135,13 +132,10 @@ def render_message_panel(
 
 def build_doctor_table(checks: Sequence[DoctorCheck]) -> Table:
     """Build an aligned Rich Table for `job-crawler doctor` diagnostics."""
-    table = _styled_table("Environment & Configuration Diagnostics")
-    table.add_column("Check", style="bold", ratio=1)
-    table.add_column("Status", no_wrap=True)
-    table.add_column("Details", ratio=2, overflow="fold")
-    for check in checks:
-        badge, style = _DOCTOR_BADGES[check.status]
-        table.add_row(Text(check.name), Text(badge, style=style), Text(check.detail))
+    table = _styled_table("Environment & Configuration Diagnostics", (("Check", {"style": "bold", "ratio": 1}), ("Status", {"no_wrap": True}), ("Details", {"ratio": 2, "overflow": "fold"})))
+    for c in checks:
+        badge, style = _DOCTOR_BADGES[c.status]
+        table.add_row(Text(c.name), Text(badge, style=style), Text(c.detail))
     return table
 
 
@@ -149,26 +143,19 @@ def render_doctor_checks(console: Console, checks: Sequence[DoctorCheck], *, pla
     """Render doctor checks as a styled table or clean plain-text lines."""
     if _resolve_plain(console, plain):
         _print_plain(console, "\n".join(["Diagnostics:", *(f"[{c.status.upper()}] {c.name}: {c.detail}" for c in checks)]))
-        return
-    console.print(build_doctor_table(checks))
+    else:
+        console.print(build_doctor_table(checks))
 
 
 def build_source_health_table(attempts: Sequence[SourceAttempt]) -> Table:
     """Build an aligned Rich Table summarizing discovery source attempts."""
-    table = _styled_table("Source Health")
-    table.add_column("Source", style=CYAN_ACCENT, no_wrap=True)
-    table.add_column("Country", no_wrap=True)
-    table.add_column("Status", no_wrap=True)
-    table.add_column("Fetched", justify="right", no_wrap=True)
-    table.add_column("New", justify="right", no_wrap=True)
-    table.add_column("Notes", ratio=1)
+    table = _styled_table("Source Health", (
+        ("Source", {"style": CYAN_ACCENT, "no_wrap": True}), ("Country", {"no_wrap": True}), ("Status", {"no_wrap": True}),
+        ("Fetched", {"justify": "right", "no_wrap": True}), ("New", {"justify": "right", "no_wrap": True}), ("Notes", {"ratio": 1}),
+    ))
     for a in attempts:
         label, style = _SOURCE_STATUS_STYLES[a.status]
-        table.add_row(
-            Text(a.id, style=CYAN_ACCENT), Text(a.country), Text(label, style=style),
-            Text(str(a.fetched_count)), Text(str(a.new_count)),
-            Text(a.warning or "", style=AMBER_WARNING if a.warning else MUTED_GRAY),
-        )
+        table.add_row(Text(a.id, style=CYAN_ACCENT), Text(a.country), Text(label, style=style), Text(str(a.fetched_count)), Text(str(a.new_count)), Text(a.warning or "", style=AMBER_WARNING if a.warning else MUTED_GRAY))
     return table
 
 
@@ -176,20 +163,12 @@ def render_source_health(console: Console, attempts: Sequence[SourceAttempt], *,
     """Render discovery source health in rich or plain mode."""
     use_plain = _resolve_plain(console, plain)
     if not attempts:
-        if use_plain:
-            _print_plain(console, "Source Health: no sources queried.")
-        else:
-            render_message_panel(console, "Source Health", "No sources were queried during this run.", level="info", plain=False)
+        _print_plain(console, "Source Health: no sources queried.") if use_plain else render_message_panel(console, "Source Health", "No sources were queried during this run.", level="info", plain=False)
         return
     if use_plain:
-        lines = ["Source Health:"] + [
-            f"- {a.id} [{a.country}]: {a.status} (fetched={a.fetched_count}, new={a.new_count})"
-            + (f" ({a.warning})" if a.warning else "")
-            for a in attempts
-        ]
-        _print_plain(console, "\n".join(lines))
-        return
-    console.print(build_source_health_table(attempts))
+        _print_plain(console, "\n".join(["Source Health:", *(f"- {a.id} [{a.country}]: {a.status} (fetched={a.fetched_count}, new={a.new_count}){f' ({a.warning})' if a.warning else ''}" for a in attempts)]))
+    else:
+        console.print(build_source_health_table(attempts))
 
 
 def _resolve_track_label(lane: str, tracks: Mapping[str, TrackConfig] | None) -> str:
@@ -198,46 +177,28 @@ def _resolve_track_label(lane: str, tracks: Mapping[str, TrackConfig] | None) ->
 
 def build_match_summary_table(jobs: Sequence[SelectedJob], tracks: Mapping[str, TrackConfig] | None = None) -> Table:
     """Build an aligned Rich Table summarizing ranked post-run matches."""
-    table = _styled_table(f"Matched Roles ({len(jobs)})")
-    table.add_column("#", justify="right", style=MUTED_GRAY, no_wrap=True)
-    table.add_column("Score", justify="right", style=f"bold {PINK_PRIMARY}", no_wrap=True)
-    table.add_column("Track", style=f"bold {ORCHID_ACCENT}", no_wrap=True)
-    table.add_column("Company", style="bold")
-    table.add_column("Role", ratio=1)
-    table.add_column("Country", no_wrap=True)
-    table.add_column("Level", style=MUTED_GRAY, no_wrap=True)
-    for idx, job in enumerate(jobs, start=1):
-        table.add_row(
-            Text(str(idx)), Text(str(job.score), style=f"bold {PINK_PRIMARY}"),
-            Text(_resolve_track_label(job.lane, tracks), style=f"bold {ORCHID_ACCENT}"),
-            Text(job.company or "Unknown"), Text(job.title), Text(job.country), Text(job.seniority),
-        )
+    table = _styled_table(f"Matched Roles ({len(jobs)})", (
+        ("#", {"justify": "right", "style": MUTED_GRAY, "no_wrap": True}), ("Score", {"justify": "right", "style": f"bold {PINK_PRIMARY}", "no_wrap": True}),
+        ("Track", {"style": f"bold {ORCHID_ACCENT}", "no_wrap": True}), ("Company", {"style": "bold"}), ("Role", {"ratio": 1}),
+        ("Country", {"no_wrap": True}), ("Level", {"style": MUTED_GRAY, "no_wrap": True}),
+    ))
+    for idx, j in enumerate(jobs, start=1):
+        table.add_row(Text(str(idx)), Text(str(j.score), style=f"bold {PINK_PRIMARY}"), Text(_resolve_track_label(j.lane, tracks), style=f"bold {ORCHID_ACCENT}"), Text(j.company or "Unknown"), Text(j.title), Text(j.country), Text(j.seniority))
     return table
 
 
-def render_match_summary(
-    console: Console, artifact: DigestArtifact,
-    *, profile: CandidateProfile | None = None, plain: bool | None = None,
-) -> None:
+def render_match_summary(console: Console, artifact: DigestArtifact, *, profile: CandidateProfile | None = None, plain: bool | None = None) -> None:
     """Render post-run match summary and any coverage warnings."""
-    use_plain = _resolve_plain(console, plain)
-    tracks = profile.track_map() if profile is not None else None
+    use_plain, tracks = _resolve_plain(console, plain), (profile.track_map() if profile is not None else None)
     for warning in artifact.coverage_warnings:
         render_message_panel(console, "Coverage Warning", warning, level="warning", plain=use_plain)
     if not artifact.selected_jobs:
-        if use_plain:
-            _print_plain(console, f"Matched Roles: 0 (generated {artifact.generated_at})")
-        else:
-            render_message_panel(console, "Matched Roles", f"No new eligible roles selected (generated {artifact.generated_at}).", level="info", plain=False)
+        _print_plain(console, f"Matched Roles: 0 (generated {artifact.generated_at})") if use_plain else render_message_panel(console, "Matched Roles", f"No new eligible roles selected (generated {artifact.generated_at}).", level="info", plain=False)
         return
     if use_plain:
-        lines = [f"Matched Roles ({len(artifact.selected_jobs)}) — generated {artifact.generated_at}:"] + [
-            f"{i}. [{j.score}] {j.company or 'Unknown'} — {j.title} ({_resolve_track_label(j.lane, tracks)} | {j.country} | {j.seniority})"
-            for i, j in enumerate(artifact.selected_jobs, start=1)
-        ]
-        _print_plain(console, "\n".join(lines))
-        return
-    console.print(build_match_summary_table(artifact.selected_jobs, tracks=tracks))
+        _print_plain(console, "\n".join([f"Matched Roles ({len(artifact.selected_jobs)}) — generated {artifact.generated_at}:", *(f"{i}. [{j.score}] {j.company or 'Unknown'} — {j.title} ({_resolve_track_label(j.lane, tracks)} | {j.country} | {j.seniority})" for i, j in enumerate(artifact.selected_jobs, start=1))]))
+    else:
+        console.print(build_match_summary_table(artifact.selected_jobs, tracks=tracks))
 
 
 def build_job_card(job: SelectedJob, *, rank: int | None = None, track: TrackConfig | None = None) -> Panel:
@@ -283,23 +244,15 @@ def build_job_card(job: SelectedJob, *, rank: int | None = None, track: TrackCon
 
 def _format_plain_job_card(job: SelectedJob, *, rank: int, track: TrackConfig | None = None) -> str:
     track_label = f"{track.icon} {track.name}" if track is not None else job.lane
-    company = f" — {job.company}" if job.company else ""
     loc = f"{job.location} ({job.country})" if job.location else job.country
+    dl = job.deadline or ("Rolling" if job.rolling else None)
+    comp = f"{job.compensation}{f' ({job.compensation_basis})' if job.compensation_basis else ''}" if job.compensation else None
     lines = [
-        f"{rank}. {job.title}{company}",
+        f"{rank}. {job.title}{f' — {job.company}' if job.company else ''}",
         f"   Track: {track_label} | Score: {job.score} | Level: {job.seniority} | Location: {loc}",
+        *(f"   {k}: {v}" for k, ok, v in (("Why", bool(job.why), job.why), ("Signals", bool(job.signals), ", ".join(job.signals)), ("Deadline", bool(dl), dl), ("Compensation", bool(comp), comp)) if ok),
+        f"   URL: {job.url}",
     ]
-    if job.why:
-        lines.append(f"   Why: {job.why}")
-    if job.signals:
-        lines.append(f"   Signals: {', '.join(job.signals)}")
-    if job.deadline:
-        lines.append(f"   Deadline: {job.deadline}")
-    elif job.rolling:
-        lines.append("   Deadline: Rolling")
-    if job.compensation:
-        lines.append(f"   Compensation: {job.compensation}{f' ({job.compensation_basis})' if job.compensation_basis else ''}")
-    lines.append(f"   URL: {job.url}")
     return "\n".join(lines)
 
 

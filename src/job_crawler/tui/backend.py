@@ -183,18 +183,17 @@ class TUIBackend:
         )
 
     def load_snapshot(self) -> TUIStateSnapshot:
+        def _try_cfg(path: Path, fn: Any) -> tuple[Any, str | None]:
+            if not path.exists():
+                return None, None
+            try:
+                return fn(path), None
+            except ConfigError as exc:
+                return None, str(exc)
+
         secrets = self._load_secrets()
-        profile, profile_err, sources, sources_err = None, None, None, None
-        if self.paths.profile_path.exists():
-            try:
-                profile = load_profile(self.paths.profile_path)
-            except ConfigError as exc:
-                profile_err = str(exc)
-        if self.paths.sources_path.exists():
-            try:
-                sources = load_sources(self.paths.sources_path)
-            except ConfigError as exc:
-                sources_err = str(exc)
+        profile, profile_err = _try_cfg(self.paths.profile_path, load_profile)
+        sources, sources_err = _try_cfg(self.paths.sources_path, load_sources)
         ledger_entries: list[JobEntry] = []
         try:
             raw_jobs = load_ledger(self.paths.ledger_path, self.paths.legacy_seen_path).get("jobs", {})
@@ -325,7 +324,7 @@ class TUIBackend:
                 me_resp.raise_for_status()
                 me_data = me_resp.json()
                 if not me_data.get("ok"):
-                    raise RuntimeError(f"Telegram getMe failed: {_redact_bot_paths_str(str(me_data.get('description') or 'unknown error'))}")
+                    raise RuntimeError(f"Telegram getMe failed: {_redact_tg(str(me_data.get('description') or 'unknown error'), token)}")
                 bot_info = me_data.get("result") or {}
                 bot_username = bot_info.get("username") or bot_info.get("first_name")
                 upd_resp = http.get(f"{DEFAULT_TELEGRAM_API_BASE_URL}/bot{token}/getUpdates", params={"limit": 20})

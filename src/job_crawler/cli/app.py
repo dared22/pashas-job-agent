@@ -11,11 +11,11 @@ import shlex
 import shutil
 import stat
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 from urllib.parse import parse_qsl, urlsplit
 from xml.sax.saxutils import escape as xml_escape
 
@@ -197,31 +197,23 @@ def _argv_plain_flags(args: Sequence[str]) -> tuple[bool, bool]:
         if skip_next:
             skip_next = False
             continue
-        if state == "root":
-            if token == "--":
-                state = "after_root_sep"
-            elif token in _ROOT_VALUE_OPTIONS:
-                skip_next = True
-            elif token == "--plain":
-                has_plain = True
-            elif token == "--no-color":
-                has_no_color = True
-            elif not token.startswith("-") and token in _KNOWN_SUBCOMMANDS:
-                active_sub, state = token, "subcommand"
-        elif state == "after_root_sep":
-            if token in _KNOWN_SUBCOMMANDS:
-                active_sub, state = token, "subcommand"
-            else:
+        if state == "after_root_sep":
+            if token not in _KNOWN_SUBCOMMANDS:
                 break
-        else:
-            if token == "--":
+            active_sub, state = token, "subcommand"
+            continue
+        if token == "--":
+            if state == "subcommand":
                 break
-            if token in _SUBCOMMAND_VALUE_OPTIONS.get(active_sub or "", _ROOT_VALUE_OPTIONS):
-                skip_next = True
-            elif token == "--plain":
-                has_plain = True
-            elif token == "--no-color":
-                has_no_color = True
+            state = "after_root_sep"
+        elif token in (_ROOT_VALUE_OPTIONS if state == "root" else _SUBCOMMAND_VALUE_OPTIONS.get(active_sub or "", _ROOT_VALUE_OPTIONS)):
+            skip_next = True
+        elif token == "--plain":
+            has_plain = True
+        elif token == "--no-color":
+            has_no_color = True
+        elif state == "root" and not token.startswith("-") and token in _KNOWN_SUBCOMMANDS:
+            active_sub, state = token, "subcommand"
     return has_plain, has_no_color
 
 
@@ -385,56 +377,53 @@ def _inspect_openai_endpoint(raw_url: str | None) -> tuple[str | None, str | Non
     """Validate OPENAI_BASE_URL as an HTTP(S) endpoint and return (safe_display, error_msg)."""
     if not raw_url:
         return None, None
+    err = lambda msg: (None, f"Invalid OPENAI_BASE_URL ({msg}).")
     cleaned = raw_url.strip()
     if any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
-        return None, "Invalid OPENAI_BASE_URL (must not contain whitespace or control characters)."
+        return err("must not contain whitespace or control characters")
     try:
         parsed = urlsplit(cleaned)
     except ValueError:
-        return None, "Invalid OPENAI_BASE_URL (malformed URL; must be http(s)://host[:port])."
+        return err("malformed URL; must be http(s)://host[:port]")
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return None, "Invalid OPENAI_BASE_URL (must use http or https with a valid hostname)."
-
-    hostport = parsed.netloc.rsplit("@", 1)[-1]
-    if not hostport:
-        return None, "Invalid OPENAI_BASE_URL (missing hostname)."
+        return err("must use http or https with a valid hostname")
+    if not (hostport := parsed.netloc.rsplit("@", 1)[-1]):
+        return err("missing hostname")
 
     port: int | None = None
     if hostport.startswith("["):
-        close = hostport.find("]")
-        if close == -1:
-            return None, "Invalid OPENAI_BASE_URL (unclosed IPv6 bracket)."
+        if (close := hostport.find("]")) == -1:
+            return err("unclosed IPv6 bracket")
         host, rest = hostport[1:close], hostport[close + 1 :]
         if rest:
             if not rest.startswith(":"):
-                return None, "Invalid OPENAI_BASE_URL (unexpected characters after IPv6 bracket)."
-            port, err = _parse_endpoint_port(rest[1:])
-            if err:
-                return None, err
+                return err("unexpected characters after IPv6 bracket")
+            port, perr = _parse_endpoint_port(rest[1:])
+            if perr:
+                return None, perr
         try:
             addr = ipaddress.ip_address(host)
         except ValueError:
-            return None, "Invalid OPENAI_BASE_URL (invalid IPv6 address inside brackets)."
+            return err("invalid IPv6 address inside brackets")
         if not isinstance(addr, ipaddress.IPv6Address):
-            return None, "Invalid OPENAI_BASE_URL (bracketed host must be an IPv6 address)."
+            return err("bracketed host must be an IPv6 address")
         host_display = f"[{host}]"
     else:
         if "[" in hostport or "]" in hostport:
-            return None, "Invalid OPENAI_BASE_URL (unexpected bracket in hostname)."
+            return err("unexpected bracket in hostname")
         if ":" in hostport:
             if hostport.count(":") > 1:
-                return None, "Invalid OPENAI_BASE_URL (malformed host:port; wrap IPv6 addresses in brackets)."
+                return err("malformed host:port; wrap IPv6 addresses in brackets")
             host, port_str = hostport.split(":", 1)
-            port, err = _parse_endpoint_port(port_str)
-            if err:
-                return None, err
+            port, perr = _parse_endpoint_port(port_str)
+            if perr:
+                return None, perr
         else:
             host = hostport
         valid, is_v6 = _validate_http_hostname(host)
         if not valid or is_v6:
-            return None, "Invalid OPENAI_BASE_URL (hostname is not a valid domain or IP address)."
+            return err("hostname is not a valid domain or IP address")
         host_display = host
-
     return f"{parsed.scheme}://{host_display}{f':{port}' if port is not None else ''}", None
 
 
@@ -480,6 +469,24 @@ def _load_doctor_json(name: str, path: Path, missing_detail: str) -> tuple[Any, 
         return None, DoctorCheck(name, "error", f"Inaccessible or invalid JSON at {path}: {exc}")
 
 
+def _validate_doctor_records(
+    name: str, path: Path, items: Iterable[tuple[str, object]], model_cls: Any,
+    malformed_kind: str, invalid_kind: str, is_flagged: Callable[[Any], bool],
+) -> tuple[int, int, DoctorCheck | None]:
+    total = flagged = 0
+    for label, val in items:
+        if not isinstance(val, dict):
+            return 0, 0, DoctorCheck(name, "error", f"Malformed {malformed_kind} {label} in {path}: expected a JSON object.")
+        try:
+            rec = model_cls.model_validate(val)
+        except ValidationError as exc:
+            msg = exc.errors()[0]["msg"] if exc.errors() else str(exc)
+            return 0, 0, DoctorCheck(name, "error", f"Invalid {invalid_kind} {label} in {path}: {msg}")
+        total += 1
+        flagged += int(is_flagged(rec))
+    return total, flagged, None
+
+
 def _inspect_ledger(path: Path) -> DoctorCheck:
     name = "Ledger (jobs.json)"
     raw, err = _load_doctor_json(name, path, f"Not created yet ({path}); will be initialized on first run.")
@@ -487,20 +494,11 @@ def _inspect_ledger(path: Path) -> DoctorCheck:
         return err
     if not isinstance(raw, dict):
         return DoctorCheck(name, "error", f"Expected a JSON object in {path}.")
-    jobs_map = raw.get("jobs")
-    if not isinstance(jobs_map, dict):
+    if not isinstance(jobs_map := raw.get("jobs"), dict):
         return DoctorCheck(name, "error", f"Expected v2 ledger with a 'jobs' mapping in {path}.")
-    total = pending = 0
-    for key, val in jobs_map.items():
-        if not isinstance(val, dict):
-            return DoctorCheck(name, "error", f"Malformed ledger entry for {key!r} in {path}: expected a JSON object.")
-        try:
-            rec = LedgerRecord.model_validate(val)
-        except ValidationError as exc:
-            msg = exc.errors()[0]["msg"] if exc.errors() else str(exc)
-            return DoctorCheck(name, "error", f"Invalid ledger record for {key!r} in {path}: {msg}")
-        total += 1
-        pending += int(rec.status == "pending_delivery")
+    total, pending, verr = _validate_doctor_records(name, path, ((f"for {k!r}", v) for k, v in jobs_map.items()), LedgerRecord, "ledger entry", "ledger record", lambda r: r.status == "pending_delivery")
+    if verr is not None:
+        return verr
     if pending:
         return DoctorCheck(name, "warn", f"{total} records ({pending} pending_delivery); run 'job-crawler deliver --retry'.")
     return DoctorCheck(name, "ok", f"{total} records loaded from {path}.")
@@ -514,9 +512,7 @@ def _inspect_delivery_store(path: Path) -> DoctorCheck:
     if isinstance(raw, list):
         records: list[object] = raw
     elif isinstance(raw, dict):
-        cand = raw.get("deliveries")
-        if cand is None:
-            cand = raw.get("records")
+        cand = raw.get("deliveries") if raw.get("deliveries") is not None else raw.get("records")
         if isinstance(cand, list):
             records = cand
         elif isinstance(cand, dict):
@@ -525,88 +521,70 @@ def _inspect_delivery_store(path: Path) -> DoctorCheck:
             return DoctorCheck(name, "error", f"Unexpected delivery store structure at {path}.")
     else:
         return DoctorCheck(name, "error", f"Expected a JSON list or object in {path}.")
-
-    incomplete = 0
-    for idx, item in enumerate(records):
-        if not isinstance(item, dict):
-            return DoctorCheck(name, "error", f"Malformed delivery record at index {idx} in {path}: expected a JSON object.")
-        try:
-            rec = DeliveryRecord.model_validate(item)
-        except ValidationError as exc:
-            msg = exc.errors()[0]["msg"] if exc.errors() else str(exc)
-            return DoctorCheck(name, "error", f"Invalid delivery record at index {idx} in {path}: {msg}")
-        incomplete += int(rec.status in {"pending", "partially_sent", "failed"})
-    if incomplete:
-        return DoctorCheck(name, "warn", f"{len(records)} deliveries ({incomplete} pending/partial/failed); run 'job-crawler deliver --retry'.")
-    return DoctorCheck(name, "ok", f"{len(records)} deliveries tracked at {path}.")
+    total, inc, verr = _validate_doctor_records(name, path, ((f"at index {i}", x) for i, x in enumerate(records)), DeliveryRecord, "delivery record", "delivery record", lambda r: r.status in {"pending", "partially_sent", "failed"})
+    if verr is not None:
+        return verr
+    if inc:
+        return DoctorCheck(name, "warn", f"{total} deliveries ({inc} pending/partial/failed); run 'job-crawler deliver --retry'.")
+    return DoctorCheck(name, "ok", f"{total} deliveries tracked at {path}.")
 
 
 def run_builtin_doctor_checks(cli_ctx: CLIContext, *, check_network: bool = False) -> list[DoctorCheck]:
     """Run local configuration, secret-presence, state-store, and optional network checks."""
     checks: list[DoctorCheck] = []
     paths, secrets = cli_ctx.paths, cli_ctx.secrets
+    add = lambda n, s, d: checks.append(DoctorCheck(n, s, d))
 
-    profile: CandidateProfile | None = None
-    try:
-        profile = load_profile(paths.profile_path)
-        countries = ", ".join(profile.all_target_countries()) or "none"
-        checks.append(DoctorCheck(
-            "profile.yaml", "ok",
-            f"{len(profile.tracks)} track(s), countries=[{countries}], default delivery={profile.delivery.default_channel}",
-        ))
-    except ConfigError as exc:
-        detail = f"Missing at {paths.profile_path} — run 'job-crawler init'." if _is_missing_path_error(exc, paths.profile_path) else _redact_secrets(str(exc), secrets)
-        checks.append(DoctorCheck("profile.yaml", "error", detail))
+    def _load_cfg(label: str, path: Path, loader: Any, ok_detail: Callable[[Any], str]) -> Any:
+        try:
+            obj = loader(path)
+            add(label, "ok", ok_detail(obj))
+            return obj
+        except ConfigError as exc:
+            add(label, "error", f"Missing at {path} — run 'job-crawler init'." if _is_missing_path_error(exc, path) else _redact_secrets(str(exc), secrets))
+            return None
 
-    sources: SourcesConfig | None = None
-    try:
-        sources = load_sources(paths.sources_path)
-        enabled = [
-            lbl for flag, lbl in (
-                (sources.bindeleddet.enabled, "bindeleddet"),
-                (sources.finn.enabled, "finn"),
-                (sources.greenhouse.enabled, f"greenhouse({len(sources.greenhouse.boards)})"),
-                (sources.lever.enabled, f"lever({len(sources.lever.boards)})"),
-                (sources.brave_search.enabled, "brave_search"),
-                (sources.linkedin_staging.enabled, "linkedin_staging"),
-            )
-            if flag
-        ]
-        checks.append(DoctorCheck("sources.yaml", "ok", f"Valid ({', '.join(enabled) if enabled else 'none enabled'})."))
-    except ConfigError as exc:
-        detail = f"Missing at {paths.sources_path} — run 'job-crawler init'." if _is_missing_path_error(exc, paths.sources_path) else _redact_secrets(str(exc), secrets)
-        checks.append(DoctorCheck("sources.yaml", "error", detail))
+    profile: CandidateProfile | None = _load_cfg(
+        "profile.yaml", paths.profile_path, load_profile,
+        lambda p: f"{len(p.tracks)} track(s), countries=[{', '.join(p.all_target_countries()) or 'none'}], default delivery={p.delivery.default_channel}",
+    )
+    sources: SourcesConfig | None = _load_cfg(
+        "sources.yaml", paths.sources_path, load_sources,
+        lambda s: "Valid (" + (", ".join(lbl for f, lbl in (
+            (s.bindeleddet.enabled, "bindeleddet"), (s.finn.enabled, "finn"),
+            (s.greenhouse.enabled, f"greenhouse({len(s.greenhouse.boards)})"), (s.lever.enabled, f"lever({len(s.lever.boards)})"),
+            (s.brave_search.enabled, "brave_search"), (s.linkedin_staging.enabled, "linkedin_staging"),
+        ) if f) or "none enabled") + ").",
+    )
 
     existing_env: list[str] = []
     inaccessible_env: list[str] = []
     for env_path in candidate_env_files(paths=paths, env=cli_ctx.env, home=cli_ctx.home):
         try:
-            st = os.stat(env_path)
+            if stat.S_ISREG(os.stat(env_path).st_mode):
+                existing_env.append(str(env_path))
         except FileNotFoundError:
             continue
         except OSError:
             inaccessible_env.append(str(env_path))
-            continue
-        if stat.S_ISREG(st.st_mode):
-            existing_env.append(str(env_path))
     if inaccessible_env:
-        checks.append(DoctorCheck(".env files", "warn", f"Could not inspect {', '.join(inaccessible_env)} (permission error)."))
+        add(".env files", "warn", f"Could not inspect {', '.join(inaccessible_env)} (permission error).")
     elif existing_env:
-        checks.append(DoctorCheck(".env files", "ok", f"Loaded from {', '.join(existing_env)}."))
+        add(".env files", "ok", f"Loaded from {', '.join(existing_env)}.")
     else:
-        checks.append(DoctorCheck(".env files", "skip", "No .env file found (using process environment variables only)."))
+        add(".env files", "skip", "No .env file found (using process environment variables only).")
 
     ep_display, ep_err = _inspect_openai_endpoint(secrets.openai_base_url)
     eff_display, _ = _inspect_openai_endpoint(secrets.effective_llm_base_url())
     if secrets.has_llm:
         key_name = "OPENROUTER_API_KEY" if secrets.uses_openrouter and secrets.has_openrouter else "OPENAI_API_KEY"
         disp = ep_display or eff_display
-        checks.append(DoctorCheck(key_name, "ok", f"Configured (model={secrets.openai_model}{f', endpoint={disp}' if disp else ''})."))
+        add(key_name, "ok", f"Configured (model={secrets.openai_model}{f', endpoint={disp}' if disp else ''}).")
     else:
         key_name = "OPENROUTER_API_KEY" if secrets.uses_openrouter else "OPENAI_API_KEY"
-        checks.append(DoctorCheck(key_name, "error", f"Missing — set {key_name} (or OPENAI_API_KEY) in .env or environment."))
+        add(key_name, "error", f"Missing — set {key_name} (or OPENAI_API_KEY) in .env or environment.")
     if ep_err is not None:
-        checks.append(DoctorCheck("OPENAI_BASE_URL", "error", ep_err))
+        add("OPENAI_BASE_URL", "error", ep_err)
 
     jev_url_err: str | None = None
     if secrets.jev_api_url:
@@ -615,53 +593,47 @@ def run_builtin_doctor_checks(cli_ctx: CLIContext, *, check_network: bool = Fals
             _validate_jev_api_url(secrets.jev_api_url)
         except JevError as exc:
             jev_url_err = str(exc)
-            checks.append(DoctorCheck("JEV_API_URL", "error", jev_url_err))
+            add("JEV_API_URL", "error", jev_url_err)
 
     jev_enabled = profile is not None and profile.jev.enabled
     jev_cap = profile.jev.max_triage_leads if profile is not None else 300
     jev_model = secrets.effective_jev_model(profile.jev.model if profile is not None else None)
     if jev_url_err is not None:
-        checks.append(DoctorCheck("Jev triage (OpenRouter)", "error", "Unavailable — fix invalid JEV_API_URL configuration before enabling Jev."))
+        add("Jev triage (OpenRouter)", "error", "Unavailable — fix invalid JEV_API_URL configuration before enabling Jev.")
     elif secrets.has_jev:
         if jev_cap == 0:
-            checks.append(DoctorCheck("Jev triage (OpenRouter)", "warn", f"Configured (model={jev_model}), but disabled by profile.jev.max_triage_leads=0 (triage requires a positive cap; pass --max-triage N or raise max_triage_leads)."))
+            add("Jev triage (OpenRouter)", "warn", f"Configured (model={jev_model}), but disabled by profile.jev.max_triage_leads=0 (triage requires a positive cap; pass --max-triage N or raise max_triage_leads).")
         else:
             mode = f"enabled in profile, cap={jev_cap}" if jev_enabled else "ready via --jev or profile.jev.enabled"
-            checks.append(DoctorCheck("Jev triage (OpenRouter)", "ok", f"Configured (model={jev_model}, {mode})."))
+            add("Jev triage (OpenRouter)", "ok", f"Configured (model={jev_model}, {mode}).")
     elif jev_enabled and jev_cap > 0:
-        checks.append(DoctorCheck("Jev triage (OpenRouter)", "warn", "profile.jev.enabled is true, but OPENROUTER_API_KEY is not set (triage will be skipped)."))
+        add("Jev triage (OpenRouter)", "warn", "profile.jev.enabled is true, but OPENROUTER_API_KEY is not set (triage will be skipped).")
     else:
-        checks.append(DoctorCheck("Jev triage (OpenRouter)", "skip", "Not configured (optional; set OPENROUTER_API_KEY to enable Jev triage)."))
+        add("Jev triage (OpenRouter)", "skip", "Not configured (optional; set OPENROUTER_API_KEY to enable Jev triage).")
 
-    checks.append(
-        DoctorCheck("BRAVE_API_KEY", "ok", "Configured (web search discovery enabled).")
-        if secrets.has_brave
-        else DoctorCheck("BRAVE_API_KEY", "skip", "Not set (optional; Brave web search will be skipped).")
-    )
+    add("BRAVE_API_KEY", *("ok", "Configured (web search discovery enabled).") if secrets.has_brave else ("skip", "Not set (optional; Brave web search will be skipped)."))
 
     req_tg = profile is not None and profile.delivery.default_channel == "telegram"
     has_tok, has_chat = secrets.telegram_bot_token is not None, bool(secrets.telegram_chat_id)
     if secrets.has_telegram:
-        checks.append(DoctorCheck("Telegram credentials", "ok", "TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are configured."))
+        add("Telegram credentials", "ok", "TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are configured.")
     elif has_tok != has_chat:
-        missing = "TELEGRAM_CHAT_ID" if has_tok else "TELEGRAM_BOT_TOKEN"
-        checks.append(DoctorCheck("Telegram credentials", "error" if req_tg else "warn", f"Incomplete — {missing} is missing."))
+        add("Telegram credentials", "error" if req_tg else "warn", f"Incomplete — {'TELEGRAM_CHAT_ID' if has_tok else 'TELEGRAM_BOT_TOKEN'} is missing.")
     elif req_tg:
-        checks.append(DoctorCheck("Telegram credentials", "error", "Missing — set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID for Telegram delivery."))
+        add("Telegram credentials", "error", "Missing — set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID for Telegram delivery.")
     else:
-        checks.append(DoctorCheck("Telegram credentials", "skip", "Not set (not required when default delivery is terminal)."))
+        add("Telegram credentials", "skip", "Not set (not required when default delivery is terminal).")
 
     checks.extend((_inspect_ledger(paths.ledger_path), _inspect_delivery_store(paths.deliveries_path)))
 
     if check_network:
         if cli_ctx.services.doctor_network_checker is not None:
             try:
-                for item in cli_ctx.services.doctor_network_checker(cli_ctx, profile, sources):
-                    checks.append(DoctorCheck(item.name, item.status, _redact_secrets(item.detail, secrets)))
+                checks.extend(DoctorCheck(i.name, i.status, _redact_secrets(i.detail, secrets)) for i in cli_ctx.services.doctor_network_checker(cli_ctx, profile, sources))
             except Exception as exc:
-                checks.append(DoctorCheck("Network connectivity", "error", f"Network check failed ({type(exc).__name__}): {_redact_secrets(str(exc), secrets)}"))
+                add("Network connectivity", "error", f"Network check failed ({type(exc).__name__}): {_redact_secrets(str(exc), secrets)}")
         else:
-            checks.append(DoctorCheck("Network connectivity", "skip", "Live network check hook is not configured in this build."))
+            add("Network connectivity", "skip", "Live network check hook is not configured in this build.")
     return checks
 
 
@@ -736,19 +708,7 @@ def _quote_cron_shell_arg(value: str) -> str:
     if not value:
         return "''"
     special = {"'": "\"'\"", "\\": "'\\'", "%": r"'\%'"}
-    parts: list[str] = []
-    buf: list[str] = []
-    for ch in value:
-        if ch in special:
-            if buf:
-                parts.append("'" + "".join(buf) + "'")
-                buf.clear()
-            parts.append(special[ch])
-        else:
-            buf.append(ch)
-    if buf:
-        parts.append("'" + "".join(buf) + "'")
-    return "".join(parts)
+    return "".join(special.get(p, f"'{p}'") for p in re.split(r"(['\\%])", value) if p)
 
 
 def _validate_schedule_paths(paths: Sequence[str], *, for_cron: bool) -> None:
@@ -778,17 +738,11 @@ def _resolve_schedule_command(binary_path: str | None = None) -> list[str]:
     return [os.path.abspath(sys.executable), "-m", "job_crawler.cli.app"]
 
 
-def _build_launchd_schedule_block(
-    expr: str, raw_fields: tuple[str, str, str, str, str], expanded: _CronExpanded,
-) -> str:
+def _build_launchd_schedule_block(expr: str, raw_fields: tuple[str, str, str, str, str], expanded: _CronExpanded) -> str:
     minute, hour, dom, month, dow = expanded
     if all(f is None for f in expanded):
         return "  <key>StartCalendarInterval</key>\n  <dict/>"
-
-    too_many = (
-        f"cron expression {expr!r} expands to more than {_MAX_LAUNCHD_CALENDAR_ENTRIES} "
-        "launchd StartCalendarInterval entries; simplify the schedule or use --format cron."
-    )
+    too_many = f"cron expression {expr!r} expands to more than {_MAX_LAUNCHD_CALENDAR_ENTRIES} launchd StartCalendarInterval entries; simplify the schedule or use --format cron."
 
     def _expand(specs: Sequence[tuple[str, tuple[int, ...] | None]]) -> list[dict[str, int]]:
         active = [(k, v) for k, v in specs if v is not None]
@@ -808,44 +762,33 @@ def _build_launchd_schedule_block(
         if len(dom) == 1 and len(dow) == 1:
             entries = _expand((("Month", month), ("Day", dom), ("Weekday", dow), ("Hour", hour), ("Minute", minute)))
         else:
-            entries = (
-                _expand((("Month", month), ("Day", dom), ("Hour", hour), ("Minute", minute)))
-                + _expand((("Month", month), ("Weekday", dow), ("Hour", hour), ("Minute", minute)))
-            )
+            entries = _expand((("Month", month), ("Day", dom), ("Hour", hour), ("Minute", minute))) + _expand((("Month", month), ("Weekday", dow), ("Hour", hour), ("Minute", minute)))
             if len(entries) > _MAX_LAUNCHD_CALENDAR_ENTRIES:
                 raise ValueError(too_many)
     else:
         entries = _expand((("Month", month), ("Day", dom), ("Weekday", dow), ("Hour", hour), ("Minute", minute)))
 
-    def _render_dict(entry: dict[str, int], ind: str) -> list[str]:
-        if not entry:
-            return [f"{ind}<dict/>"]
-        return [f"{ind}<dict>", *(ln for k, v in entry.items() for ln in (f"{ind}  <key>{k}</key>", f"{ind}  <integer>{v}</integer>")), f"{ind}</dict>"]
+    def _render(entry: dict[str, int], ind: str) -> list[str]:
+        return [f"{ind}<dict/>"] if not entry else [f"{ind}<dict>", *(ln for k, v in entry.items() for ln in (f"{ind}  <key>{k}</key>", f"{ind}  <integer>{v}</integer>")), f"{ind}</dict>"]
 
     if len(entries) == 1:
-        return "\n".join(["  <key>StartCalendarInterval</key>", *_render_dict(entries[0], "  ")])
-    return "\n".join(["  <key>StartCalendarInterval</key>", "  <array>", *(ln for e in entries for ln in _render_dict(e, "    ")), "  </array>"])
+        return "\n".join(["  <key>StartCalendarInterval</key>", *_render(entries[0], "  ")])
+    return "\n".join(["  <key>StartCalendarInterval</key>", "  <array>", *(ln for e in entries for ln in _render(e, "    ")), "  </array>"])
 
 
-def build_default_schedule_snippet(
-    paths: AppPaths, options: ScheduleOptions,
-    *, binary_path: str | None = None, working_dir: Path | str | None = None,
-) -> str:
+def build_default_schedule_snippet(paths: AppPaths, options: ScheduleOptions, *, binary_path: str | None = None, working_dir: Path | str | None = None) -> str:
     """Generate a copy-pasteable cron or macOS launchd snippet without touching OS config."""
     fields, expanded = _validate_cron_expression(options.cron_expression)
     cmd_argv = _resolve_schedule_command(binary_path=binary_path)
-    abs_cfg = _resolve_absolute_path(paths.config_dir)
-    abs_state = _resolve_absolute_path(paths.state_dir)
+    abs_cfg, abs_state = _resolve_absolute_path(paths.config_dir), _resolve_absolute_path(paths.state_dir)
     abs_log = _resolve_absolute_path(options.log_file if options.log_file is not None else (paths.state_dir / "job-crawler.log"))
-    abs_log_dir = os.path.dirname(abs_log) or "/"
-    abs_cwd = _resolve_absolute_path(working_dir if working_dir is not None else Path.cwd())
+    abs_log_dir, abs_cwd = (os.path.dirname(abs_log) or "/"), _resolve_absolute_path(working_dir if working_dir is not None else Path.cwd())
     _validate_schedule_paths([*cmd_argv, abs_cfg, abs_state, abs_log, abs_log_dir, abs_cwd], for_cron=(options.format == "cron"))
 
     full_args = [*cmd_argv, "--plain", "--config-dir", abs_cfg, "--state-dir", abs_state, "run"]
     if options.format == "cron":
         cmd = " ".join(_quote_cron_shell_arg(a) for a in full_args)
-        cron_line = f"cd {_quote_cron_shell_arg(abs_cwd)} && mkdir -p {_quote_cron_shell_arg(abs_log_dir)} && {cmd} >> {_quote_cron_shell_arg(abs_log)} 2>&1"
-        return f"# PashasJobAgent scheduled run (paste into `crontab -e`; not installed automatically)\n{' '.join(fields)} {cron_line}"
+        return f"# PashasJobAgent scheduled run (paste into `crontab -e`; not installed automatically)\n{' '.join(fields)} cd {_quote_cron_shell_arg(abs_cwd)} && mkdir -p {_quote_cron_shell_arg(abs_log_dir)} && {cmd} >> {_quote_cron_shell_arg(abs_log)} 2>&1"
 
     interval_block = _build_launchd_schedule_block(options.cron_expression, fields, expanded)
     arg_lines = "\n".join(f"    <string>{xml_escape(a)}</string>" for a in full_args)
@@ -855,14 +798,11 @@ def build_default_schedule_snippet(
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
         '<plist version="1.0">\n'
         "<!-- Before loading with launchctl, create the parent directory of StandardOutPath / StandardErrorPath if it does not exist. -->\n"
-        "<dict>\n"
-        f"  <key>Label</key>\n  <string>{_LAUNCHD_LABEL}</string>\n"
+        f"<dict>\n  <key>Label</key>\n  <string>{_LAUNCHD_LABEL}</string>\n"
         f"  <key>WorkingDirectory</key>\n  <string>{esc_cwd}</string>\n"
-        f"  <key>ProgramArguments</key>\n  <array>\n{arg_lines}\n  </array>\n"
-        f"{interval_block}\n"
+        f"  <key>ProgramArguments</key>\n  <array>\n{arg_lines}\n  </array>\n{interval_block}\n"
         f"  <key>StandardOutPath</key>\n  <string>{esc_log}</string>\n"
-        f"  <key>StandardErrorPath</key>\n  <string>{esc_log}</string>\n"
-        "</dict>\n</plist>"
+        f"  <key>StandardErrorPath</key>\n  <string>{esc_log}</string>\n</dict>\n</plist>"
     )
 
 
@@ -897,20 +837,10 @@ def _make_plain_aware_typer_classes(*, env: Mapping[str, str] | None, is_tty: bo
     return _PlainAwareTyperGroup, _PlainAwareTyperCommand
 
 
-def _opt_config_dir(panel: str | None = "Global Options", help_text: str = "Override config directory.") -> Any:
-    return typer.Option(None, "--config-dir", readable=False, rich_help_panel=panel, help=help_text)
-
-
-def _opt_state_dir(panel: str | None = "Global Options", help_text: str = "Override state directory.") -> Any:
-    return typer.Option(None, "--state-dir", readable=False, rich_help_panel=panel, help=help_text)
-
-
-def _opt_plain(panel: str | None = "Global Options", help_text: str = "Disable banners and ANSI styling.") -> Any:
-    return typer.Option(False, "--plain", rich_help_panel=panel, help=help_text)
-
-
-def _opt_no_color(panel: str | None = "Global Options", help_text: str = "Disable ANSI color output.") -> Any:
-    return typer.Option(False, "--no-color", rich_help_panel=panel, help=help_text)
+_OptCfg = Annotated[Path | None, typer.Option("--config-dir", readable=False, rich_help_panel="Global Options", help="Override config directory.")]
+_OptState = Annotated[Path | None, typer.Option("--state-dir", readable=False, rich_help_panel="Global Options", help="Override state directory.")]
+_OptPlain = Annotated[bool, typer.Option("--plain", rich_help_panel="Global Options", help="Disable banners and ANSI styling.")]
+_OptNoColor = Annotated[bool, typer.Option("--no-color", rich_help_panel="Global Options", help="Disable ANSI color output.")]
 
 
 def create_app(
@@ -969,10 +899,10 @@ def create_app(
     @cli.callback(invoke_without_command=True)
     def _root(
         ctx: typer.Context,
-        config_dir: Path | None = _opt_config_dir(None, "Override configuration directory (profile.yaml, sources.yaml)."),
-        state_dir: Path | None = _opt_state_dir(None, "Override runtime state directory (jobs.json, deliveries.json)."),
-        plain: bool = _opt_plain(None, "Disable banners, spinners, and ANSI styling."),
-        no_color: bool = _opt_no_color(None, "Disable ANSI color output (also respects NO_COLOR)."),
+        config_dir: Path | None = typer.Option(None, "--config-dir", readable=False, help="Override configuration directory (profile.yaml, sources.yaml)."),
+        state_dir: Path | None = typer.Option(None, "--state-dir", readable=False, help="Override runtime state directory (jobs.json, deliveries.json)."),
+        plain: bool = typer.Option(False, "--plain", help="Disable banners, spinners, and ANSI styling."),
+        no_color: bool = typer.Option(False, "--no-color", help="Disable ANSI color output (also respects NO_COLOR)."),
         version: bool = typer.Option(False, "--version", callback=_version_callback, is_eager=True, help="Show PashasJobAgent version and exit."),
     ) -> None:
         """PashasJobAgent — launch the interactive TUI or run a CLI subcommand."""
@@ -988,8 +918,8 @@ def create_app(
     @cli.command("tui", cls=command_cls)
     def tui_cmd(
         ctx: typer.Context,
-        config_dir: Path | None = _opt_config_dir(None, "Override configuration directory (profile.yaml, sources.yaml)."),
-        state_dir: Path | None = _opt_state_dir(None, "Override runtime state directory (jobs.json, deliveries.json)."),
+        config_dir: Path | None = typer.Option(None, "--config-dir", readable=False, help="Override configuration directory (profile.yaml, sources.yaml)."),
+        state_dir: Path | None = typer.Option(None, "--state-dir", readable=False, help="Override runtime state directory (jobs.json, deliveries.json)."),
     ) -> None:
         """Launch the full-screen interactive PashasJobAgent terminal app."""
         _launch_tui_app(_resolve_context(ctx, config_dir=config_dir, state_dir=state_dir))
@@ -1004,10 +934,7 @@ def create_app(
         countries: list[str] | None = typer.Option(None, "--countries", help="Primary target ISO-2 country codes (comma-separated or repeated)."),
         seniority: list[str] | None = typer.Option(None, "--seniority", help="Target seniority levels (comma-separated or repeated)."),
         delivery: str | None = typer.Option(None, "--delivery", help="Default delivery channel (terminal or telegram)."),
-        config_dir: Path | None = _opt_config_dir(),
-        state_dir: Path | None = _opt_state_dir(),
-        plain: bool = _opt_plain(),
-        no_color: bool = _opt_no_color(),
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
     ) -> None:
         """Run CV onboarding to generate profile.yaml and sources.yaml."""
         cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)
@@ -1059,10 +986,7 @@ def create_app(
         jev: bool | None = typer.Option(None, "--jev/--no-jev", help="Enable or disable OpenRouter Jev System One triage for this run."),
         broad_recall: bool | None = typer.Option(None, "--broad-recall/--no-broad-recall", help="Widen discovery queries and relax Stage A keyword filtering for this run."),
         max_triage: int | None = typer.Option(None, "--max-triage", min=1, max=2000, help="Override maximum leads passed to Stage A.5 Jev triage (replaces profile default, 1-2000; use --no-jev to disable)."),
-        config_dir: Path | None = _opt_config_dir(),
-        state_dir: Path | None = _opt_state_dir(),
-        plain: bool = _opt_plain(),
-        no_color: bool = _opt_no_color(),
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
     ) -> None:
         """Discover, verify, rank, and deliver early-career job matches."""
         cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)
@@ -1102,10 +1026,7 @@ def create_app(
         ctx: typer.Context,
         retry: bool = typer.Option(False, "--retry", help="Resume pending or partially sent deliveries from the first unsent chunk."),
         latest: bool = typer.Option(False, "--latest", help="Re-send the latest validated digest."),
-        config_dir: Path | None = _opt_config_dir(),
-        state_dir: Path | None = _opt_state_dir(),
-        plain: bool = _opt_plain(),
-        no_color: bool = _opt_no_color(),
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
     ) -> None:
         """Retry pending/partial deliveries or re-send the latest digest."""
         cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)
@@ -1127,10 +1048,7 @@ def create_app(
     def doctor_cmd(
         ctx: typer.Context,
         check_network: bool = typer.Option(False, "--check-network", help="Run optional live connectivity checks."),
-        config_dir: Path | None = _opt_config_dir(),
-        state_dir: Path | None = _opt_state_dir(),
-        plain: bool = _opt_plain(),
-        no_color: bool = _opt_no_color(),
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
     ) -> None:
         """Inspect configuration, secret presence, state stores, and connectivity."""
         cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)
@@ -1155,10 +1073,7 @@ def create_app(
         schedule_format: str = typer.Option("cron", "--format", help="Snippet format: cron or launchd."),
         cron: str = typer.Option("0 8 * * *", "--cron", help="5-field cron expression (default: daily at 08:00)."),
         log_file: Path | None = typer.Option(None, "--log-file", readable=False, help="Override log file path used by the scheduled job."),
-        config_dir: Path | None = _opt_config_dir(),
-        state_dir: Path | None = _opt_state_dir(),
-        plain: bool = _opt_plain(),
-        no_color: bool = _opt_no_color(),
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
     ) -> None:
         """Print copy-pasteable cron or macOS launchd scheduling snippets."""
         cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)

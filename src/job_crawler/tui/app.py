@@ -23,10 +23,7 @@ from job_crawler.cli.app import CLIServices, DeliverOptions, RunOptions, RunResu
 from job_crawler.cli.components import DoctorCheck
 from job_crawler.config.paths import AppPaths
 from job_crawler.models.delivery import DeliveryChannelType, DeliveryRecord, DeliveryResult
-from job_crawler.models.profile import (
-    CandidateInfo, CandidateProfile, DeliveryConfig, GeographyConfig, HardGatesConfig,
-    LimitsConfig, TrackConfig, normalize_country_code,
-)
+from job_crawler.models.profile import CandidateProfile, DeliveryConfig, TrackConfig, normalize_country_code
 from job_crawler.models.source import (
     ATSBoardsConfig, BindeleddetSourceConfig, BoardTarget, BraveSearchConfig,
     FinnSourceConfig, LinkedInStagingConfig, SourcesConfig,
@@ -105,6 +102,21 @@ def _view_header(title: str, *buttons: Any) -> Horizontal:
     return Horizontal(Static(title, classes="view-title"), Horizontal(*buttons, classes="toolbar"), classes="view-header")
 
 
+def _kv_lines(rows: tuple[tuple[str, str], ...]) -> list[str]:
+    return [f"[{FG_MUTED}]{k:<11}[/] {v}" for k, v in rows]
+
+
+_VIEW_PALETTE_HELP: tuple[tuple[ViewId, str, str], ...] = (
+    ("home", "Go to Home", "OpenCode-style hero hub & quick search bar"),
+    ("discover", "Go to Discover & Results", "Browse matched jobs, scores, and live crawl logs"),
+    ("sources", "Go to Sources Manager", "Configure FINN.no, Bindeleddet, Greenhouse, Lever, Brave"),
+    ("profile", "Go to Profile & Tracks", "Edit target countries, tracks, hard gates, and CV onboarding"),
+    ("deliveries", "Go to Deliveries & History", "Inspect digest history and retry pending Telegram sends"),
+    ("doctor", "Go to Doctor & Settings", "Run health checks and edit API keys (.env)"),
+    ("schedule", "Go to Schedule Generator", "Generate cron or macOS launchd automation snippets"),
+)
+
+
 class PashasCommandProvider(Provider):
     """Fuzzy Ctrl+P command palette actions for PashasJobAgent."""
 
@@ -113,13 +125,7 @@ class PashasCommandProvider(Provider):
         return [
             ("Run Discovery Crawl", "Discover & verify fresh jobs across enabled sources", app.action_start_run),
             ("Run Dry-Run Preview", "Discover & score jobs without modifying ledger or sending", app.action_start_dry_run),
-            ("Go to Home", "OpenCode-style hero hub & quick search bar", lambda: app.switch_view("home")),
-            ("Go to Discover & Results", "Browse matched jobs, scores, and live crawl logs", lambda: app.switch_view("discover")),
-            ("Go to Sources Manager", "Configure FINN.no, Bindeleddet, Greenhouse, Lever, Brave", lambda: app.switch_view("sources")),
-            ("Go to Profile & Tracks", "Edit target countries, tracks, hard gates, and CV onboarding", lambda: app.switch_view("profile")),
-            ("Go to Deliveries & History", "Inspect digest history and retry pending Telegram sends", lambda: app.switch_view("deliveries")),
-            ("Go to Doctor & Settings", "Run health checks and edit API keys (.env)", lambda: app.switch_view("doctor")),
-            ("Go to Schedule Generator", "Generate cron or macOS launchd automation snippets", lambda: app.switch_view("schedule")),
+            *((title, desc, lambda v=vid: app.switch_view(v)) for vid, title, desc in _VIEW_PALETTE_HELP),
             ("Open CV Onboarding Wizard", "Analyze a PDF/MD/TXT CV to generate tracks & sources", app.action_open_cv_onboarding),
             ("Switch LLM Model (Chinese / OpenRouter / OpenAI)", "Pick DeepSeek, Qwen, Kimi, GLM, MiniMax, GPT & set OpenRouter key", app.action_open_model_picker),
             ("Configure Telegram Bot (Setup & Test)", "Guided @BotFather setup, auto-detect Chat ID & send test message", app.action_open_telegram_setup),
@@ -212,178 +218,144 @@ class PashasJobAgentApp(App[None]):
         yield Static(f"[bold {PINK_PRIMARY}]PashasJobAgent[/] [{FG_DIM}]v{__version__}[/]  [{FG_DIM}]|[/]  {hints}", id="bottom-bar")
 
     def _compose_home_view(self) -> ComposeResult:
-        with Vertical(id="view-home"):
-            with Vertical(id="home-hero"):
-                yield Static(render_brand_logo(100), id="home-logo")
-                yield Static("Automated job discovery, LLM scoring, and digest delivery", id="home-subtitle")
-                with Vertical(id="home-command-card"):
-                    with Horizontal(id="home-search-row"):
-                        yield Static("›", id="home-search-prompt")
-                        yield Input(placeholder='Search jobs or run a command (e.g. "run", "finn", "deepseek", "doctor")', id="home-search-input")
-                    yield Static(self._render_home_meta_bar(), id="home-meta-bar")
-                with Vertical(id="home-results-panel"):
-                    yield ListView(id="home-results-list")
-                yield Static(self._render_home_quick_stats(), id="home-quick-stats")
+        yield Vertical(
+            Vertical(
+                Static(render_brand_logo(100), id="home-logo"),
+                Static("Automated job discovery, LLM scoring, and digest delivery", id="home-subtitle"),
+                Vertical(
+                    Horizontal(Static("›", id="home-search-prompt"), Input(placeholder='Search jobs or run a command (e.g. "run", "finn", "deepseek", "doctor")', id="home-search-input"), id="home-search-row"),
+                    Static(self._render_home_meta_bar(), id="home-meta-bar"),
+                    id="home-command-card",
+                ),
+                Vertical(ListView(id="home-results-list"), id="home-results-panel"),
+                Static(self._render_home_quick_stats(), id="home-quick-stats"),
+                id="home-hero",
+            ),
+            id="view-home",
+        )
 
     def _compose_discover_view(self) -> ComposeResult:
-        with Vertical(id="view-discover", classes="view-container"):
-            yield _view_header(
-                "Discover",
-                Button("Dry Run", id="btn-run-dry"), Button("Deliver", id="btn-run-deliver"),
-                Button("Digest", id="btn-toggle-digest"), Button("Open URL", id="btn-open-url"),
-                Button("Run Crawl", id="btn-run-full", variant="primary"),
-            )
-            with Horizontal(classes="field-row"):
-                yield Input(placeholder="Filter jobs by title, company, location, source, or track...", id="discover-filter", classes="field-input")
-                yield Static("Max LLM", classes="field-sub-label")
-                yield Input(value="", placeholder="auto", id="discover-max-ext", classes="field-input-xs")
-                yield Static("Terminal only", classes="field-sub-label")
-                yield Switch(value=False, id="discover-terminal-only")
-            with Horizontal(classes="split-horizontal"):
-                with Vertical(classes="split-left"):
-                    yield DataTable(id="discover-table", cursor_type="row")
-                with VerticalScroll(classes="split-right detail-scroll"):
-                    yield Static(f"[{FG_MUTED}]Select a job row or press [bold {PINK_PRIMARY}]Run Crawl[/] to discover fresh roles.[/]", id="discover-detail")
-            yield RichLog(id="discover-log", classes="log-box", markup=True, wrap=True)
+        yield Vertical(
+            _view_header(
+                "Discover", Button("Dry Run", id="btn-run-dry"), Button("Deliver", id="btn-run-deliver"),
+                Button("Digest", id="btn-toggle-digest"), Button("Open URL", id="btn-open-url"), Button("Run Crawl", id="btn-run-full", variant="primary"),
+            ),
+            Horizontal(
+                Input(placeholder="Filter jobs by title, company, location, source, or track...", id="discover-filter", classes="field-input"),
+                Static("Max LLM", classes="field-sub-label"), Input(value="", placeholder="auto", id="discover-max-ext", classes="field-input-xs"),
+                Static("Terminal only", classes="field-sub-label"), Switch(value=False, id="discover-terminal-only"),
+                classes="field-row",
+            ),
+            Horizontal(
+                Vertical(DataTable(id="discover-table", cursor_type="row"), classes="split-left"),
+                VerticalScroll(Static(f"[{FG_MUTED}]Select a job row or press [bold {PINK_PRIMARY}]Run Crawl[/] to discover fresh roles.[/]", id="discover-detail"), classes="split-right detail-scroll"),
+                classes="split-horizontal",
+            ),
+            RichLog(id="discover-log", classes="log-box", markup=True, wrap=True),
+            id="view-discover", classes="view-container",
+        )
 
     def _compose_sources_view(self) -> ComposeResult:
-        with VerticalScroll(id="view-sources", classes="view-container"):
-            yield _view_header("Sources Manager  [dim](sources.yaml)[/]", Button("Reload", id="btn-sources-reload"), Button("Save sources.yaml", id="btn-sources-save", variant="primary"))
-            with Horizontal(classes="grid-row"):
-                with Vertical(classes="grid-col-wide"):
-                    with Vertical(classes="accent-card"):
-                        with Horizontal(classes="card-header"):
-                            yield Static("FINN.no  [dim]Norway public job search[/]", classes="section-heading")
-                            yield Static("Enabled", classes="switch-label")
-                            yield Switch(value=True, id="src-finn-enabled")
-                        yield _field_row(
-                            "Country (ISO-2)",
-                            Input(value="NO", id="src-finn-country", classes="field-input-xs"),
-                            Static("Max queries", classes="field-sub-label"), Input(value="6", id="src-finn-max-queries", classes="field-input-xs"),
-                            Static("Pages", classes="field-sub-label"), Input(value="1", id="src-finn-max-pages", classes="field-input-xs"),
-                        )
-                        yield _field_row("Search queries", Input(placeholder="Comma-separated (blank auto-derives from profile tracks)", id="src-finn-queries", classes="field-input"), tight=True)
-                with Vertical(classes="grid-col-narrow"):
-                    with Vertical(classes="card"):
-                        for title, sid in (("Bindeleddet.no  [dim]NTNU[/]", "src-bind-enabled"), ("Brave Search  [dim]Web[/]", "src-brave-enabled")):
-                            with Horizontal(classes="card-header"):
-                                yield Static(title, classes="section-heading")
-                                yield Static("Enabled", classes="switch-label")
-                                yield Switch(value=True, id=sid)
-                        with Horizontal(classes="field-row-tight"):
-                            yield Static("Queries", classes="switch-label")
-                            yield Input(value="12", id="src-brave-max-queries", classes="field-input-xs")
-                            yield Static("Per query", classes="field-sub-label")
-                            yield Input(value="10", id="src-brave-max-results", classes="field-input-xs")
-            with Horizontal(classes="grid-row"):
-                for col_cls, title, prefix in (("grid-col-left", "Greenhouse ATS", "gh"), ("grid-col-right", "Lever ATS", "lever")):
-                    with Vertical(classes=col_cls):
-                        with Vertical(classes="card"):
-                            with Horizontal(classes="card-header"):
-                                yield Static(title, classes="section-heading")
-                                with Horizontal(classes="toolbar"):
-                                    yield Switch(value=True, id=f"src-{prefix}-enabled")
-                                    yield Button("+ Add", id=f"btn-{prefix}-add")
-                                    yield Button("Remove", id=f"btn-{prefix}-remove")
-                            yield DataTable(id=f"src-{prefix}-table", cursor_type="row", classes="embedded-table")
-            with Vertical(classes="card"):
-                with Horizontal(classes="card-header"):
-                    yield Static("LinkedIn Staging  [dim]Local JSON candidates file[/]", classes="section-heading")
-                    yield Static("Enabled", classes="switch-label")
-                    yield Switch(value=False, id="src-li-enabled")
-                yield _field_row(
-                    "Staging path",
-                    Input(value="state/linkedin_candidates.json", id="src-li-path", classes="field-input"),
-                    Static("Max age (h)", classes="field-sub-label"), Input(value="24", id="src-li-max-age", classes="field-input-xs"),
-                    tight=True,
-                )
+        def _toggle_hdr(title: str, sid: str, val: bool = True) -> Horizontal:
+            return Horizontal(Static(title, classes="section-heading"), Static("Enabled", classes="switch-label"), Switch(value=val, id=sid), classes="card-header")
+
+        yield VerticalScroll(
+            _view_header("Sources Manager  [dim](sources.yaml)[/]", Button("Reload", id="btn-sources-reload"), Button("Save sources.yaml", id="btn-sources-save", variant="primary")),
+            Horizontal(
+                Vertical(Vertical(
+                    _toggle_hdr("FINN.no  [dim]Norway public job search[/]", "src-finn-enabled"),
+                    _field_row("Country (ISO-2)", Input(value="NO", id="src-finn-country", classes="field-input-xs"), Static("Max queries", classes="field-sub-label"), Input(value="6", id="src-finn-max-queries", classes="field-input-xs"), Static("Pages", classes="field-sub-label"), Input(value="1", id="src-finn-max-pages", classes="field-input-xs")),
+                    _field_row("Search queries", Input(placeholder="Comma-separated (blank auto-derives from profile tracks)", id="src-finn-queries", classes="field-input"), tight=True),
+                    classes="accent-card",
+                ), classes="grid-col-wide"),
+                Vertical(Vertical(
+                    _toggle_hdr("Bindeleddet.no  [dim]NTNU[/]", "src-bind-enabled"),
+                    _toggle_hdr("Brave Search  [dim]Web[/]", "src-brave-enabled"),
+                    Horizontal(Static("Queries", classes="switch-label"), Input(value="12", id="src-brave-max-queries", classes="field-input-xs"), Static("Per query", classes="field-sub-label"), Input(value="10", id="src-brave-max-results", classes="field-input-xs"), classes="field-row-tight"),
+                    classes="card",
+                ), classes="grid-col-narrow"),
+                classes="grid-row",
+            ),
+            Horizontal(
+                *(Vertical(Vertical(
+                    Horizontal(Static(title, classes="section-heading"), Horizontal(Switch(value=True, id=f"src-{p}-enabled"), Button("+ Add", id=f"btn-{p}-add"), Button("Remove", id=f"btn-{p}-remove"), classes="toolbar"), classes="card-header"),
+                    DataTable(id=f"src-{p}-table", cursor_type="row", classes="embedded-table"),
+                    classes="card",
+                ), classes=col) for col, title, p in (("grid-col-left", "Greenhouse ATS", "gh"), ("grid-col-right", "Lever ATS", "lever"))),
+                classes="grid-row",
+            ),
+            Vertical(
+                _toggle_hdr("LinkedIn Staging  [dim]Local JSON candidates file[/]", "src-li-enabled", False),
+                _field_row("Staging path", Input(value="state/linkedin_candidates.json", id="src-li-path", classes="field-input"), Static("Max age (h)", classes="field-sub-label"), Input(value="24", id="src-li-max-age", classes="field-input-xs"), tight=True),
+                classes="card",
+            ),
+            id="view-sources", classes="view-container",
+        )
 
     def _compose_profile_view(self) -> ComposeResult:
-        with VerticalScroll(id="view-profile", classes="view-container"):
-            yield _view_header(
-                "Profile & Role Tracks  [dim](profile.yaml)[/]",
-                Button("CV Onboarding", id="btn-cv-onboarding"), Button("Telegram Setup", id="btn-setup-telegram-prof"),
-                Button("Reload", id="btn-profile-reload"), Button("Save profile.yaml", id="btn-profile-save", variant="primary"),
-            )
-            with Horizontal(classes="grid-row"):
-                with Vertical(classes="grid-col-wide"):
-                    with Vertical(classes="accent-card"):
-                        yield Static("Candidate & Target Markets", classes="section-heading")
-                        for lbl, wid, ph, tight in (
-                            ("Name", "prof-name", "Optional", False),
-                            ("Summary", "prof-summary", "", False),
-                            ("Primary countries", "prof-primary-countries", "NO, NL, CH, IE", False),
-                            ("Secondary countries", "prof-secondary-countries", "UK, DE, SE", False),
-                            ("Preferred cities", "prof-cities", "oslo, amsterdam, zurich, dublin", False),
-                            ("Seniority targets", "prof-seniority", "internship, graduate, junior", True),
-                        ):
-                            yield _field_row(lbl, Input(placeholder=ph, id=wid, classes="field-input"), tight=tight)
-                with Vertical(classes="grid-col-narrow"):
-                    with Vertical(classes="card"):
-                        yield Static("Delivery, Limits & Hard Gates", classes="section-heading")
-                        yield _field_row("Delivery", Select([("Telegram", "telegram"), ("Terminal", "terminal")], value="telegram", allow_blank=False, id="prof-delivery"), label_cls="field-label-sm")
-                        yield _field_row("Max results", Input(value="12", id="prof-max-results", classes="field-input-xs"), Static("Per co.", classes="field-sub-label"), Input(value="2", id="prof-max-company", classes="field-input-xs"), label_cls="field-label-sm")
-                        yield _field_row("Max years", Input(value="3", id="prof-max-years", classes="field-input-xs"), Static("Stale d.", classes="field-sub-label"), Input(value="45", id="prof-max-stale", classes="field-input-xs"), label_cls="field-label-sm")
-                        for lbl, sid, val in _PROF_SWITCHES:
-                            yield _switch_row(lbl, sid, val)
-            with Vertical(classes="card"):
-                with Horizontal(classes="card-header"):
-                    yield Static("Role Tracks", classes="section-heading")
-                    with Horizontal(classes="toolbar"):
-                        yield Button("+ Add Track", id="btn-track-add")
-                        yield Button("Edit Selected", id="btn-track-edit")
-                        yield Button("Delete", id="btn-track-delete")
-                yield DataTable(id="prof-tracks-table", cursor_type="row")
+        prof_rows = (
+            ("Name", "prof-name", "Optional", False), ("Summary", "prof-summary", "", False),
+            ("Primary countries", "prof-primary-countries", "NO, NL, CH, IE", False),
+            ("Secondary countries", "prof-secondary-countries", "UK, DE, SE", False),
+            ("Preferred cities", "prof-cities", "oslo, amsterdam, zurich, dublin", False),
+            ("Seniority targets", "prof-seniority", "internship, graduate, junior", True),
+        )
+        yield VerticalScroll(
+            _view_header("Profile & Role Tracks  [dim](profile.yaml)[/]", Button("CV Onboarding", id="btn-cv-onboarding"), Button("Telegram Setup", id="btn-setup-telegram-prof"), Button("Reload", id="btn-profile-reload"), Button("Save profile.yaml", id="btn-profile-save", variant="primary")),
+            Horizontal(
+                Vertical(Vertical(Static("Candidate & Target Markets", classes="section-heading"), *(_field_row(l, Input(placeholder=ph, id=wid, classes="field-input"), tight=t) for l, wid, ph, t in prof_rows), classes="accent-card"), classes="grid-col-wide"),
+                Vertical(Vertical(
+                    Static("Delivery, Limits & Hard Gates", classes="section-heading"),
+                    _field_row("Delivery", Select([("Telegram", "telegram"), ("Terminal", "terminal")], value="telegram", allow_blank=False, id="prof-delivery"), label_cls="field-label-sm"),
+                    _field_row("Max results", Input(value="12", id="prof-max-results", classes="field-input-xs"), Static("Per co.", classes="field-sub-label"), Input(value="2", id="prof-max-company", classes="field-input-xs"), label_cls="field-label-sm"),
+                    _field_row("Max years", Input(value="3", id="prof-max-years", classes="field-input-xs"), Static("Stale d.", classes="field-sub-label"), Input(value="45", id="prof-max-stale", classes="field-input-xs"), label_cls="field-label-sm"),
+                    *(_switch_row(lbl, sid, val) for lbl, sid, val in _PROF_SWITCHES),
+                    classes="card",
+                ), classes="grid-col-narrow"),
+                classes="grid-row",
+            ),
+            Vertical(
+                Horizontal(Static("Role Tracks", classes="section-heading"), Horizontal(Button("+ Add Track", id="btn-track-add"), Button("Edit Selected", id="btn-track-edit"), Button("Delete", id="btn-track-delete"), classes="toolbar"), classes="card-header"),
+                DataTable(id="prof-tracks-table", cursor_type="row"),
+                classes="card",
+            ),
+            id="view-profile", classes="view-container",
+        )
 
     def _compose_deliveries_view(self) -> ComposeResult:
-        with Vertical(id="view-deliveries", classes="view-container"):
-            yield _view_header(
-                "Deliveries & Digest History",
-                Button("Telegram Setup", id="btn-setup-telegram-deliv"), Button("Refresh", id="btn-deliv-refresh"),
-                Button("Send Latest", id="btn-deliv-latest"), Button("Retry Pending", id="btn-deliv-retry", variant="primary"),
-            )
-            with Horizontal(classes="split-horizontal"):
-                with Vertical(classes="split-left"):
-                    yield DataTable(id="deliveries-table", cursor_type="row")
-                with VerticalScroll(classes="split-right detail-scroll"):
-                    yield Static("", id="deliveries-detail")
+        yield Vertical(
+            _view_header("Deliveries & Digest History", Button("Telegram Setup", id="btn-setup-telegram-deliv"), Button("Refresh", id="btn-deliv-refresh"), Button("Send Latest", id="btn-deliv-latest"), Button("Retry Pending", id="btn-deliv-retry", variant="primary")),
+            Horizontal(Vertical(DataTable(id="deliveries-table", cursor_type="row"), classes="split-left"), VerticalScroll(Static("", id="deliveries-detail"), classes="split-right detail-scroll"), classes="split-horizontal"),
+            id="view-deliveries", classes="view-container",
+        )
 
     def _compose_doctor_view(self) -> ComposeResult:
-        with Vertical(id="view-doctor", classes="view-container"):
-            yield _view_header(
-                "Doctor & API Settings  [dim](.env)[/]",
-                Button("Switch Model", id="btn-switch-model"), Button("Telegram Setup", id="btn-setup-telegram-doc"),
-                Button("Local Checks", id="btn-doc-local"), Button("Check Network", id="btn-doc-network", variant="primary"),
-            )
-            with Horizontal(classes="split-horizontal"):
-                with Vertical(classes="split-even-left"):
-                    yield DataTable(id="doctor-table", cursor_type="row")
-                with VerticalScroll(classes="split-even-right env-scroll"):
-                    yield Static("Credentials & Runtime Settings", classes="section-heading")
-                    yield Static("", id="env-path-label", classes="section-caption")
-                    for lbl, wid, ph, is_pw in _ENV_FIELDS:
-                        yield _field_row(lbl, Input(placeholder=ph, password=is_pw, id=wid, classes="field-input"), tight=True, label_cls="field-label-sm")
-                    with Horizontal(classes="modal-actions"):
-                        yield Button("Save to .env (0600)", id="btn-env-save", variant="primary")
+        yield Vertical(
+            _view_header("Doctor & API Settings  [dim](.env)[/]", Button("Switch Model", id="btn-switch-model"), Button("Telegram Setup", id="btn-setup-telegram-doc"), Button("Local Checks", id="btn-doc-local"), Button("Check Network", id="btn-doc-network", variant="primary")),
+            Horizontal(
+                Vertical(DataTable(id="doctor-table", cursor_type="row"), classes="split-even-left"),
+                VerticalScroll(
+                    Static("Credentials & Runtime Settings", classes="section-heading"), Static("", id="env-path-label", classes="section-caption"),
+                    *(_field_row(lbl, Input(placeholder=ph, password=is_pw, id=wid, classes="field-input"), tight=True, label_cls="field-label-sm") for lbl, wid, ph, is_pw in _ENV_FIELDS),
+                    Horizontal(Button("Save to .env (0600)", id="btn-env-save", variant="primary"), classes="modal-actions"),
+                    classes="split-even-right env-scroll",
+                ),
+                classes="split-horizontal",
+            ),
+            id="view-doctor", classes="view-container",
+        )
 
     def _compose_schedule_view(self) -> ComposeResult:
-        with Vertical(id="view-schedule", classes="view-container"):
-            yield _view_header(
+        yield Vertical(
+            _view_header(
                 "Schedule Automation",
-                Horizontal(
-                    Button("Cron", id="btn-sched-cron", variant="primary", classes="seg-btn"),
-                    Button("macOS launchd", id="btn-sched-launchd", classes="seg-btn"),
-                    classes="seg-group",
-                ),
+                Horizontal(Button("Cron", id="btn-sched-cron", variant="primary", classes="seg-btn"), Button("macOS launchd", id="btn-sched-launchd", classes="seg-btn"), classes="seg-group"),
                 Button("Copy Snippet", id="btn-sched-copy", variant="primary"),
-            )
-            yield _field_row(
-                "Cron expression",
-                Input(value="0 8 * * 1", placeholder="minute hour day month weekday (e.g. 0 8 * * 1)", id="sched-cron-input", classes="field-input"),
-                Button("Generate", id="btn-sched-generate", classes="inline-btn"),
-            )
-            with VerticalScroll(classes="code-scroll"):
-                yield Static("", id="sched-output")
+            ),
+            _field_row("Cron expression", Input(value="0 8 * * 1", placeholder="minute hour day month weekday (e.g. 0 8 * * 1)", id="sched-cron-input", classes="field-input"), Button("Generate", id="btn-sched-generate", classes="inline-btn")),
+            VerticalScroll(Static("", id="sched-output"), classes="code-scroll"),
+            id="view-schedule", classes="view-container",
+        )
 
     # -- Lifecycle & State Refresh --
 
@@ -629,8 +601,13 @@ class PashasJobAgentApp(App[None]):
         self.query_one("#btn-sched-launchd", Button).variant = "primary" if fmt == "launchd" else "default"
         self._refresh_schedule_preview()
 
-    def _reload_with_notice(self, msg: str) -> None:
+    def _fail_status(self, pill: str, msg: str) -> None:
+        self.set_status_pill(pill, level="error")
+        self.notify(msg, severity="error")
+
+    def _ok_refresh(self, pill: str, msg: str) -> None:
         self._refresh_all_views()
+        self.set_status_pill(pill, level="ok")
         self.notify(msg)
 
     @on(Button.Pressed)
@@ -645,21 +622,21 @@ class PashasJobAgentApp(App[None]):
             "btn-run-deliver": self.action_send_latest_digest,
             "btn-toggle-digest": lambda: (setattr(self, "_digest_view_mode", not self._digest_view_mode), self._render_discover_detail()),
             "btn-open-url": lambda: self._open_job_url(self._selected_job.url) if self._selected_job else self.notify("Select a job first.", severity="warning"),
-            "btn-sources-reload": lambda: self._reload_with_notice("Reloaded sources.yaml"),
+            "btn-sources-reload": lambda: (self._refresh_all_views(), self.notify("Reloaded sources.yaml")),
             "btn-sources-save": self._save_sources_from_form,
             "btn-gh-add": lambda: self._open_board_modal("greenhouse"),
             "btn-gh-remove": lambda: self._remove_selected_board("greenhouse"),
             "btn-lever-add": lambda: self._open_board_modal("lever"),
             "btn-lever-remove": lambda: self._remove_selected_board("lever"),
             "btn-cv-onboarding": self.action_open_cv_onboarding,
-            "btn-profile-reload": lambda: self._reload_with_notice("Reloaded profile.yaml"),
+            "btn-profile-reload": lambda: (self._refresh_all_views(), self.notify("Reloaded profile.yaml")),
             "btn-profile-save": self._save_profile_from_form,
             "btn-track-add": lambda: self._open_track_modal(None),
             "btn-track-edit": self._edit_selected_track,
             "btn-track-delete": self._delete_selected_track,
             "btn-deliv-retry": self.action_retry_deliveries,
             "btn-deliv-latest": self.action_send_latest_digest,
-            "btn-deliv-refresh": lambda: self._reload_with_notice("Refreshed deliveries"),
+            "btn-deliv-refresh": lambda: (self._refresh_all_views(), self.notify("Refreshed deliveries")),
             "btn-doc-local": lambda: (self._run_local_doctor_sync(), self.notify("Local health checks completed")),
             "btn-switch-model": self.action_open_model_picker,
             "btn-setup-telegram-prof": self.action_open_telegram_setup,
@@ -719,20 +696,19 @@ class PashasJobAgentApp(App[None]):
             detail.update(f"[{FG_MUTED}]No jobs loaded yet.\n\nPress [bold {PINK_PRIMARY}]Run Crawl[/] or [bold {FG_PRIMARY}]Dry Run[/] to discover fresh roles.[/]")
             return
         score_str = f"[bold {PINK_PRIMARY}]{job.score}[/]" if job.score is not None else "-"
-        detail.update(
-            f"[bold {FG_PRIMARY}]{job.title}[/]\n"
-            f"[{FG_SECONDARY}]{job.company or 'Unknown company'}[/]  [{FG_DIM}]·[/]  [{CYAN_ACCENT}]{job.location or job.country or 'Unknown location'}[/]\n\n"
-            f"[{FG_MUTED}]{'Score':<11}[/] {score_str}\n"
-            f"[{FG_MUTED}]{'Status':<11}[/] [{MINT_SUCCESS}]{job.status}[/]\n"
-            f"[{FG_MUTED}]{'Track':<11}[/] [{ORCHID_ACCENT}]{job.lane or '-'}[/]\n"
-            f"[{FG_MUTED}]{'Seniority':<11}[/] [{FG_PRIMARY}]{job.seniority or '-'}[/]\n"
-            f"[{FG_MUTED}]{'Source':<11}[/] [{CYAN_ACCENT}]{job.source or '-'}[/]\n"
-            f"[{FG_MUTED}]{'Deadline':<11}[/] [{FG_PRIMARY}]{job.deadline or 'Rolling / unspecified'}[/]\n"
-            f"[{FG_MUTED}]{'Signals':<11}[/] [{FG_SECONDARY}]{', '.join(job.signals) if job.signals else '-'}[/]\n\n"
-            f"[bold {PINK_PRIMARY}]Why it matched[/]\n[{FG_SECONDARY}]{job.why or 'No rationale recorded.'}[/]\n\n"
-            f"[bold {FG_PRIMARY}]Listing URL[/]\n[underline {CYAN_ACCENT}]{job.url}[/]\n\n"
-            f"[{FG_DIM}]Press 'o' or click Open URL to open in browser.[/]"
-        )
+        rows = _kv_lines((
+            ("Score", score_str), ("Status", f"[{MINT_SUCCESS}]{job.status}[/]"), ("Track", f"[{ORCHID_ACCENT}]{job.lane or '-'}[/]"),
+            ("Seniority", f"[{FG_PRIMARY}]{job.seniority or '-'}[/]"), ("Source", f"[{CYAN_ACCENT}]{job.source or '-'}[/]"),
+            ("Deadline", f"[{FG_PRIMARY}]{job.deadline or 'Rolling / unspecified'}[/]"),
+            ("Signals", f"[{FG_SECONDARY}]{', '.join(job.signals) if job.signals else '-'}[/]"),
+        ))
+        detail.update("\n".join([
+            f"[bold {FG_PRIMARY}]{job.title}[/]",
+            f"[{FG_SECONDARY}]{job.company or 'Unknown company'}[/]  [{FG_DIM}]·[/]  [{CYAN_ACCENT}]{job.location or job.country or 'Unknown location'}[/]", "",
+            *rows, "", f"[bold {PINK_PRIMARY}]Why it matched[/]", f"[{FG_SECONDARY}]{job.why or 'No rationale recorded.'}[/]", "",
+            f"[bold {FG_PRIMARY}]Listing URL[/]", f"[underline {CYAN_ACCENT}]{job.url}[/]", "",
+            f"[{FG_DIM}]Press 'o' or click Open URL to open in browser.[/]",
+        ]))
 
     def _open_job_url(self, url: str) -> None:
         self.notify(f"Opened {url}") if open_url_in_browser(url) else self.notify("Could not open URL in browser.", severity="warning")
@@ -838,12 +814,9 @@ class PashasJobAgentApp(App[None]):
                 ),
             ))
         except Exception as exc:
-            self.notify(f"Invalid sources config: {exc}", severity="error")
-            self.set_status_pill("Sources save failed", level="error")
+            self._fail_status("Sources save failed", f"Invalid sources config: {exc}")
             return
-        self._refresh_all_views()
-        self.set_status_pill("Saved sources.yaml", level="ok")
-        self.notify(f"Saved {saved}")
+        self._ok_refresh("Saved sources.yaml", f"Saved {saved}")
 
     # -- Profile & Tracks --
 
@@ -916,53 +889,32 @@ class PashasJobAgentApp(App[None]):
         try:
             dval = self.query_one("#prof-delivery", Select).value
             channel = cast(DeliveryChannelType, dval if dval in {"telegram", "terminal"} else "telegram")
-            updated = CandidateProfile(
-                version=base.version,
-                candidate=CandidateInfo(
-                    name=self._in("#prof-name") or None, summary=self._in("#prof-summary"),
-                    graduation_year=base.candidate.graduation_year, languages=base.candidate.languages,
-                    work_authorization=base.candidate.work_authorization, relocation=base.candidate.relocation,
-                ),
-                tracks=tuple(self._editable_tracks), skill_signals=base.skill_signals, cross_bonuses=base.cross_bonuses,
-                geography=GeographyConfig(
-                    primary_countries=tuple(normalize_country_code(c, strict=True) for c in _split_csv(self._in("#prof-primary-countries"))),
-                    secondary_countries=tuple(normalize_country_code(c, strict=True) for c in _split_csv(self._in("#prof-secondary-countries"))),
-                    preferred_cities=_split_csv(self._in("#prof-cities")), remote_ok=base.geography.remote_ok,
-                ),
-                seniority_targets=_split_csv(self._in("#prof-seniority")),
-                hard_gates=HardGatesConfig(
-                    allow_phd_required=self._sw("#prof-allow-phd"), allow_security_clearance=self._sw("#prof-allow-clearance"),
-                    exclude_senior_titles=self._sw("#prof-exclude-senior"),
-                    exclude_pure_frontend=base.hard_gates.exclude_pure_frontend,
-                    exclude_nontechnical_pm=base.hard_gates.exclude_nontechnical_pm,
-                    max_years_required=int(self._in("#prof-max-years") or "3"),
-                    max_stale_days=int(self._in("#prof-max-stale") or "45"),
-                ),
-                priority_employers=base.priority_employers,
-                limits=LimitsConfig(
-                    max_results=int(self._in("#prof-max-results") or "20"), max_per_country=base.limits.max_per_country,
-                    max_per_employer=int(self._in("#prof-max-company") or "4"), minimum_score=base.limits.minimum_score,
-                    max_digest_chars=base.limits.max_digest_chars, max_llm_extractions=base.limits.max_llm_extractions,
-                ),
-                coverage=base.coverage, delivery=DeliveryConfig(default_channel=channel),
-                jev=base.jev.model_copy(update={"enabled": self._sw("#prof-jev-enabled"), "broad_recall": self._sw("#prof-jev-broad")}),
-            )
-            saved = self.backend.save_profile_config(updated)
+            updated = base.model_copy(update={
+                "candidate": base.candidate.model_copy(update={"name": self._in("#prof-name") or None, "summary": self._in("#prof-summary")}),
+                "tracks": tuple(self._editable_tracks),
+                "geography": base.geography.model_copy(update={
+                    "primary_countries": tuple(normalize_country_code(c, strict=True) for c in _split_csv(self._in("#prof-primary-countries"))),
+                    "secondary_countries": tuple(normalize_country_code(c, strict=True) for c in _split_csv(self._in("#prof-secondary-countries"))),
+                    "preferred_cities": _split_csv(self._in("#prof-cities")),
+                }),
+                "seniority_targets": _split_csv(self._in("#prof-seniority")),
+                "hard_gates": base.hard_gates.model_copy(update={
+                    "allow_phd_required": self._sw("#prof-allow-phd"), "allow_security_clearance": self._sw("#prof-allow-clearance"),
+                    "exclude_senior_titles": self._sw("#prof-exclude-senior"),
+                    "max_years_required": int(self._in("#prof-max-years") or "3"), "max_stale_days": int(self._in("#prof-max-stale") or "45"),
+                }),
+                "limits": base.limits.model_copy(update={"max_results": int(self._in("#prof-max-results") or "20"), "max_per_employer": int(self._in("#prof-max-company") or "4")}),
+                "delivery": DeliveryConfig(default_channel=channel),
+                "jev": base.jev.model_copy(update={"enabled": self._sw("#prof-jev-enabled"), "broad_recall": self._sw("#prof-jev-broad")}),
+            })
+            saved = self.backend.save_profile_config(CandidateProfile.model_validate(updated.model_dump()))
         except Exception as exc:
-            self.notify(f"Invalid profile: {exc}", severity="error")
-            self.set_status_pill("Profile save failed", level="error")
+            self._fail_status("Profile save failed", f"Invalid profile: {exc}")
             return
-        self._refresh_all_views()
-        self.set_status_pill("Saved profile.yaml", level="ok")
-        self.notify(f"Saved {saved}")
+        self._ok_refresh("Saved profile.yaml", f"Saved {saved}")
 
     def action_open_cv_onboarding(self) -> None:
-        def _on_done(saved: bool | None) -> None:
-            if saved:
-                self._refresh_all_views()
-                self.set_status_pill("CV onboarding complete", level="ok")
-                self.notify("Saved generated profile.yaml & sources.yaml!")
-        self.push_screen(CVOnboardingModal(self.backend), _on_done)
+        self.push_screen(CVOnboardingModal(self.backend), lambda saved: self._ok_refresh("CV onboarding complete", "Saved generated profile.yaml & sources.yaml!") if saved else None)
 
     # -- Deliveries & History --
 
@@ -991,16 +943,12 @@ class PashasJobAgentApp(App[None]):
         st_col = MINT_SUCCESS if rec.status == "delivered" else (CORAL_ERROR if rec.status == "failed" else AMBER_WARNING)
         lines = [
             f"[bold {FG_PRIMARY}]Delivery {rec.delivery_id}[/]", "",
-            f"[{FG_MUTED}]{'Channel':<11}[/] [{CYAN_ACCENT}]{rec.channel}[/]",
-            f"[{FG_MUTED}]{'Status':<11}[/] [bold {st_col}]{rec.status}[/]",
-            f"[{FG_MUTED}]{'Created':<11}[/] [{FG_PRIMARY}]{rec.created_at.replace('T', ' ')[:19]}[/]",
-            f"[{FG_MUTED}]{'Jobs':<11}[/] [{FG_PRIMARY}]{len(rec.selected_urls)}[/]", "",
-            f"[bold {PINK_PRIMARY}]Chunks ({len(rec.chunks)})[/]",
+            *_kv_lines((
+                ("Channel", f"[{CYAN_ACCENT}]{rec.channel}[/]"), ("Status", f"[bold {st_col}]{rec.status}[/]"),
+                ("Created", f"[{FG_PRIMARY}]{rec.created_at.replace('T', ' ')[:19]}[/]"), ("Jobs", f"[{FG_PRIMARY}]{len(rec.selected_urls)}[/]"),
+            )), "", f"[bold {PINK_PRIMARY}]Chunks ({len(rec.chunks)})[/]",
+            *(f"  [{FG_DIM}]#{c.index}[/]  [{MINT_SUCCESS if c.status == 'sent' else AMBER_WARNING}]{c.status}[/]  [{FG_MUTED}]{len(c.text)} chars[/]{f'  [{CORAL_ERROR}]{c.last_error}[/]' if c.last_error else ''}" for c in rec.chunks),
         ]
-        for ch in rec.chunks:
-            col = MINT_SUCCESS if ch.status == "sent" else AMBER_WARNING
-            err = f"  [{CORAL_ERROR}]{ch.last_error}[/]" if ch.last_error else ""
-            lines.append(f"  [{FG_DIM}]#{ch.index}[/]  [{col}]{ch.status}[/]  [{FG_MUTED}]{len(ch.text)} chars[/]{err}")
         if rec.chunks:
             lines.extend(["", f"[bold {CYAN_ACCENT}]Message Preview[/]", "\n---\n".join(c.text for c in rec.chunks)])
         self.query_one("#deliveries-detail", Static).update("\n".join(lines))
@@ -1051,24 +999,18 @@ class PashasJobAgentApp(App[None]):
 
     def _save_env_from_form(self) -> None:
         updates: dict[str, str | None] = {
-            "OPENAI_MODEL": self.query_one("#env-openai-model", Input).value.strip(),
-            "OPENAI_BASE_URL": self.query_one("#env-openai-base", Input).value.strip(),
-            "TELEGRAM_CHAT_ID": self.query_one("#env-tg-chat", Input).value.strip(),
+            "OPENAI_MODEL": self._in("#env-openai-model"), "OPENAI_BASE_URL": self._in("#env-openai-base"),
+            "TELEGRAM_CHAT_ID": self._in("#env-tg-chat"),
         }
-        for env_key, wid in (
-            ("OPENAI_API_KEY", "#env-openai-key"), ("OPENROUTER_API_KEY", "#env-openrouter-key"),
-            ("TELEGRAM_BOT_TOKEN", "#env-tg-token"), ("BRAVE_API_KEY", "#env-brave-key"),
-        ):
-            if val := self.query_one(wid, Input).value.strip():
+        for env_key, wid in (("OPENAI_API_KEY", "#env-openai-key"), ("OPENROUTER_API_KEY", "#env-openrouter-key"), ("TELEGRAM_BOT_TOKEN", "#env-tg-token"), ("BRAVE_API_KEY", "#env-brave-key")):
+            if val := self._in(wid):
                 updates[env_key] = val
         try:
             saved = self.backend.save_env_values(updates)
         except Exception as exc:
             self.notify(f"Could not save .env: {exc}", severity="error")
             return
-        self._refresh_all_views()
-        self.set_status_pill("Saved .env", level="ok")
-        self.notify(f"Updated {saved} (0o600)")
+        self._ok_refresh("Saved .env", f"Updated {saved} (0o600)")
 
     def action_open_model_picker(self) -> None:
         def _on_selected(model_id: str | None) -> None:
@@ -1079,12 +1021,7 @@ class PashasJobAgentApp(App[None]):
         self.push_screen(ModelPickerModal(self.backend), _on_selected)
 
     def action_open_telegram_setup(self) -> None:
-        def _on_saved(saved: bool | None) -> None:
-            if saved:
-                self._refresh_all_views()
-                self.set_status_pill("Telegram configured", level="ok")
-                self.notify("Telegram bot settings saved!")
-        self.push_screen(TelegramSetupModal(self.backend), _on_saved)
+        self.push_screen(TelegramSetupModal(self.backend), lambda saved: self._ok_refresh("Telegram configured", "Telegram bot settings saved!") if saved else None)
 
     # -- Schedule Generator --
 
@@ -1129,14 +1066,11 @@ class PashasJobAgentApp(App[None]):
             if res.delivery_result is not None:
                 d_col = MINT_SUCCESS if res.delivery_result.delivered else CORAL_ERROR
                 log.write(f"  Delivery ({res.delivery_result.record.channel}): [{d_col}]{res.delivery_result.record.status}[/]")
-            self._refresh_all_views()
-            self.set_status_pill(f"Done · {n} matches", level="ok")
-            self.notify(f"Crawl complete: {n} matched jobs.")
+            self._ok_refresh(f"Done · {n} matches", f"Crawl complete: {n} matched jobs.")
         elif worker.state == WorkerState.ERROR:
             self._is_running_crawl = False
             log.write(f"[bold {CORAL_ERROR}]✗ Crawl failed: {worker.error}[/]")
-            self.set_status_pill("Crawl failed", level="error")
-            self.notify(f"Crawl failed: {worker.error}", severity="error")
+            self._fail_status("Crawl failed", f"Crawl failed: {worker.error}")
 
     def _handle_doctor_worker(self, worker: Worker[Any]) -> None:
         if worker.state == WorkerState.SUCCESS:
@@ -1146,8 +1080,7 @@ class PashasJobAgentApp(App[None]):
             self.set_status_pill(f"Doctor: {errors} errors" if errors else "Doctor: all checks ok", level="error" if errors else "ok")
             self.notify("Network doctor checks finished.")
         elif worker.state == WorkerState.ERROR:
-            self.set_status_pill("Doctor error", level="error")
-            self.notify(f"Doctor failed: {worker.error}", severity="error")
+            self._fail_status("Doctor error", f"Doctor failed: {worker.error}")
 
     def _handle_deliver_worker(self, worker: Worker[Any]) -> None:
         if worker.state == WorkerState.SUCCESS:
@@ -1163,8 +1096,7 @@ class PashasJobAgentApp(App[None]):
                 self.set_status_pill("Delivery partial", level="warn")
                 self.notify("Some delivery chunks failed. Check the Deliveries view.", severity="warning")
         elif worker.state == WorkerState.ERROR:
-            self.set_status_pill("Delivery failed", level="error")
-            self.notify(f"Delivery error: {worker.error}", severity="error")
+            self._fail_status("Delivery failed", f"Delivery error: {worker.error}")
 
 
 def launch_tui(

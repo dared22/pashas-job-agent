@@ -10,6 +10,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, Select, Static, Switch
+from textual.worker import Worker, WorkerState
 
 from job_crawler.models.delivery import DeliveryChannelType
 from job_crawler.models.profile import TrackConfig, normalize_country_code
@@ -41,6 +42,10 @@ class _CancelModal(ModalScreen[_T]):
 
     def _in(self, wid: str) -> str:
         return self.query_one(wid, Input).value.strip()
+
+    def _match_worker(self, event: object, *names: str) -> Worker[Any] | None:
+        w = getattr(event, "worker", None)
+        return w if isinstance(w, Worker) and w.name in names else None
 
 
 class BoardModal(_CancelModal[BoardTarget | None]):
@@ -203,9 +208,7 @@ class CVOnboardingModal(_CancelModal[bool]):
         self.run_worker(lambda: self.backend.run_cv_onboarding(cv_path=cv_path, countries=countries, seniority=seniority, delivery=delivery), thread=True, exclusive=True, exit_on_error=False, name="cv-onboarding")
 
     def on_worker_state_changed(self, event: object) -> None:
-        from textual.worker import Worker, WorkerState
-        worker = getattr(event, "worker", None)
-        if not isinstance(worker, Worker) or worker.name != "cv-onboarding":
+        if (worker := self._match_worker(event, "cv-onboarding")) is None:
             return
         if worker.state == WorkerState.SUCCESS:
             self.dismiss(True)
@@ -242,7 +245,6 @@ class ModelPickerModal(_CancelModal[str | None]):
     def on_mount(self) -> None:
         self.query_one("#model-picker-table", DataTable).add_columns("Model ID", "Name", "Provider", "Origin", "Notes")
         self._populate_table("")
-        super().on_mount()
 
     def _populate_table(self, query: str) -> None:
         tokens = query.strip().lower().split()
@@ -280,9 +282,7 @@ class ModelPickerModal(_CancelModal[str | None]):
             self.run_worker(self.backend.fetch_openrouter_models, thread=True, exclusive=True, exit_on_error=False, name="fetch-openrouter-models")
 
     def on_worker_state_changed(self, event: object) -> None:
-        from textual.worker import Worker, WorkerState
-        worker = getattr(event, "worker", None)
-        if not isinstance(worker, Worker) or worker.name != "fetch-openrouter-models":
+        if (worker := self._match_worker(event, "fetch-openrouter-models")) is None:
             return
         self.query_one("#model-fetch-live", Button).disabled = False
         err = self.query_one("#model-error", Static)
@@ -375,9 +375,7 @@ class TelegramSetupModal(_CancelModal[bool]):
         self.run_worker(lambda: self.backend.send_telegram_test_message(bot_token=token, chat_id=chat_id or None), thread=True, exclusive=True, exit_on_error=False, name="tg-test")
 
     def on_worker_state_changed(self, event: object) -> None:
-        from textual.worker import Worker, WorkerState
-        worker = getattr(event, "worker", None)
-        if not isinstance(worker, Worker) or worker.name not in {"tg-detect", "tg-test"}:
+        if (worker := self._match_worker(event, "tg-detect", "tg-test")) is None:
             return
         self._set_busy(False)
         status = self.query_one("#tg-status", Static)

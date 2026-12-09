@@ -49,37 +49,17 @@ _PENDING_COMMIT_FILENAME = ".pending_ledger_commit.json"
 _DEFAULT_LINKEDIN_STAGING_PATH = Path("state/linkedin_candidates.json")
 
 
-def _default_llm_client_factory(secrets: SecretsConfig) -> LLMClient:
-    return OpenAICompatClient.from_secrets(secrets)
-
-
-def _default_triage_client_factory(secrets: SecretsConfig, profile: CandidateProfile) -> TriageClient | None:
-    return OpenRouterJevClient.from_secrets(secrets, profile_model=profile.jev.model) if secrets.has_jev else None
-
-
-def _default_telegram_channel_factory(secrets: SecretsConfig, store: DeliveryStore) -> DeliveryChannel:
-    return TelegramDeliveryChannel.from_secrets(secrets, store=store)
-
-
-def _default_network_http_client_factory() -> httpx.Client:
-    return httpx.Client(timeout=10.0, follow_redirects=False)
-
-
-def _default_now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 @dataclass(frozen=True)
 class RuntimeFactories:
     """Injectable runtime factories for LLM, Jev triage, HTTP, Telegram, and clock dependencies."""
-    llm_client_factory: LLMClientFactory = _default_llm_client_factory
-    triage_client_factory: TriageClientFactory = _default_triage_client_factory
+    llm_client_factory: LLMClientFactory = lambda secrets: OpenAICompatClient.from_secrets(secrets)
+    triage_client_factory: TriageClientFactory = lambda secrets, profile: OpenRouterJevClient.from_secrets(secrets, profile_model=profile.jev.model) if secrets.has_jev else None
     discovery_http_client_factory: HTTPClientFactory = lambda: None
     extraction_http_client_factory: HTTPClientFactory = lambda: None
-    telegram_channel_factory: TelegramChannelFactory = _default_telegram_channel_factory
-    network_http_client_factory: Callable[[], httpx.Client] = _default_network_http_client_factory
+    telegram_channel_factory: TelegramChannelFactory = lambda secrets, store: TelegramDeliveryChannel.from_secrets(secrets, store=store)
+    network_http_client_factory: Callable[[], httpx.Client] = lambda: httpx.Client(timeout=10.0, follow_redirects=False)
     jev_probe_transport_factory: Callable[[], httpx.BaseTransport | None] = lambda: None
-    now_fn: NowFactory = _default_now
+    now_fn: NowFactory = lambda: datetime.now(timezone.utc)
 
 
 def _atomic_write_text(path: Path, content: str, *, fsync_dir: bool = False) -> Path:
@@ -422,27 +402,23 @@ def _handle_doctor_network(
     cli_ctx: CLIContext, _profile: CandidateProfile | None, sources: SourcesConfig | None, factories: RuntimeFactories,
 ) -> list[DoctorCheck]:
     checks: list[DoctorCheck] = []
+    add = lambda n, s, d: checks.append(DoctorCheck(n, s, d))
     client = factories.network_http_client_factory()
     try:
         if cli_ctx.secrets.has_llm:
             try:
                 clean_base, basic_auth = _validate_and_split_base_url(_resolve_effective_base_url(cli_ctx.secrets.effective_llm_base_url()))
             except Exception:
-                checks.append(DoctorCheck("Network: LLM", "error", "Invalid OPENAI_BASE_URL configuration"))
+                add("Network: LLM", "error", "Invalid OPENAI_BASE_URL configuration")
             else:
                 try:
                     kw: dict[str, Any] = {"headers": {"Authorization": f"Bearer {cli_ctx.secrets.effective_llm_api_key()}"}}
                     if basic_auth is not None:
                         kw["auth"] = httpx.BasicAuth(*basic_auth)
-                    r = client.get(f"{clean_base.rstrip('/')}/models", **kw)
-                    if r.status_code == 200:
-                        checks.append(DoctorCheck("Network: LLM", "ok", f"Reachable (HTTP {r.status_code})"))
-                    elif r.status_code in {401, 403}:
-                        checks.append(DoctorCheck("Network: LLM", "error", f"Authentication rejected (HTTP {r.status_code})"))
-                    else:
-                        checks.append(DoctorCheck("Network: LLM", "warn", f"Responded with HTTP {r.status_code}"))
+                    code = client.get(f"{clean_base.rstrip('/')}/models", **kw).status_code
+                    add("Network: LLM", *(("ok", f"Reachable (HTTP {code})") if code == 200 else (("error", f"Authentication rejected (HTTP {code})") if code in {401, 403} else ("warn", f"Responded with HTTP {code}"))))
                 except (httpx.HTTPError, OSError, ValueError) as exc:
-                    checks.append(DoctorCheck("Network: LLM", "error", f"Connection failed: {type(exc).__name__}"))
+                    add("Network: LLM", "error", f"Connection failed: {type(exc).__name__}")
 
         if cli_ctx.secrets.has_jev:
             from job_crawler.llm.jev_client import JevAuthenticationError, JevError, _parse_noul_answer, _validate_jev_api_url
@@ -452,7 +428,7 @@ def _handle_doctor_network(
             try:
                 _validate_jev_api_url(raw_jev)
             except JevError:
-                checks.append(DoctorCheck("Network: Jev (OpenRouter)", "error", "Invalid JEV_API_URL configuration"))
+                add("Network: Jev (OpenRouter)", "error", "Invalid JEV_API_URL configuration")
             else:
                 probe_model = cli_ctx.secrets.effective_jev_model(_profile.jev.model if _profile is not None else None)
                 try:
@@ -462,53 +438,35 @@ def _handle_doctor_network(
                     ) as jp:
                         ans = jp.decide(state="Junior Python ML Engineer", questions={"ping": {"type": "noul", "instructions": "Is this a technical role?"}})
                 except JevAuthenticationError:
-                    checks.append(DoctorCheck("Network: Jev (OpenRouter)", "error", "Authentication rejected by Jev Decisions API"))
+                    add("Network: Jev (OpenRouter)", "error", "Authentication rejected by Jev Decisions API")
                 except LLMResponseError:
-                    checks.append(DoctorCheck("Network: Jev (OpenRouter)", "warn", "Decisions API returned invalid JSON or missing 'answers'"))
+                    add("Network: Jev (OpenRouter)", "warn", "Decisions API returned invalid JSON or missing 'answers'")
                 except JevError as exc:
-                    checks.append(DoctorCheck("Network: Jev (OpenRouter)", "error", _redact_secrets(str(exc), cli_ctx.secrets)))
+                    add("Network: Jev (OpenRouter)", "error", _redact_secrets(str(exc), cli_ctx.secrets))
                 else:
-                    checks.append(
-                        DoctorCheck("Network: Jev (OpenRouter)", "ok", f"Decisions API reachable (HTTP 200, model={probe_model})")
-                        if _parse_noul_answer(ans, "ping") is not None
-                        else DoctorCheck("Network: Jev (OpenRouter)", "warn", "Decisions API returned HTTP 200 without a usable probe answer")
-                    )
+                    add("Network: Jev (OpenRouter)", *(("ok", f"Decisions API reachable (HTTP 200, model={probe_model})") if _parse_noul_answer(ans, "ping") is not None else ("warn", "Decisions API returned HTTP 200 without a usable probe answer")))
 
         if cli_ctx.secrets.has_telegram:
             install_httpx_token_redaction()
             try:
-                r = client.get(f"https://api.telegram.org/bot{cli_ctx.secrets.get_telegram_bot_token()}/getMe")
-                if r.status_code == 200:
-                    checks.append(DoctorCheck("Network: Telegram", "ok", "Bot API reachable (HTTP 200)"))
-                elif r.status_code in {401, 403}:
-                    checks.append(DoctorCheck("Network: Telegram", "error", f"Bot token rejected (HTTP {r.status_code})"))
-                else:
-                    checks.append(DoctorCheck("Network: Telegram", "warn", f"Bot API returned HTTP {r.status_code}"))
+                code = client.get(f"https://api.telegram.org/bot{cli_ctx.secrets.get_telegram_bot_token()}/getMe").status_code
+                add("Network: Telegram", *(("ok", "Bot API reachable (HTTP 200)") if code == 200 else (("error", f"Bot token rejected (HTTP {code})") if code in {401, 403} else ("warn", f"Bot API returned HTTP {code}"))))
             except (httpx.HTTPError, OSError, ValueError) as exc:
-                checks.append(DoctorCheck("Network: Telegram", "error", f"Connection failed: {type(exc).__name__}"))
+                add("Network: Telegram", "error", f"Connection failed: {type(exc).__name__}")
 
         if sources is None or sources.bindeleddet.enabled:
             try:
-                r = client.get(BINDELEDDET_API_URL, headers={"User-Agent": "job-crawler/1.0"})
-                checks.append(
-                    DoctorCheck("Network: Bindeleddet", "ok", "API reachable (HTTP 200)")
-                    if r.status_code == 200
-                    else DoctorCheck("Network: Bindeleddet", "warn", f"Returned HTTP {r.status_code}")
-                )
+                code = client.get(BINDELEDDET_API_URL, headers={"User-Agent": "job-crawler/1.0"}).status_code
+                add("Network: Bindeleddet", *(("ok", "API reachable (HTTP 200)") if code == 200 else ("warn", f"Returned HTTP {code}")))
             except (httpx.HTTPError, OSError) as exc:
-                checks.append(DoctorCheck("Network: Bindeleddet", "warn", f"Unreachable: {type(exc).__name__}"))
+                add("Network: Bindeleddet", "warn", f"Unreachable: {type(exc).__name__}")
 
         if sources is not None and sources.finn.enabled:
             try:
                 r = client.get(FINN_SEARCH_URL, params={"q": "developer"}, headers={"User-Agent": "job-crawler/1.0"})
-                if r.status_code != 200:
-                    checks.append(DoctorCheck("Network: FINN.no", "warn", f"Returned HTTP {r.status_code}"))
-                elif parse_finn_search_html(r.text)[1]:
-                    checks.append(DoctorCheck("Network: FINN.no", "ok", "Job search reachable (HTTP 200)"))
-                else:
-                    checks.append(DoctorCheck("Network: FINN.no", "warn", "HTTP 200 without FINN search state (possible challenge page)"))
+                add("Network: FINN.no", *(("warn", f"Returned HTTP {r.status_code}") if r.status_code != 200 else (("ok", "Job search reachable (HTTP 200)") if parse_finn_search_html(r.text)[1] else ("warn", "HTTP 200 without FINN search state (possible challenge page)"))))
             except (httpx.HTTPError, OSError, ValueError) as exc:
-                checks.append(DoctorCheck("Network: FINN.no", "warn", f"Unreachable: {type(exc).__name__}"))
+                add("Network: FINN.no", "warn", f"Unreachable: {type(exc).__name__}")
     finally:
         _close_if_closable(client)
     return checks

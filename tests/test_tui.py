@@ -335,6 +335,15 @@ def test_tui_telegram_guided_setup_detect_and_test(tmp_path: Path) -> None:
             backend.detect_telegram_chat("999999:NEVER_LEAK_THIS", client=client)
         assert "NEVER_LEAK_THIS" not in str(exc.value)
 
+    def ok_false_handler(req: httpx.Request) -> httpx.Response:
+        assert (req.method, str(req.url)) == ("GET", "https://api.telegram.org/bot999999:NEVER_LEAK_THIS/getMe")
+        return json_response({"ok": False, "description": "Bad request for 999999:NEVER_LEAK_THIS"})
+
+    with make_http_client(ok_false_handler) as client:
+        with pytest.raises(RuntimeError) as exc:
+            backend.detect_telegram_chat("999999:NEVER_LEAK_THIS", client=client)
+        assert "[REDACTED]" in str(exc.value) and "NEVER_LEAK_THIS" not in str(exc.value)
+
     backend.detect_telegram_chat = lambda _tok=None, **_kw: ("pashas_job_bot", "987654321", "Connected to @pashas_job_bot — detected Chat ID 987654321 (Pasha).")  # type: ignore[method-assign]
     backend.send_telegram_test_message = lambda **_kw: "Test message sent to Chat ID 987654321!"  # type: ignore[method-assign]
 
