@@ -3,22 +3,24 @@
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict, deque
-from datetime import datetime, timezone
 import fcntl
 import json
 import math
-from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
+from collections import defaultdict, deque
+from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-import re
 
 import job_pipeline as pipeline
 
 BASE = Path(__file__).resolve().parents[1]
 STOP_CODES = {'NEED_SETUP', 'NEED_LOGIN', 'PLATFORM_BLOCKED', 'RATE_LIMITED', 'BUSY', 'TIMEOUT', 'UPSTREAM_BROKEN'}
+_BLOCKED_CODES = {'NEED_LOGIN', 'PLATFORM_BLOCKED', 'RATE_LIMITED'}
+_JOB_VIEW_RE = re.compile(r'/jobs/view/(?:[^/]+-)?([0-9]+)/?')
 
 
 class ReachFailure(Exception):
@@ -31,10 +33,9 @@ def call_reach(executable, args, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 1:
         raise ReachFailure('BUDGET_EXHAUSTED')
-    timeout = min(60, remaining - 0.5)
     try:
         result = subprocess.run(
-            [executable, 'linkedin', *args, '--backend', 'opencli', '--timeout', str(timeout)],
+            [executable, 'linkedin', *args, '--backend', 'opencli', '--timeout', str(min(60, remaining - 0.5))],
             capture_output=True, text=True, timeout=remaining if remaining < 65 else 65,
         )
         data = json.loads(result.stdout)
@@ -47,13 +48,10 @@ def call_reach(executable, args, deadline):
     if not isinstance(data, dict) or data.get('schema_version') != 1 or type(data.get('ok')) is not bool:
         raise ReachFailure('UPSTREAM_BROKEN')
     if not data['ok']:
-        error = data.get('error')
-        code = error.get('code') if isinstance(error, dict) else None
-        # Agent-Reach 1.6.1 mislabels a successful empty OpenCLI search as broken.
-        if (args[0] == 'jobs' and code == 'UPSTREAM_BROKEN'
-                and error.get('message') == 'OpenCLI finished but returned no items'):
+        error = data.get('error') if isinstance(data.get('error'), dict) else {}
+        code = error.get('code')
+        if args[0] == 'jobs' and code == 'UPSTREAM_BROKEN' and error.get('message') == 'OpenCLI finished but returned no items':
             raise ReachFailure('NOT_FOUND')
-        # Do not persist arbitrary upstream messages, stdout, or browser credentials.
         raise ReachFailure(code if code in STOP_CODES | {'NOT_FOUND', 'BAD_INPUT'} else 'UPSTREAM_BROKEN')
     if result.returncode or not isinstance(data.get('items'), list):
         raise ReachFailure('UPSTREAM_BROKEN')
@@ -70,58 +68,49 @@ def job_url(value):
         return None
     if parts.scheme != 'https' or not (host == 'linkedin.com' or host.endswith('.linkedin.com')):
         return None
-    match = re.fullmatch(r'/jobs/view/(?:[^/]+-)?([0-9]+)/?', parts.path)
+    match = _JOB_VIEW_RE.fullmatch(parts.path)
     return f'https://linkedin.com/jobs/view/{match[1]}' if match else None
 
 
 def detail_job_ids(item):
-    """Extract all LinkedIn job IDs present across outer item.url and raw.url.
-
-    Checks both http and https URLs and extracts both /jobs/view/<id> path IDs
-    and ?currentJobId=<id> query IDs on every URL so any conflicting ID is caught.
-    """
+    """Extract all LinkedIn job IDs across outer item.url and raw.url (path + currentJobId)."""
     if not isinstance(item, dict):
         return set()
     raw = item.get('raw') if isinstance(item.get('raw'), dict) else {}
     ids = set()
-    for candidate in (item.get('url'), raw.get('url')):
-        if not isinstance(candidate, str):
+    for cand in (item.get('url'), raw.get('url')):
+        if not isinstance(cand, str):
             continue
         try:
-            parts = urlsplit(candidate.strip())
+            parts = urlsplit(cand.strip())
             host = (parts.hostname or '').lower()
         except ValueError:
             continue
-        if parts.scheme.lower() not in {'http', 'https'}:
+        if parts.scheme.lower() not in {'http', 'https'} or not (host == 'linkedin.com' or host.endswith('.linkedin.com')):
             continue
-        if not (host == 'linkedin.com' or host.endswith('.linkedin.com')):
-            continue
-        path_match = re.fullmatch(r'/jobs/view/(?:[^/]+-)?([0-9]+)/?', parts.path)
-        if path_match:
-            ids.add(path_match[1])
+        if m := _JOB_VIEW_RE.fullmatch(parts.path):
+            ids.add(m[1])
         for cid in parse_qs(parts.query).get('currentJobId', []):
-            if re.fullmatch(r'[0-9]+', cid.strip()):
-                ids.add(cid.strip())
+            if re.fullmatch(r'[0-9]+', s := cid.strip()):
+                ids.add(s)
     return ids
 
 
 def detail_job_id(item):
-    """Return the single agreed LinkedIn job ID for a detail item, or None if absent/conflicting."""
     ids = detail_job_ids(item)
     return next(iter(ids)) if len(ids) == 1 else None
 
 
 def lead_from_item(item, country, family):
     raw = item.get('raw') if isinstance(item.get('raw'), dict) else {}
-    url = job_url(item.get('url') or raw.get('url'))
-    if not url:
+    if not (url := job_url(item.get('url') or raw.get('url'))):
         return None
     listed = raw.get('listed') or item.get('published_at')
     return {
         'linkedin_id': url.rsplit('/', 1)[-1], 'url': url,
         'title': raw.get('title') or item.get('title'), 'company': raw.get('company'),
-        'location': raw.get('location'), 'query_country': country,
-        'query_families': [family], 'listed_text': listed,
+        'location': raw.get('location'), 'query_country': country, 'query_families': [family],
+        'listed_text': listed,
         'posted_at': listed if isinstance(listed, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', listed) else None,
         'salary_text': raw.get('salary'), 'description': '', 'detail_status': 'pending',
         'description_complete': False, 'evidence_verified': False,
@@ -129,19 +118,17 @@ def lead_from_item(item, country, family):
 
 
 def detail_order(leads, ledger):
-    known = {url for key, record in ledger.get('jobs', {}).items()
-             for url in pipeline.record_urls(dict(record, url=key))}
+    known = {u for k, rec in ledger.get('jobs', {}).items() for u in pipeline.record_urls(dict(rec, url=k))}
     buckets = defaultdict(deque)
-    ranked = sorted(leads, key=lambda j: (j['url'] in known, not pipeline.priority_employer(j), int(j['linkedin_id'])))
-    for lead in ranked:
+    for lead in sorted(leads, key=lambda j: (j['url'] in known, not pipeline.priority_employer(j), int(j['linkedin_id']))):
         buckets[(lead['query_country'], lead['query_families'][0])].append(lead)
     order = []
     for primary in (True, False):
         keys = sorted(k for k in buckets if (k[0] in pipeline.PRIMARY_COUNTRIES) == primary)
         while any(buckets[k] for k in keys):
-            for key in keys:
-                if buckets[key]:
-                    order.append(buckets[key].popleft())
+            for k in keys:
+                if buckets[k]:
+                    order.append(buckets[k].popleft())
     return order
 
 
@@ -154,61 +141,55 @@ def atomic_write(path, data):
 
 def collect(config, output, budget, *, executable=None):
     start = time.monotonic()
-    deadline = start + budget
-    search_deadline = start + min(config['search_budget_seconds'], budget / 2)
+    deadline, search_deadline = start + budget, start + min(config['search_budget_seconds'], budget / 2)
     executable = executable or shutil.which('agent-reach') or str(Path.home() / '.local/bin/agent-reach')
-    report = {'schema_version': 1, 'fetched_at': datetime.now(timezone.utc).isoformat(),
-              'completed_at': None, 'status': 'running', 'partial': True,
-              'attempts': [], 'sources': [], 'candidates': [], 'errors': []}
-    leads = {}
-    source_map = {}
-    stopped = False
+    report = {
+        'schema_version': 1, 'fetched_at': datetime.now(timezone.utc).isoformat(), 'completed_at': None,
+        'status': 'running', 'partial': True, 'attempts': [], 'sources': [], 'candidates': [], 'errors': [],
+    }
+    leads, source_map, stopped = {}, {}, False
     countries = config['countries']
     primary = [c for c in countries if c in pipeline.PRIMARY_COUNTRIES]
     secondary = [c for c in countries if c not in pipeline.PRIMARY_COUNTRIES]
-    queries = [(c, family) for group in (primary, secondary)
-               for family in config['queries'] for c in group]
+    queries = [(c, fam) for grp in (primary, secondary) for fam in config['queries'] for c in grp]
 
     def checkpoint():
-        report['candidates'] = list(leads.values())
-        report['sources'] = list(source_map.values())
+        report['candidates'], report['sources'] = list(leads.values()), list(source_map.values())
         atomic_write(output, report)
 
-    checkpoint()  # A fresh failure must not look like last week's successful data.
+    checkpoint()
     for country, family in queries:
         if time.monotonic() >= search_deadline - 1:
             break
-        source = source_map.setdefault(country, {'id': f'linkedin_{country.lower()}', 'country': country,
-                                                 'status': 'nothing_new', 'new_count': 0})
+        source = source_map.setdefault(country, {'id': f'linkedin_{country.lower()}', 'country': country, 'status': 'nothing_new', 'new_count': 0})
         variants = family.get('query_variants') or [family['query']]
-        week = datetime.now(timezone.utc).date().isocalendar().week
-        query = variants[(week - 1) % len(variants)]
+        query = variants[(datetime.now(timezone.utc).date().isocalendar().week - 1) % len(variants)]
         attempt = {'country': country, 'family': family['id'], 'action': 'jobs', 'query': query}
         report['attempts'].append(attempt)
         try:
-            items = call_reach(executable, ['jobs', query, '--location', countries[country],
-                                           '--limit', str(config['results_per_query'])], search_deadline)
+            items = call_reach(executable, ['jobs', query, '--location', countries[country], '--limit', str(config['results_per_query'])], search_deadline)
             attempt['status'] = 'ok' if items else 'nothing_new'
             for item in items:
-                lead = lead_from_item(item, country, family['id'])
-                if lead and lead['url'] not in leads:
+                if not (lead := lead_from_item(item, country, family['id'])):
+                    continue
+                if lead['url'] not in leads:
                     leads[lead['url']] = lead
                     source['new_count'] += 1
-                elif lead:
-                    old = leads[lead['url']]
-                    old['query_families'] = sorted(set(old['query_families'] + lead['query_families']))
+                else:
+                    leads[lead['url']]['query_families'] = sorted(set(leads[lead['url']]['query_families'] + lead['query_families']))
             if source['new_count'] and source['status'] not in {'error', 'blocked'}:
                 source['status'] = 'ok'
         except ReachFailure as exc:
             attempt['status'] = 'nothing_new' if exc.code == 'NOT_FOUND' else 'error'
             if exc.code != 'NOT_FOUND':
-                source['status'] = 'blocked' if exc.code in {'NEED_LOGIN', 'PLATFORM_BLOCKED', 'RATE_LIMITED'} else 'error'
+                source['status'] = 'blocked' if exc.code in _BLOCKED_CODES else 'error'
                 attempt['error_code'] = exc.code
                 report['errors'].append({'code': exc.code, 'country': country})
                 stopped = exc.code in STOP_CODES
         checkpoint()
         if stopped:
             break
+
     searched_all = sum(a['action'] == 'jobs' for a in report['attempts']) == len(queries)
     ledger = pipeline.load_ledger(pipeline.DEFAULT_LEDGER)
     if not stopped:
@@ -220,37 +201,33 @@ def collect(config, output, budget, *, executable=None):
             try:
                 items = call_reach(executable, ['read', lead['url']], deadline)
                 item0 = items[0] if items else None
-                raw = item0.get('raw') if isinstance(item0, dict) else None
-                raw = raw if isinstance(raw, dict) else {}
+                raw = item0.get('raw') if isinstance(item0, dict) and isinstance(item0.get('raw'), dict) else {}
                 found_ids = detail_job_ids(item0)
                 id_matches = found_ids == {lead['linkedin_id']}
-                id_conflicts = bool(found_ids) and not id_matches
-                if id_conflicts:
-                    lead['detail_status'] = 'incomplete'
-                    lead['description_complete'] = False
+                if bool(found_ids) and not id_matches:
+                    lead['detail_status'], lead['description_complete'] = 'incomplete', False
                 else:
-                    raw_description = raw.get('description')
-                    has_raw_description = isinstance(raw_description, str) and bool(raw_description.strip())
-                    description = raw_description or (item0.get('text') if isinstance(item0, dict) else '')
-                    lead['description'] = description or ''
-                    lead['detail_status'] = 'fetched' if description else 'incomplete'
-                    lead['description_complete'] = bool(has_raw_description and id_matches)
-                    # Keep the original search URL even when detail returns /jobs/search/.
+                    raw_desc = raw.get('description')
+                    desc = raw_desc or (item0.get('text') if isinstance(item0, dict) else '')
+                    lead['description'] = desc or ''
+                    lead['detail_status'] = 'fetched' if desc else 'incomplete'
+                    lead['description_complete'] = bool(isinstance(raw_desc, str) and raw_desc.strip() and id_matches)
                     if id_matches:
-                        for key in ('company', 'location', 'workplace_type', 'job_type', 'apply_url', 'company_url'):
-                            if raw.get(key):
-                                lead[key] = raw[key]
+                        for k in ('company', 'location', 'workplace_type', 'job_type', 'apply_url', 'company_url'):
+                            if raw.get(k):
+                                lead[k] = raw[k]
                 attempt['status'] = lead['detail_status']
             except ReachFailure as exc:
                 lead['detail_status'] = 'unavailable' if exc.code == 'NOT_FOUND' else 'error'
                 attempt.update(status=lead['detail_status'], error_code=exc.code)
                 if exc.code != 'NOT_FOUND':
                     report['errors'].append({'code': exc.code, 'country': lead['query_country']})
-                    source_map[lead['query_country']]['status'] = 'blocked' if exc.code in {'NEED_LOGIN', 'PLATFORM_BLOCKED', 'RATE_LIMITED'} else 'error'
+                    source_map[lead['query_country']]['status'] = 'blocked' if exc.code in _BLOCKED_CODES else 'error'
                 stopped = exc.code in STOP_CODES
             checkpoint()
             if stopped:
                 break
+
     report['partial'] = not searched_all or bool(report['errors']) or any(j['detail_status'] in {'pending', 'incomplete', 'error'} for j in leads.values())
     report['status'] = 'partial' if report['partial'] else 'complete'
     report['completed_at'] = datetime.now(timezone.utc).isoformat()
@@ -261,11 +238,9 @@ def collect(config, output, budget, *, executable=None):
 
 
 def fresh_staging(data, now=None):
-    """A partial run may contain usable leads, but never counts as verified evidence."""
     now = now or datetime.now(timezone.utc)
     stamp = pipeline.parse_datetime(data.get('fetched_at'))
-    return (data.get('schema_version') == 1 and data.get('status') in {'complete', 'partial'}
-            and stamp is not None and 0 <= (now - stamp).total_seconds() <= 86400)
+    return data.get('schema_version') == 1 and data.get('status') in {'complete', 'partial'} and stamp is not None and 0 <= (now - stamp).total_seconds() <= 86400
 
 
 def main():
