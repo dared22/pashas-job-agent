@@ -1236,3 +1236,48 @@ def test_round3_regressions_stale_retry_dir_fsync_alias_removal_and_terminal_red
     assert "top-secret-pw" not in res.output
     assert "alice:top-secret-pw" not in res.output
     assert "internal.example/jobs/1" in res.output
+
+
+def test_interactive_tty_terminal_delivery_renders_job_cards(tmp_path: Path) -> None:
+    cfg_dir, state_dir = tmp_path / "cfg", tmp_path / "state"
+    state_dir.mkdir(parents=True)
+    save_profile(
+        CandidateProfile(
+            tracks=(TrackConfig(id="ai_research", name="AI Research", icon="🔬", title_keywords=("research engineer",), body_keywords=("pytorch", "python")),),
+            delivery=DeliveryConfig(default_channel="terminal"),
+        ),
+        cfg_dir / "profile.yaml",
+    )
+    staging = tmp_path / "li.json"
+    staging.write_text(
+        json.dumps({
+            "schema_version": 1, "status": "complete", "fetched_at": "2026-10-01T10:00:00Z",
+            "sources": [{"id": "linkedin_no", "country": "NO", "status": "ok"}],
+            "candidates": [{
+                "title": "Graduate Research Engineer", "company": "Nordic Lab", "location": "Oslo, Norway",
+                "country": "NO", "url": "https://linkedin.com/jobs/view/828282",
+                "description": "Graduate PyTorch and Python research engineer role in Oslo.",
+                "detail_status": "fetched", "description_complete": True, "source": "linkedin_no",
+            }],
+        }),
+        encoding="utf-8",
+    )
+    save_sources(
+        SourcesConfig(
+            bindeleddet={"enabled": False}, greenhouse={"enabled": False}, lever={"enabled": False},
+            brave_search={"enabled": False}, linkedin_staging=LinkedInStagingConfig(enabled=True, path=str(staging)),
+        ),
+        cfg_dir / "sources.yaml",
+    )
+    factories = RuntimeFactories(llm_client_factory=lambda _s: _ScriptedLLMClient(_sample_cv_analysis()), now_fn=lambda: FIXED_NOW)
+    cli_app = create_app(services=build_default_services(factories), env={"OPENAI_API_KEY": "sk-test"}, home=tmp_path, is_tty=True)
+    res = CliRunner().invoke(cli_app, ["--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "run"])
+    assert res.exit_code == 0, res.output
+    assert "Graduate Research Engineer" in res.output
+    assert "Nordic Lab" in res.output
+    assert "https://linkedin.com/jobs/view/828282" in res.output
+    ledger = json.loads((state_dir / "jobs.json").read_text(encoding="utf-8"))
+    assert ledger["jobs"]["https://linkedin.com/jobs/view/828282"]["status"] == "reported"
+    latest = DeliveryStore(state_dir / "deliveries.json").latest()
+    assert latest is not None and latest.status == "delivered"
+

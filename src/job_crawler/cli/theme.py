@@ -13,75 +13,37 @@ from rich.console import Console
 from rich.theme import Theme
 
 BRAND_NAME = "PashasJobAgent"
+PINK_PRIMARY, CYAN_ACCENT, ORCHID_ACCENT = "#FF4FD8", "#38BDF8", "#C084FC"
+MINT_SUCCESS, AMBER_WARNING, CORAL_ERROR = "#4ADE80", "#FBBF24", "#FB7185"
+MUTED_GRAY, MUTED_HEX = "bright_black", "#6C7086"
 
-# Bright-pink modern AI CLI palette
-PINK_PRIMARY = "#FF4FD8"
-CYAN_ACCENT = "#38BDF8"
-ORCHID_ACCENT = "#C084FC"
-MINT_SUCCESS = "#4ADE80"
-AMBER_WARNING = "#FBBF24"
-CORAL_ERROR = "#FB7185"
-MUTED_GRAY = "bright_black"
-MUTED_HEX = "#6C7086"
+PALETTE: Mapping[str, str] = MappingProxyType({
+    "primary": PINK_PRIMARY, "cyan": CYAN_ACCENT, "orchid": ORCHID_ACCENT,
+    "mint": MINT_SUCCESS, "amber": AMBER_WARNING, "coral": CORAL_ERROR, "muted": MUTED_GRAY,
+})
 
-PALETTE: Mapping[str, str] = MappingProxyType(
-    {
-        "primary": PINK_PRIMARY,
-        "cyan": CYAN_ACCENT,
-        "orchid": ORCHID_ACCENT,
-        "mint": MINT_SUCCESS,
-        "amber": AMBER_WARNING,
-        "coral": CORAL_ERROR,
-        "muted": MUTED_GRAY,
-    }
-)
+RICH_THEME = Theme({
+    "brand": f"bold {PINK_PRIMARY}", "brand.border": PINK_PRIMARY, "brand.accent": PINK_PRIMARY,
+    "brand.subtle": f"bold {ORCHID_ACCENT}", "heading": f"bold {PINK_PRIMARY}",
+    "step": f"bold {CYAN_ACCENT}", "source": CYAN_ACCENT, "url": f"underline {CYAN_ACCENT}",
+    "track": f"bold {ORCHID_ACCENT}", "score": f"bold {PINK_PRIMARY}",
+    "success": f"bold {MINT_SUCCESS}", "warning": f"bold {AMBER_WARNING}",
+    "error": f"bold {CORAL_ERROR}", "muted": MUTED_GRAY, "rule": MUTED_GRAY,
+    "key": f"bold {CYAN_ACCENT}", "value": "default", "badge.ok": f"bold {MINT_SUCCESS}",
+    "badge.warn": f"bold {AMBER_WARNING}", "badge.err": f"bold {CORAL_ERROR}", "badge.skip": MUTED_GRAY,
+})
 
-RICH_THEME = Theme(
-    {
-        "brand": f"bold {PINK_PRIMARY}",
-        "brand.border": PINK_PRIMARY,
-        "brand.accent": PINK_PRIMARY,
-        "brand.subtle": f"bold {ORCHID_ACCENT}",
-        "heading": f"bold {PINK_PRIMARY}",
-        "step": f"bold {CYAN_ACCENT}",
-        "source": CYAN_ACCENT,
-        "url": f"underline {CYAN_ACCENT}",
-        "track": f"bold {ORCHID_ACCENT}",
-        "score": f"bold {PINK_PRIMARY}",
-        "success": f"bold {MINT_SUCCESS}",
-        "warning": f"bold {AMBER_WARNING}",
-        "error": f"bold {CORAL_ERROR}",
-        "muted": MUTED_GRAY,
-        "rule": MUTED_GRAY,
-        "key": f"bold {CYAN_ACCENT}",
-        "value": "default",
-        "badge.ok": f"bold {MINT_SUCCESS}",
-        "badge.warn": f"bold {AMBER_WARNING}",
-        "badge.err": f"bold {CORAL_ERROR}",
-        "badge.skip": MUTED_GRAY,
-    }
-)
-
-QUESTIONARY_STYLE = QuestionaryStyle(
-    [
-        ("qmark", f"fg:{PINK_PRIMARY} bold"),
-        ("question", "bold"),
-        ("answer", f"fg:{PINK_PRIMARY} bold"),
-        ("pointer", f"fg:{PINK_PRIMARY} bold"),
-        ("highlighted", f"fg:{PINK_PRIMARY} bold"),
-        ("selected", f"fg:{PINK_PRIMARY} bold"),
-        ("separator", f"fg:{MUTED_HEX}"),
-        ("instruction", f"fg:{CYAN_ACCENT}"),
-        ("text", ""),
-        ("disabled", f"fg:{MUTED_HEX} italic"),
-    ]
-)
+QUESTIONARY_STYLE = QuestionaryStyle([
+    ("qmark", f"fg:{PINK_PRIMARY} bold"), ("question", "bold"),
+    ("answer", f"fg:{PINK_PRIMARY} bold"), ("pointer", f"fg:{PINK_PRIMARY} bold"),
+    ("highlighted", f"fg:{PINK_PRIMARY} bold"), ("selected", f"fg:{PINK_PRIMARY} bold"),
+    ("separator", f"fg:{MUTED_HEX}"), ("instruction", f"fg:{CYAN_ACCENT}"),
+    ("text", ""), ("disabled", f"fg:{MUTED_HEX} italic"),
+])
 
 
 def _stream_is_tty(stream: TextIO | None) -> bool:
-    if stream is None:
-        return False
-    isatty = getattr(stream, "isatty", None)
+    isatty = getattr(stream, "isatty", None) if stream is not None else None
     if not callable(isatty):
         return False
     try:
@@ -96,23 +58,13 @@ def should_use_plain(
     is_tty: bool | None = None,
     env: Mapping[str, str] | None = None,
 ) -> bool:
-    """Return True when banners, spinners, and ANSI colors must be disabled.
-
-    Plain mode activates when ``--plain`` or ``--no-color`` is set, when the
-    ``NO_COLOR`` environment variable is non-empty, when ``TERM=dumb``, or when
-    stdout is not an interactive TTY.
-    """
+    """Return True when banners, spinners, and ANSI colors must be disabled."""
     if plain_flag or no_color_flag:
         return True
-
     environ = os.environ if env is None else env
-    if environ.get("NO_COLOR"):
+    if environ.get("NO_COLOR") or (environ.get("TERM") or "").strip().lower() == "dumb":
         return True
-    if (environ.get("TERM") or "").strip().lower() == "dumb":
-        return True
-
-    tty = _stream_is_tty(sys.stdout) if is_tty is None else bool(is_tty)
-    return not tty
+    return not (_stream_is_tty(sys.stdout) if is_tty is None else bool(is_tty))
 
 
 def is_plain_console(console: Console) -> bool:
@@ -132,63 +84,26 @@ def build_console(
     force_terminal: bool | None = None,
 ) -> Console:
     """Create a Rich Console with PashasJobAgent theming and plain-mode fallback."""
-    if is_tty is None:
-        target_stream = file if file is not None else (sys.stderr if stderr else sys.stdout)
-        effective_tty = _stream_is_tty(target_stream)
-    else:
-        effective_tty = bool(is_tty)
-
-    use_plain = should_use_plain(
-        plain_flag=plain,
-        no_color_flag=no_color,
-        is_tty=effective_tty,
-        env=env,
+    effective_tty = (
+        _stream_is_tty(file if file is not None else (sys.stderr if stderr else sys.stdout))
+        if is_tty is None
+        else bool(is_tty)
     )
-
+    use_plain = should_use_plain(plain_flag=plain, no_color_flag=no_color, is_tty=effective_tty, env=env)
     if use_plain:
         return Console(
-            file=file,
-            stderr=stderr,
-            theme=RICH_THEME,
-            no_color=True,
-            color_system=None,
-            force_terminal=False,
-            highlight=False,
-            markup=True,
-            emoji=True,
-            width=width,
-            soft_wrap=True,
+            file=file, stderr=stderr, theme=RICH_THEME, no_color=True, color_system=None,
+            force_terminal=False, highlight=False, markup=True, emoji=True, width=width, soft_wrap=True,
         )
-
-    resolved_force_terminal = True if force_terminal is None else force_terminal
     return Console(
-        file=file,
-        stderr=stderr,
-        theme=RICH_THEME,
-        no_color=False,
-        color_system="truecolor",
-        force_terminal=resolved_force_terminal,
-        highlight=False,
-        markup=True,
-        emoji=True,
-        width=width,
+        file=file, stderr=stderr, theme=RICH_THEME, no_color=False, color_system="truecolor",
+        force_terminal=True if force_terminal is None else force_terminal,
+        highlight=False, markup=True, emoji=True, width=width,
     )
 
 
 __all__ = [
-    "AMBER_WARNING",
-    "BRAND_NAME",
-    "CORAL_ERROR",
-    "CYAN_ACCENT",
-    "MINT_SUCCESS",
-    "MUTED_GRAY",
-    "MUTED_HEX",
-    "ORCHID_ACCENT",
-    "PALETTE",
-    "PINK_PRIMARY",
-    "QUESTIONARY_STYLE",
-    "RICH_THEME",
-    "build_console",
-    "is_plain_console",
-    "should_use_plain",
+    "AMBER_WARNING", "BRAND_NAME", "CORAL_ERROR", "CYAN_ACCENT", "MINT_SUCCESS",
+    "MUTED_GRAY", "MUTED_HEX", "ORCHID_ACCENT", "PALETTE", "PINK_PRIMARY",
+    "QUESTIONARY_STYLE", "RICH_THEME", "build_console", "is_plain_console", "should_use_plain",
 ]
