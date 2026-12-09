@@ -235,7 +235,8 @@ class TUIBackend:
     def run_deliver(self, options: DeliverOptions) -> list[DeliveryResult]:
         if self.services.deliver_handler is None:
             raise RuntimeError("Delivery service is not configured.")
-        return self.services.deliver_handler(self.build_cli_context(), options)  # type: ignore[return-value]
+        res: Any = self.services.deliver_handler(self.build_cli_context(), options)
+        return [] if res is None else ([res] if isinstance(res, DeliveryResult) else list(res))
 
     def run_doctor(self, *, check_network: bool = False) -> list[DoctorCheck]:
         return run_builtin_doctor_checks(self.build_cli_context(), check_network=check_network)

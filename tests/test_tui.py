@@ -87,7 +87,7 @@ def _setup_workspace(tmp_path: Path) -> tuple[TUIBackend, list[RunOptions], list
     deliv_calls: list[DeliverOptions] = []
     svcs = CLIServices(
         run_handler=lambda _c, o: (run_calls.append(o), _sample_run(dry_run=o.dry_run))[1],
-        deliver_handler=lambda _c, o: (deliv_calls.append(o), [DeliveryResult(record=rec, delivered=True, sent_chunks=1, failed_chunks=0, total_chunks=1)])[1],
+        deliver_handler=lambda _c, o: (deliv_calls.append(o), DeliveryResult(record=rec, delivered=True, sent_chunks=1, failed_chunks=0, total_chunks=1))[1],
         doctor_network_checker=lambda _c, _p, _s: [DoctorCheck("Network: FINN.no", "ok", "Job search reachable (HTTP 200)"), DoctorCheck("Network: LLM", "ok", "Reachable (HTTP 200)")],
     )
     return TUIBackend(paths=paths, services=svcs, env={"OPENAI_API_KEY": "sk-test-tui", "OPENAI_MODEL": "gpt-4o-mini"}, home=tmp_path), run_calls, deliv_calls
@@ -139,6 +139,7 @@ def test_tui_navigation_home_quick_bar_and_crawl_flow(tmp_path: Path) -> None:
             assert app.query_one("#deliveries-table", DataTable).row_count == 1
             await _click(pilot, app, "#btn-deliv-retry", wait_workers=True)
             assert len(deliv_calls) == 1 and deliv_calls[0].retry is True
+            assert "Delivered (1)" in _rendered(app.query_one("#status-pill-box", Static))
 
             await _go(pilot, "doctor")
             await _click(pilot, app, "#btn-doc-network", wait_workers=True)

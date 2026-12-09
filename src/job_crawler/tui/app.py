@@ -1084,7 +1084,8 @@ class PashasJobAgentApp(App[None]):
 
     def _handle_deliver_worker(self, worker: Worker[Any]) -> None:
         if worker.state == WorkerState.SUCCESS:
-            results = cast(list[DeliveryResult], worker.result)
+            raw = worker.result
+            results: list[DeliveryResult] = [] if raw is None else ([raw] if isinstance(raw, DeliveryResult) else list(raw))
             self._refresh_all_views()
             if not results:
                 self.set_status_pill("Nothing to deliver", level="ok")
