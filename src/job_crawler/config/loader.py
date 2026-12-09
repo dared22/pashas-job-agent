@@ -3,30 +3,35 @@
 from __future__ import annotations
 
 import math
-import os
 import re
-import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import yaml
+from pydantic import BaseModel
 
+from job_crawler._common import atomic_write_text
 from job_crawler.models.profile import CandidateProfile
 from job_crawler.models.source import SourcesConfig
+
+T = TypeVar("T", bound=BaseModel)
 
 
 class ConfigError(ValueError):
     """Raised when a YAML configuration file is missing, malformed, or invalid."""
 
 
-# YAML 1.2.2 Core Schema scalar patterns (Section 10.3.2).
 _YAML12_NULL_RE = re.compile(r"^(?:~|null|Null|NULL|)$")
 _YAML12_BOOL_RE = re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$")
 _YAML12_INT_RE = re.compile(r"^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$")
 _YAML12_FLOAT_RE = re.compile(
-    r"^(?:[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?"
-    r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$"
+    r"^(?:[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$"
 )
+_FLOAT_SPECIALS = {".nan": math.nan, ".inf": math.inf, "+.inf": math.inf, "-.inf": -math.inf}
+
+
+def _ctor_err(msg: str, node: yaml.Node, ctx: str | None = None, mark: Any = None) -> yaml.constructor.ConstructorError:
+    return yaml.constructor.ConstructorError(ctx, mark, msg, node.start_mark)
 
 
 class _YAML12SafeLoader(yaml.SafeLoader):
@@ -35,155 +40,63 @@ class _YAML12SafeLoader(yaml.SafeLoader):
     def construct_scalar(self, node: yaml.Node) -> Any:
         return yaml.constructor.BaseConstructor.construct_scalar(self, node)
 
+    def _checked(self, node: yaml.ScalarNode, regex: re.Pattern[str], kind: str) -> str:
+        val = self.construct_scalar(node).strip()
+        if not regex.match(val):
+            raise _ctor_err(f"invalid YAML 1.2 {kind} value: {val!r}", node)
+        return val
+
     def construct_mapping(self, node: yaml.Node, deep: bool = False) -> dict[Any, Any]:
         if not isinstance(node, yaml.MappingNode):
-            raise yaml.constructor.ConstructorError(
-                None,
-                None,
-                f"expected a mapping node, but found {node.id}",
-                node.start_mark,
-            )
-        mapping: dict[Any, Any] = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep=deep)
+            raise _ctor_err(f"expected a mapping node, but found {node.id}", node)
+        out: dict[Any, Any] = {}
+        for kn, vn in node.value:
+            key = self.construct_object(kn, deep=deep)
             try:
                 hash(key)
             except TypeError as exc:
-                raise yaml.constructor.ConstructorError(
-                    "while constructing a mapping",
-                    node.start_mark,
-                    "found unhashable key",
-                    key_node.start_mark,
-                ) from exc
-            if key in mapping:
-                raise yaml.constructor.ConstructorError(
-                    "while constructing a mapping",
-                    node.start_mark,
-                    "found duplicate key",
-                    key_node.start_mark,
-                )
-            mapping[key] = self.construct_object(value_node, deep=deep)
-        return mapping
+                raise _ctor_err("found unhashable key", kn, "while constructing a mapping", node.start_mark) from exc
+            if key in out:
+                raise _ctor_err("found duplicate key", kn, "while constructing a mapping", node.start_mark)
+            out[key] = self.construct_object(vn, deep=deep)
+        return out
 
     def compose_scalar_node(self, anchor: str | None) -> yaml.ScalarNode:
-        event = self.get_event()
-        tag = event.tag
-        if tag == "!":
-            # YAML 1.2 non-specific '!' tag forces scalar to string without implicit resolution.
-            tag = self.DEFAULT_SCALAR_TAG
-        elif tag is None:
-            tag = self.resolve(yaml.ScalarNode, event.value, event.implicit)
-        node = yaml.ScalarNode(
-            tag,
-            event.value,
-            event.start_mark,
-            event.end_mark,
-            style=event.style,
-        )
+        ev = self.get_event()
+        tag = self.DEFAULT_SCALAR_TAG if ev.tag == "!" else (self.resolve(yaml.ScalarNode, ev.value, ev.implicit) if ev.tag is None else ev.tag)
+        node = yaml.ScalarNode(tag, ev.value, ev.start_mark, ev.end_mark, style=ev.style)
         if anchor is not None:
             self.anchors[anchor] = node
         return node
 
     def construct_yaml_null(self, node: yaml.ScalarNode) -> None:
-        value = self.construct_scalar(node).strip()
-        if not _YAML12_NULL_RE.match(value):
-            raise yaml.constructor.ConstructorError(
-                None,
-                None,
-                f"invalid YAML 1.2 null value: {value!r}",
-                node.start_mark,
-            )
+        self._checked(node, _YAML12_NULL_RE, "null")
         return None
 
     def construct_yaml_bool(self, node: yaml.ScalarNode) -> bool:
-        value = self.construct_scalar(node).strip()
-        if not _YAML12_BOOL_RE.match(value):
-            raise yaml.constructor.ConstructorError(
-                None,
-                None,
-                f"invalid YAML 1.2 boolean value: {value!r}",
-                node.start_mark,
-            )
-        return value.lower() == "true"
+        return self._checked(node, _YAML12_BOOL_RE, "boolean").lower() == "true"
 
     def construct_yaml_int(self, node: yaml.ScalarNode) -> int:
-        value = self.construct_scalar(node).strip()
-        if not _YAML12_INT_RE.match(value):
-            raise yaml.constructor.ConstructorError(
-                None,
-                None,
-                f"invalid YAML 1.2 integer value: {value!r}",
-                node.start_mark,
-            )
-        sign = 1
-        if value.startswith("+"):
-            value = value[1:]
-        elif value.startswith("-"):
-            sign = -1
-            value = value[1:]
+        val = self._checked(node, _YAML12_INT_RE, "integer")
         try:
-            if value.startswith("0o"):
-                return sign * int(value[2:], 8)
-            if value.startswith("0x"):
-                return sign * int(value[2:], 16)
-            return sign * int(value, 10)
+            return int(val, 0) if val.startswith(("0o", "0x")) else int(val, 10)
         except ValueError as exc:
-            raise yaml.constructor.ConstructorError(
-                None,
-                None,
-                f"invalid YAML 1.2 integer value: {exc}",
-                node.start_mark,
-            ) from exc
+            raise _ctor_err(f"invalid YAML 1.2 integer value: {exc}", node) from exc
 
     def construct_yaml_float(self, node: yaml.ScalarNode) -> float:
-        value = self.construct_scalar(node).strip()
-        if not _YAML12_FLOAT_RE.match(value):
-            raise yaml.constructor.ConstructorError(
-                None,
-                None,
-                f"invalid YAML 1.2 float value: {value!r}",
-                node.start_mark,
-            )
-        lowered = value.lower()
-        if lowered == ".nan":
-            return math.nan
-        if lowered in {".inf", "+.inf"}:
-            return math.inf
-        if lowered == "-.inf":
-            return -math.inf
+        val = self._checked(node, _YAML12_FLOAT_RE, "float")
+        if (low := val.lower()) in _FLOAT_SPECIALS:
+            return _FLOAT_SPECIALS[low]
         try:
-            return float(value)
+            return float(val)
         except ValueError as exc:
-            raise yaml.constructor.ConstructorError(
-                None,
-                None,
-                f"invalid YAML 1.2 float value: {exc}",
-                node.start_mark,
-            ) from exc
+            raise _ctor_err(f"invalid YAML 1.2 float value: {exc}", node) from exc
 
 
 class _YAML12SafeDumper(yaml.SafeDumper):
     """SafeDumper matching _YAML12SafeLoader implicit scalar resolvers."""
 
 
-def _configure_yaml12_resolvers(
-    cls: type[yaml.SafeLoader] | type[yaml.SafeDumper],
-) -> None:
-    cls.yaml_implicit_resolvers = {}
-    cls.add_implicit_resolver(
-        "tag:yaml.org,2002:null", _YAML12_NULL_RE, ["~", "n", "N", ""]
-    )
-    cls.add_implicit_resolver("tag:yaml.org,2002:bool", _YAML12_BOOL_RE, list("tTfF"))
-    # Register int before float so plain integers resolve to int while float handles decimals/exponents.
-    cls.add_implicit_resolver(
-        "tag:yaml.org,2002:int", _YAML12_INT_RE, list("-+0123456789")
-    )
-    cls.add_implicit_resolver(
-        "tag:yaml.org,2002:float", _YAML12_FLOAT_RE, list("-+.0123456789")
-    )
-
-
-# Restrict constructors strictly to YAML 1.2 Core Schema tags (disallowing !!timestamp, etc.).
 _YAML12SafeLoader.yaml_constructors = {
     "tag:yaml.org,2002:null": _YAML12SafeLoader.construct_yaml_null,
     "tag:yaml.org,2002:bool": _YAML12SafeLoader.construct_yaml_bool,
@@ -195,86 +108,39 @@ _YAML12SafeLoader.yaml_constructors = {
     None: yaml.SafeLoader.construct_undefined,
 }
 _YAML12SafeLoader.yaml_multi_constructors = {}
-_configure_yaml12_resolvers(_YAML12SafeLoader)
-_configure_yaml12_resolvers(_YAML12SafeDumper)
+for _cls in (_YAML12SafeLoader, _YAML12SafeDumper):
+    _cls.yaml_implicit_resolvers = {}
+    for _tag, _re, _first in (
+        ("tag:yaml.org,2002:null", _YAML12_NULL_RE, ["~", "n", "N", ""]),
+        ("tag:yaml.org,2002:bool", _YAML12_BOOL_RE, list("tTfF")),
+        ("tag:yaml.org,2002:int", _YAML12_INT_RE, list("-+0123456789")),
+        ("tag:yaml.org,2002:float", _YAML12_FLOAT_RE, list("-+.0123456789")),
+    ):
+        _cls.add_implicit_resolver(_tag, _re, _first)
 
 
-def _load_yaml_mapping(path: Path, label: str) -> dict[str, Any]:
+def _load_model(path: Path, label: str, model_cls: type[T]) -> T:
     try:
-        content = path.read_text(encoding="utf-8")
+        raw = yaml.load(path.read_text(encoding="utf-8"), Loader=_YAML12SafeLoader)
     except FileNotFoundError as exc:
         raise ConfigError(f"{label} not found at {path}") from exc
-    except (OSError, UnicodeDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise ConfigError(f"failed to parse {label} at {path}: {exc}") from exc
-
-    try:
-        raw = yaml.load(content, Loader=_YAML12SafeLoader)
-    except yaml.YAMLError as exc:
-        raise ConfigError(f"failed to parse {label} at {path}: {exc}") from exc
-
     if not isinstance(raw, dict):
         raise ConfigError(f"{label} at {path} must be a YAML mapping")
-    return raw
+    try:
+        return model_cls.model_validate(raw)
+    except Exception as exc:
+        raise ConfigError(f"invalid {label} at {path}: {exc}") from exc
 
 
-def _atomic_write_yaml(path: Path, data: dict[str, Any]) -> Path:
-    parent = path.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    resolved_parent = parent.resolve()
-    target_path = resolved_parent / path.name
-
-    rendered = yaml.dump(
-        data,
-        Dumper=_YAML12SafeDumper,
-        sort_keys=False,
-        allow_unicode=True,
-        default_flow_style=False,
+def _save_model(model: BaseModel, path: Path) -> Path:
+    return atomic_write_text(
+        path, yaml.dump(model.model_dump(mode="json", exclude_none=True), Dumper=_YAML12SafeDumper, sort_keys=False, allow_unicode=True, default_flow_style=False)
     )
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=resolved_parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            handle.write(rendered)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, target_path)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
-    return path
 
 
-def load_profile(path: Path) -> CandidateProfile:
-    """Load and validate CandidateProfile from profile.yaml."""
-    raw = _load_yaml_mapping(path, "profile.yaml")
-    try:
-        return CandidateProfile.model_validate(raw)
-    except Exception as exc:
-        raise ConfigError(f"invalid profile.yaml at {path}: {exc}") from exc
-
-
-def save_profile(profile: CandidateProfile, path: Path) -> Path:
-    """Atomically write CandidateProfile to profile.yaml."""
-    return _atomic_write_yaml(path, profile.model_dump(mode="json", exclude_none=True))
-
-
-def load_sources(path: Path) -> SourcesConfig:
-    """Load and validate SourcesConfig from sources.yaml."""
-    raw = _load_yaml_mapping(path, "sources.yaml")
-    try:
-        return SourcesConfig.model_validate(raw)
-    except Exception as exc:
-        raise ConfigError(f"invalid sources.yaml at {path}: {exc}") from exc
-
-
-def save_sources(sources: SourcesConfig, path: Path) -> Path:
-    """Atomically write SourcesConfig to sources.yaml."""
-    return _atomic_write_yaml(path, sources.model_dump(mode="json", exclude_none=True))
+def load_profile(path: Path) -> CandidateProfile: return _load_model(path, "profile.yaml", CandidateProfile)
+def save_profile(profile: CandidateProfile, path: Path) -> Path: return _save_model(profile, path)
+def load_sources(path: Path) -> SourcesConfig: return _load_model(path, "sources.yaml", SourcesConfig)
+def save_sources(sources: SourcesConfig, path: Path) -> Path: return _save_model(sources, path)

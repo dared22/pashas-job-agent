@@ -2,32 +2,20 @@
 
 from __future__ import annotations
 
-import math
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-
-from job_crawler.models.profile import normalize_country_code
+from job_crawler.models.profile import CountryCode, FitScoreFloat, _FrozenModel
 from job_crawler.models.source import SourceAttempt
 
-LedgerStatus = Literal[
-    "reported",
-    "pending_delivery",
-    "eligible_unreported",
-    "rejected",
-    "legacy_seen",
-]
+LedgerStatus = Literal["reported", "pending_delivery", "eligible_unreported", "rejected", "legacy_seen"]
+CompBasis = Literal["employer_disclosed", "estimate"]
 
 
-class VerifiedCandidate(BaseModel):
-    """Structured job candidate compatible with the deterministic pipeline."""
-
-    model_config = ConfigDict(frozen=True)
-
+class VerifiedCandidate(_FrozenModel):
     title: str
     company: str = ""
     location: str = ""
-    country: str = "EU"
+    country: CountryCode = "EU"
     url: str
     alternate_urls: tuple[str, ...] = ()
     source: str | None = None
@@ -51,14 +39,14 @@ class VerifiedCandidate(BaseModel):
     employer_evidence: str | None = None
     employer_evidence_url: str | None = None
     compensation: str | None = None
-    compensation_basis: Literal["employer_disclosed", "estimate"] | None = None
+    compensation_basis: CompBasis | None = None
     compensation_source_url: str | None = None
     evidence_verified: bool = False
     manual_score_adjustment: int = 0
     pure_frontend: bool | None = None
     nontechnical_pm: bool | None = None
     ml_quant: bool | None = None
-    jev_fit_score: float | None = Field(default=None, ge=1.0, le=5.0)
+    jev_fit_score: FitScoreFloat | None = None
     jev_exceeds_max_years: bool | None = None
     jev_triage_summary: str | None = None
     score: int | None = None
@@ -68,30 +56,12 @@ class VerifiedCandidate(BaseModel):
     content_hash: str | None = None
     source_content_hash: str | None = None
 
-    @field_validator("country")
-    @classmethod
-    def _validate_country(cls, value: str) -> str:
-        return normalize_country_code(value, strict=True)
 
-    @field_validator("jev_fit_score")
-    @classmethod
-    def _validate_jev_fit_score(cls, value: float | None) -> float | None:
-        if value is None:
-            return None
-        if isinstance(value, bool) or not math.isfinite(value):
-            raise ValueError("jev_fit_score must be a finite number")
-        return float(value)
-
-
-class SelectedJob(BaseModel):
-    """Immutable snapshot of a selected job included in a rendered digest."""
-
-    model_config = ConfigDict(frozen=True)
-
+class SelectedJob(_FrozenModel):
     title: str
     company: str = ""
     location: str = ""
-    country: str = "EU"
+    country: CountryCode = "EU"
     url: str
     alternate_urls: tuple[str, ...] = ()
     lane: str
@@ -105,27 +75,18 @@ class SelectedJob(BaseModel):
     work_authorization: str | None = None
     language_requirement: str | None = None
     compensation: str | None = None
-    compensation_basis: Literal["employer_disclosed", "estimate"] | None = None
+    compensation_basis: CompBasis | None = None
     compensation_source_url: str | None = None
     source: str | None = None
     ml_quant: bool | None = None
 
-    @field_validator("country")
-    @classmethod
-    def _validate_country(cls, value: str) -> str:
-        return normalize_country_code(value, strict=True)
 
-
-class LedgerRecord(BaseModel):
-    """Single entry stored in the v2 jobs.json ledger."""
-
-    model_config = ConfigDict(frozen=True)
-
+class LedgerRecord(_FrozenModel):
     url: str
     alternate_urls: tuple[str, ...] = ()
     title: str = ""
     company: str = ""
-    country: str | None = None
+    country: CountryCode | None = None
     lane: str | None = None
     score: int | None = None
     status: LedgerStatus
@@ -136,19 +97,8 @@ class LedgerRecord(BaseModel):
     last_seen: str | None = None
     reported_at: str | None = None
 
-    @field_validator("country")
-    @classmethod
-    def _validate_country(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return normalize_country_code(value, strict=True)
 
-
-class DigestArtifact(BaseModel):
-    """Rendered digest along with selection metadata and coverage warnings."""
-
-    model_config = ConfigDict(frozen=True)
-
+class DigestArtifact(_FrozenModel):
     generated_at: str
     message: str
     selected_urls: tuple[str, ...] = ()

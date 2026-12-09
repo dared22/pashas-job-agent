@@ -4,18 +4,16 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
+
+from job_crawler.models.profile import _FrozenModel
 
 DeliveryChannelType = Literal["terminal", "telegram"]
 ChunkStatus = Literal["pending", "sent", "failed"]
 DeliveryStatus = Literal["pending", "partially_sent", "delivered", "failed"]
 
 
-class DeliveryChunk(BaseModel):
-    """Single bounded message chunk belonging to a digest delivery."""
-
-    model_config = ConfigDict(frozen=True)
-
+class DeliveryChunk(_FrozenModel):
     index: int = Field(ge=0)
     text: str
     job_urls: tuple[str, ...] = ()
@@ -26,11 +24,7 @@ class DeliveryChunk(BaseModel):
     last_error: str | None = None
 
 
-class DeliveryRecord(BaseModel):
-    """Persistent chunk-level state for one digest delivery."""
-
-    model_config = ConfigDict(frozen=True)
-
+class DeliveryRecord(_FrozenModel):
     delivery_id: str
     created_at: str
     channel: DeliveryChannelType
@@ -40,11 +34,7 @@ class DeliveryRecord(BaseModel):
     status: DeliveryStatus = "pending"
 
 
-class DeliveryResult(BaseModel):
-    """Outcome summary returned by a delivery channel."""
-
-    model_config = ConfigDict(frozen=True)
-
+class DeliveryResult(_FrozenModel):
     record: DeliveryRecord
     delivered: bool
     sent_chunks: int = Field(default=0, ge=0)

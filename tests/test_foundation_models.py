@@ -596,3 +596,20 @@ def test_delivery_and_source_models() -> None:
         chunks=[DeliveryChunk(index=0, text="chunk", job_urls=["https://example.com/1"])],
     )
     assert record.status == "pending"
+
+
+def test_bounded_float_coercion_and_json_schema() -> None:
+    from job_crawler.models.llm import FullTextTriageResult, MetadataTriageResult
+    from job_crawler.models.profile import JevConfig
+
+    assert JevConfig(reject_threshold=True).reject_threshold == 1.0
+    with pytest.raises(ValidationError):
+        JevConfig(reject_threshold=False)
+    for cls, prop in (
+        (JevConfig, "reject_threshold"), (JevConfig, "min_fit_score_for_stage_b"),
+        (VerifiedCandidate, "jev_fit_score"), (MetadataTriageResult, "is_plausible_match_prob"),
+        (FullTextTriageResult, "profile_fit_score"),
+    ):
+        schema_txt = str(cls.model_json_schema()["properties"][prop])
+        assert "'minimum'" in schema_txt and "'maximum'" in schema_txt
+        assert "'ge'" not in schema_txt and "'le'" not in schema_txt
