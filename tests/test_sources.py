@@ -1431,3 +1431,25 @@ def test_finn_adapter_handles_malformed_and_oversized_timestamps_without_losing_
     assert by_url["https://finn.no/job/ad/479709301"].deadline is None
     assert by_url["https://finn.no/job/ad/479709302"].posted_at is None
     assert by_url["https://finn.no/job/ad/479709302"].deadline is None
+
+
+def test_lever_malformed_lists_and_timestamp_and_brave_query_order() -> None:
+    from job_crawler.sources.finn import _parse_finn_timestamp
+    from job_crawler.sources.lever import _parse_lever_posting
+
+    profile = CandidateProfile(
+        tracks=(
+            TrackConfig(id="t1", name="Alpha", search_queries=("python", "Python", "ml")),
+            TrackConfig(id="t2", name="Beta", search_queries=("data", "analytics")),
+            TrackConfig(id="t3", name="FallbackName", title_keywords=("   ",)),
+        ),
+        geography=GeographyConfig(primary_countries=("NO",), secondary_countries=()),
+    )
+    qs = [q.query for q in build_brave_queries(profile, max_queries=4)]
+    assert qs == ["python Norway job", "data Norway job", "FallbackName Norway job", "analytics Norway job"]
+
+    board = BoardTarget(slug="acme", company="Acme", default_country="NO")
+    lead = _parse_lever_posting({"text": "ML Intern", "hostedUrl": "https://jobs.lever.co/acme/1", "lists": 123, "createdAt": 10_000_000_000}, board, profile)
+    assert lead is not None and lead.posted_at is not None and lead.posted_at.startswith("2286-")
+    finn_ts = _parse_finn_timestamp(100_000_000_000)
+    assert finn_ts is not None and finn_ts.year == 1973

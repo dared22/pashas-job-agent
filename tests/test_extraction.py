@@ -1246,14 +1246,14 @@ def test_fetcher_invalid_url_and_html_parser_errors_do_not_abort_batch(
 
     from job_crawler.extraction import fetcher as fetcher_mod
 
-    real_html_to_text = fetcher_mod.html_to_text
+    real_parse = fetcher_mod._parse_html_single_pass
 
-    def flaky_html_to_text(raw: str) -> str:
+    def flaky_parse(raw: str) -> tuple[str, str, str, str]:
         if "TRIGGER_ASSERTION" in raw:
             raise AssertionError("simulated stdlib HTMLParser assertion")
-        return real_html_to_text(raw)
+        return real_parse(raw)
 
-    monkeypatch.setattr(fetcher_mod, "html_to_text", flaky_html_to_text)
+    monkeypatch.setattr(fetcher_mod, "_parse_html_single_pass", flaky_parse)
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -2886,3 +2886,13 @@ def test_fetch_posting_page_finn_badge_br_comma_and_pre_line_location() -> None:
     assert used is True
     assert candidate.evidence_verified is True
     assert candidate.country == "NO"
+
+
+def test_single_pass_html_preserves_flat_text_on_malformed_skip_tags_and_evidence_kwarg() -> None:
+    from job_crawler.extraction import has_positive_evidence
+
+    html = "<h1>ML Intern</h1><svg><template></svg></template><p>Requirements: Python</p>"
+    with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, headers={"Content-Type": "text/html"}, text=html))) as client:
+        page = fetch_posting_page("https://example.com/jobs/malformed", client=client)
+    assert page.ok and page.text == "ML Intern Requirements: Python"
+    assert has_positive_evidence(evidence=PostingEvidence(open=True, seniority="internship")) is True

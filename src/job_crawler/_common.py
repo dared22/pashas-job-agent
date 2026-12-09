@@ -1,10 +1,18 @@
-"""Shared low-level atomic file I/O utility."""
+"""Shared low-level atomic file I/O and UTC utilities."""
 
 from __future__ import annotations
 
 import os
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
+
+
+def ensure_utc(dt: datetime | None = None) -> datetime:
+    """Return a timezone-aware UTC datetime (defaulting to current UTC time)."""
+    if dt is None:
+        return datetime.now(timezone.utc)
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
 def atomic_write_text(path: Path, content: str) -> Path:
