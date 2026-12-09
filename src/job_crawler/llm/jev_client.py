@@ -79,12 +79,17 @@ _HTTP_LOG_FILTER_LOCK = threading.Lock()
 
 
 class _ContextLocalHttpDebugFilter(logging.Filter):
-    """Drop httpx/httpcore DEBUG logs only for the active Jev request context."""
+    """Drop httpx/httpcore DEBUG/INFO logs only for the active Jev request context.
+
+    HTTPX logs full request URLs at INFO level, so suppressing up to INFO prevents
+    path-based credentials or custom endpoints from leaking into application logs
+    while leaving unrelated HTTPX traffic and WARN/ERROR records unaffected.
+    """
 
     def filter(self, record: logging.LogRecord) -> bool:
         if not _SUPPRESS_JEV_HTTP_DEBUG.get():
             return True
-        if record.levelno <= logging.DEBUG and (
+        if record.levelno <= logging.INFO and (
             record.name in {"httpx", "httpcore"}
             or record.name.startswith(("httpx.", "httpcore."))
         ):
@@ -529,6 +534,8 @@ class OpenRouterJevClient:
 
         self._api_key = SecretStr(raw_key)
         self._endpoint = clean_url
+        parsed_ep = urlsplit(clean_url)
+        self._display_endpoint = f"{parsed_ep.scheme}://{parsed_ep.netloc}"
         self._model = cleaned_model
         self._timeout = timeout
         self._max_retries = max_retries
@@ -588,7 +595,7 @@ class OpenRouterJevClient:
     def __repr__(self) -> str:
         return (
             f"OpenRouterJevClient(model={self._model!r}, "
-            f"endpoint={self._endpoint!r}, timeout={self._timeout!r})"
+            f"endpoint={self._display_endpoint!r}, timeout={self._timeout!r})"
         )
 
     def _compute_backoff(self, attempt: int, retry_after: float | None = None) -> float:
@@ -626,6 +633,9 @@ class OpenRouterJevClient:
                         self._endpoint,
                         json=payload,
                         headers=headers,
+                        follow_redirects=False,
+                        auth=None,
+                        timeout=self._timeout,
                     )
             except (
                 httpx.TimeoutException,
@@ -654,11 +664,11 @@ class OpenRouterJevClient:
             if status in (401, 403):
                 raise JevAuthenticationError(
                     "OpenRouter rejected credentials for Jev Decisions API "
-                    f"(HTTP {status}) at {self._endpoint!r}."
+                    f"(HTTP {status}) at {self._display_endpoint!r}."
                 )
             if 300 <= status < 400:
                 raise JevError(
-                    f"Jev endpoint {self._endpoint!r} returned an HTTP {status} redirect, "
+                    f"Jev endpoint {self._display_endpoint!r} returned an HTTP {status} redirect, "
                     "which is blocked so request data is not forwarded to an undisclosed origin."
                 )
             if status in (408, 409, 429) or status >= 500:

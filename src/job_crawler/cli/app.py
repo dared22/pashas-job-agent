@@ -51,6 +51,9 @@ ScheduleFormat = Literal["cron", "launchd"]
 
 _CRON_FIELD_RE = re.compile(r"^[0-9*,/-]+$")
 _URL_USERINFO_RE = re.compile(r"(https?://)([^/\s@]+)@", re.IGNORECASE)
+_URL_TOKEN_RE = re.compile(r"https?://[^\s<>\"{}]+", re.IGNORECASE)
+_DIGEST_LINK_LINE_RE = re.compile(r"^(\s*🔗\s+)(\S+)(\s*)$", re.MULTILINE)
+_TRAILING_PROSE_URL_CHARS = ".,!?)']"
 _HOSTNAME_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 _LAUNCHD_LABEL = "com.pashasjobagent.job-crawler"
 _MAX_LAUNCHD_CALENDAR_ENTRIES = 60
@@ -61,7 +64,7 @@ _KNOWN_SUBCOMMANDS: frozenset[str] = frozenset(
 _ROOT_VALUE_OPTIONS: frozenset[str] = frozenset({"--config-dir", "--state-dir"})
 _SUBCOMMAND_VALUE_OPTIONS: Mapping[str, frozenset[str]] = {
     "init": _ROOT_VALUE_OPTIONS | {"--cv", "--countries", "--seniority", "--delivery"},
-    "run": _ROOT_VALUE_OPTIONS | {"--max-extractions"},
+    "run": _ROOT_VALUE_OPTIONS | {"--max-extractions", "--max-triage"},
     "deliver": _ROOT_VALUE_OPTIONS,
     "doctor": _ROOT_VALUE_OPTIONS,
     "schedule": _ROOT_VALUE_OPTIONS | {"--format", "--cron", "--log-file"},
@@ -104,6 +107,9 @@ class RunOptions:
     terminal: bool = False
     strict_coverage: bool = False
     max_extractions: int | None = None
+    use_jev: bool | None = None
+    broad_recall: bool | None = None
+    max_triage: int | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +122,8 @@ class RunResult:
     dry_run: bool = False
     delivered_via: DeliveryChannelType | None = None
     rendered_terminal: bool = False
+    triage_summary: str | None = None
+    jev_warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -253,7 +261,23 @@ def _argv_plain_flags(args: Sequence[str]) -> tuple[bool, bool]:
     return has_plain, has_no_color
 
 
-def _redact_secrets(text: str, secrets: SecretsConfig) -> str:
+def _parse_url_endpoint_key(raw: str) -> tuple[str, str, int | None, str] | None:
+    """Parse an http(s) URL into a normalized (scheme, host, effective_port, path) key."""
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        return None
+    if not parsed.scheme or not parsed.hostname:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        return None
+    eff_port = port if port is not None else (443 if scheme == "https" else 80)
+    return (scheme, parsed.hostname.lower(), eff_port, parsed.path.rstrip("/"))
+
+
+def _redact_secrets(text: str, secrets: SecretsConfig, *, whole_url: bool = False) -> str:
     """Redact all configured secret values and embedded URL credentials from output text."""
     if not text:
         return text
@@ -269,6 +293,8 @@ def _redact_secrets(text: str, secrets: SecretsConfig) -> str:
         if raw:
             sensitive.append(raw)
 
+    jev_endpoint_key: tuple[str, str, int | None, str] | None = None
+    malformed_jev_url: str | None = None
     if secrets.openai_base_url:
         raw_url = secrets.openai_base_url.strip()
         try:
@@ -293,9 +319,68 @@ def _redact_secrets(text: str, secrets: SecretsConfig) -> str:
                         if v:
                             sensitive.append(v)
 
-    # Replace configured secret literals (including any full malformed URL) BEFORE
-    # rewriting generic URL userinfo so query credentials in malformed URLs match cleanly.
+    if secrets.jev_api_url:
+        raw_jev = secrets.jev_api_url.strip()
+        jev_endpoint_key = _parse_url_endpoint_key(raw_jev)
+        if jev_endpoint_key is None and raw_jev:
+            malformed_jev_url = raw_jev
+
+    # Replace configured secret literals BEFORE rewriting generic URL userinfo.
     redacted = text
+    if jev_endpoint_key is not None or malformed_jev_url is not None:
+        if whole_url:
+            stripped_whole = redacted.strip()
+            if (
+                jev_endpoint_key is not None
+                and _parse_url_endpoint_key(stripped_whole) == jev_endpoint_key
+            ) or (malformed_jev_url is not None and stripped_whole == malformed_jev_url):
+                return "[REDACTED]"
+        else:
+            def _matches_jev_candidate(candidate: str) -> bool:
+                if jev_endpoint_key is not None:
+                    return _parse_url_endpoint_key(candidate) == jev_endpoint_key
+                return malformed_jev_url is not None and candidate == malformed_jev_url
+
+            def _redact_jev_url_match(match: re.Match[str], source_line: str) -> str:
+                token = match.group(0)
+                if _matches_jev_candidate(token):
+                    return "[REDACTED]"
+                # When wrapped in single quotes (e.g. endpoint='https://.../secret';),
+                # recognize the matching closing quote even when followed by prose `;` or `,`.
+                if match.start() > 0 and source_line[match.start() - 1] == "'":
+                    quote_idx = token.rfind("'")
+                    while quote_idx > 0:
+                        trailing_after_quote = token[quote_idx + 1 :]
+                        if all(ch in ".,:;!?)]" for ch in trailing_after_quote):
+                            if _matches_jev_candidate(token[:quote_idx]):
+                                return f"[REDACTED]{token[quote_idx:]}"
+                        quote_idx = token.rfind("'", 0, quote_idx)
+                end = len(token)
+                while end > 0 and token[end - 1] in _TRAILING_PROSE_URL_CHARS:
+                    end -= 1
+                    candidate = token[:end]
+                    if _matches_jev_candidate(candidate):
+                        return f"[REDACTED]{token[end:]}"
+                return token
+
+            # Handle standalone digest link lines (`🔗 <url>`) as whole URLs first so
+            # valid URL characters at the end of a job link are never trimmed as prose.
+            def _redact_digest_link_line(match: re.Match[str]) -> str:
+                prefix, url_part, suffix = match.group(1), match.group(2), match.group(3)
+                if _matches_jev_candidate(url_part):
+                    return f"{prefix}[REDACTED]{suffix}"
+                return match.group(0)
+
+            lines = redacted.splitlines(keepends=True)
+            out_lines: list[str] = []
+            for line in lines:
+                if _DIGEST_LINK_LINE_RE.match(line):
+                    out_lines.append(_DIGEST_LINK_LINE_RE.sub(_redact_digest_link_line, line, count=1))
+                else:
+                    out_lines.append(
+                        _URL_TOKEN_RE.sub(lambda m, ln=line: _redact_jev_url_match(m, ln), line)
+                    )
+            redacted = "".join(out_lines)
     for token in sorted({s for s in sensitive if s}, key=len, reverse=True):
         redacted = redacted.replace(token, "[REDACTED]")
     redacted = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", redacted)
@@ -329,8 +414,10 @@ def _sanitize_artifact(artifact: DigestArtifact, secrets: SecretsConfig) -> Dige
                 "title": _redact_secrets(job.title, secrets),
                 "company": _redact_secrets(job.company, secrets),
                 "location": _redact_secrets(job.location, secrets),
-                "url": _redact_secrets(job.url, secrets),
-                "alternate_urls": tuple(_redact_secrets(u, secrets) for u in job.alternate_urls),
+                "url": _redact_secrets(job.url, secrets, whole_url=True),
+                "alternate_urls": tuple(
+                    _redact_secrets(u, secrets, whole_url=True) for u in job.alternate_urls
+                ),
                 "lane": _redact_secrets(job.lane, secrets),
                 "seniority": _redact_secrets(job.seniority, secrets),
                 "signals": tuple(_redact_secrets(s, secrets) for s in job.signals),
@@ -361,7 +448,7 @@ def _sanitize_artifact(artifact: DigestArtifact, secrets: SecretsConfig) -> Dige
                     else None
                 ),
                 "compensation_source_url": (
-                    _redact_secrets(job.compensation_source_url, secrets)
+                    _redact_secrets(job.compensation_source_url, secrets, whole_url=True)
                     if job.compensation_source_url is not None
                     else None
                 ),
@@ -374,11 +461,15 @@ def _sanitize_artifact(artifact: DigestArtifact, secrets: SecretsConfig) -> Dige
         )
         for job in artifact.selected_jobs
     )
+    safe_selected_urls = tuple(
+        _redact_secrets(u, secrets, whole_url=True) for u in artifact.selected_urls
+    )
     safe_message = _redact_secrets(artifact.message, secrets)
     return artifact.model_copy(
         update={
             "sources": safe_sources,
             "coverage_warnings": safe_warnings,
+            "selected_urls": safe_selected_urls,
             "selected_jobs": safe_jobs,
             "message": safe_message,
         }
@@ -907,6 +998,75 @@ def run_builtin_doctor_checks(
                 name="OPENAI_BASE_URL",
                 status="error",
                 detail=endpoint_error,
+            )
+        )
+
+    jev_url_error: str | None = None
+    if secrets.jev_api_url:
+        from job_crawler.llm.jev_client import JevError, _validate_jev_api_url
+
+        try:
+            _validate_jev_api_url(secrets.jev_api_url)
+        except JevError as exc:
+            jev_url_error = str(exc)
+            checks.append(
+                DoctorCheck(
+                    name="JEV_API_URL",
+                    status="error",
+                    detail=jev_url_error,
+                )
+            )
+
+    jev_enabled_in_profile = profile is not None and profile.jev.enabled
+    jev_profile_cap = profile.jev.max_triage_leads if profile is not None else 300
+    jev_model = secrets.effective_jev_model(profile.jev.model if profile is not None else None)
+    if jev_url_error is not None:
+        checks.append(
+            DoctorCheck(
+                name="Jev triage (OpenRouter)",
+                status="error",
+                detail="Unavailable — fix invalid JEV_API_URL configuration before enabling Jev.",
+            )
+        )
+    elif secrets.has_jev:
+        if jev_profile_cap == 0:
+            checks.append(
+                DoctorCheck(
+                    name="Jev triage (OpenRouter)",
+                    status="warn",
+                    detail=(
+                        f"Configured (model={jev_model}), but disabled by profile.jev.max_triage_leads=0 "
+                        "(triage requires a positive cap; pass --max-triage N or raise max_triage_leads)."
+                    ),
+                )
+            )
+        else:
+            mode_note = (
+                f"enabled in profile, cap={jev_profile_cap}"
+                if jev_enabled_in_profile
+                else "ready via --jev or profile.jev.enabled"
+            )
+            checks.append(
+                DoctorCheck(
+                    name="Jev triage (OpenRouter)",
+                    status="ok",
+                    detail=f"Configured (model={jev_model}, {mode_note}).",
+                )
+            )
+    elif jev_enabled_in_profile and jev_profile_cap > 0:
+        checks.append(
+            DoctorCheck(
+                name="Jev triage (OpenRouter)",
+                status="warn",
+                detail="profile.jev.enabled is true, but OPENROUTER_API_KEY is not set (triage will be skipped).",
+            )
+        )
+    else:
+        checks.append(
+            DoctorCheck(
+                name="Jev triage (OpenRouter)",
+                status="skip",
+                detail="Not configured (optional; set OPENROUTER_API_KEY to enable Jev triage).",
             )
         )
 
@@ -1769,6 +1929,23 @@ def create_app(
             min=0,
             help="Override maximum number of LLM posting extractions for this run.",
         ),
+        jev: bool | None = typer.Option(
+            None,
+            "--jev/--no-jev",
+            help="Enable or disable OpenRouter Jev System One triage for this run.",
+        ),
+        broad_recall: bool | None = typer.Option(
+            None,
+            "--broad-recall/--no-broad-recall",
+            help="Widen discovery queries and relax Stage A keyword filtering for this run.",
+        ),
+        max_triage: int | None = typer.Option(
+            None,
+            "--max-triage",
+            min=1,
+            max=2000,
+            help="Override maximum leads passed to Stage A.5 Jev triage (replaces profile default, 1-2000; use --no-jev to disable).",
+        ),
         config_dir: Path | None = typer.Option(
             None, "--config-dir", readable=False, rich_help_panel="Global Options", help="Override config directory."
         ),
@@ -1812,6 +1989,9 @@ def create_app(
             terminal=terminal,
             strict_coverage=strict_coverage,
             max_extractions=max_extractions,
+            use_jev=jev,
+            broad_recall=broad_recall,
+            max_triage=max_triage,
         )
         try:
             result = cli_ctx.services.run_handler(cli_ctx, options)
@@ -1833,6 +2013,24 @@ def create_app(
                 "Dry Run",
                 "No ledger updates or external deliveries were persisted.",
                 level="info",
+                plain=cli_ctx.plain,
+            )
+
+        if result.triage_summary:
+            render_message_panel(
+                cli_ctx.console,
+                "Jev Triage Funnel",
+                _redact_secrets(result.triage_summary, cli_ctx.secrets),
+                level="info",
+                plain=cli_ctx.plain,
+            )
+
+        if result.jev_warning:
+            render_message_panel(
+                cli_ctx.err_console,
+                "Jev Triage Warning",
+                _redact_secrets(result.jev_warning, cli_ctx.secrets),
+                level="warning",
                 plain=cli_ctx.plain,
             )
 

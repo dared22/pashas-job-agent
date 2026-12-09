@@ -202,3 +202,18 @@ coverage:
 # Default delivery channel: "terminal" (local preview) or "telegram" (Telegram Bot API).
 delivery:
   default_channel: "terminal"
+
+# Optional OpenRouter Jev System One two-pass triage & broad-recall discovery.
+# Reuses OPENROUTER_API_KEY from .env (no extra SDK or TypeSafe API key required).
+jev:
+  enabled: false
+  model: "typesafe/jev-1.14"
+  broad_recall: false
+  max_triage_leads: 300
+  max_page_fetches: 120
+  concurrency: 8
+  reject_threshold: 0.88
+  non_english_reject_threshold: 0.95
+  min_fit_score_for_stage_b: 2.2
+  scoring_bonus_max: 10
+  scoring_penalty_max: 8

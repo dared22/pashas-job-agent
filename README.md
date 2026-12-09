@@ -7,7 +7,7 @@ Standalone, local-first early-career job discovery, verification, ranking, and d
 - **Full-screen interactive TUI (`uv run job-crawler`)**: Dark + hot-pink terminal app with quick command & job search bar, `Ctrl+P` fuzzy command palette, live discovery & job explorer, interactive Sources/Profile/Track editors, CV onboarding wizard, delivery recovery, doctor/API key settings, and cron/launchd generator — manage everything without memorizing CLI commands.
 - **CV onboarding (`job-crawler init`)**: Extracts text from `.pdf`, `.md`, or `.txt` CVs, displays an explicit pre-LLM privacy disclosure before sending any text, suggests tailored career tracks, and writes validated `profile.yaml` and `sources.yaml` outside the repository.
 - **Failure-isolated discovery (`job-crawler run`)**: Collects leads from Greenhouse, Lever, Bindeleddet, FINN.no, optional Brave Web Search, and optional Agent-Reach LinkedIn staging without a single failing source aborting a run.
-- **Bounded two-stage verification**: Deterministically pre-filters and caps shortlisted leads, verifies live posting pages, and extracts structured factual evidence with strict anti-hallucination prompts (`null` when missing).
+- **Bounded two-stage verification (plus optional OpenRouter Jev triage)**: Deterministically pre-filters and caps shortlisted leads, optionally runs two-pass concurrent OpenRouter Jev (`typesafe/jev-1.14`) broad-recall triage and semantic gating using your existing `OPENROUTER_API_KEY`, verifies live posting pages, and extracts structured factual evidence with strict anti-hallucination prompts (`null` when missing).
 - **Configurable deterministic ranking & ledger**: Ranks roles against dynamic custom tracks, skill signals, cross-bonuses, geography, priority employers, and hard gates, tracking state in a v2 `jobs.json` ledger with `pending_delivery` -> `reported` promotion.
 - **Chunked delivery & recovery (`job-crawler deliver`)**: Splits digests exceeding 4,096 characters on whole job-card boundaries, sends plain Unicode directly via Telegram Bot API or terminal, and resumes partial sends strictly from the first unsent chunk (`deliver --retry`).
 - **Diagnostics & scheduling (`doctor`, `schedule`)**: Validates configs, secrets, and state stores, and generates copy-pasteable `cron` and macOS `launchd` snippets without mutating system files.
@@ -58,6 +58,9 @@ uv run job-crawler init --cv path/to/cv.md --non-interactive --yes --accept-disc
 uv run job-crawler run
 uv run job-crawler run --dry-run --terminal
 uv run job-crawler run --no-deliver --max-extractions 25
+uv run job-crawler run --jev --broad-recall --max-triage 300 --dry-run --terminal
+# Note: --dry-run skips ledger writes and delivery, but still sends posting text
+# and your candidate summary to the configured LLM / OpenRouter Jev endpoints.
 
 # 3. Resume a partially sent Telegram delivery or re-send the latest digest
 uv run job-crawler deliver --retry
@@ -70,6 +73,10 @@ uv run job-crawler doctor --check-network
 # 5. Print copy-pasteable scheduling snippets
 uv run job-crawler schedule --format cron
 uv run job-crawler schedule --format launchd
+
+# 6. Optional: calibrate OpenRouter Jev triage thresholds on a labeled JSONL dataset
+# (Sends posting text and the selected profile's candidate summary to the configured Jev endpoint.)
+uv run python scripts/eval_jev.py --dataset path/to/labeled_postings.jsonl
 ```
 
 Pass `--plain` / `--no-color` (or set `NO_COLOR=1`) to disable banners, spinners, and ANSI colors.

@@ -492,6 +492,12 @@ class PashasJobAgentApp(App[None]):
                         with Horizontal(classes="switch-row"):
                             yield Static("Exclude senior", classes="switch-label-fixed")
                             yield Switch(value=True, id="prof-exclude-senior")
+                        with Horizontal(classes="switch-row"):
+                            yield Static("Jev triage (OR)", classes="switch-label-fixed")
+                            yield Switch(value=False, id="prof-jev-enabled")
+                        with Horizontal(classes="switch-row"):
+                            yield Static("Broad recall", classes="switch-label-fixed")
+                            yield Switch(value=False, id="prof-jev-broad")
 
             with Vertical(classes="card"):
                 with Horizontal(classes="card-header"):
@@ -1448,6 +1454,8 @@ class PashasJobAgentApp(App[None]):
             prof.hard_gates.allow_security_clearance
         )
         self.query_one("#prof-exclude-senior", Switch).value = prof.hard_gates.exclude_senior_titles
+        self.query_one("#prof-jev-enabled", Switch).value = prof.jev.enabled
+        self.query_one("#prof-jev-broad", Switch).value = prof.jev.broad_recall
 
         self._editable_tracks = list(prof.tracks)
         self._render_tracks_table()
@@ -1565,6 +1573,12 @@ class PashasJobAgentApp(App[None]):
                 ),
                 coverage=base.coverage,
                 delivery=DeliveryConfig(default_channel=channel),
+                jev=base.jev.model_copy(
+                    update={
+                        "enabled": self.query_one("#prof-jev-enabled", Switch).value,
+                        "broad_recall": self.query_one("#prof-jev-broad", Switch).value,
+                    }
+                ),
             )
             saved_path = self.backend.save_profile_config(updated)
         except Exception as exc:

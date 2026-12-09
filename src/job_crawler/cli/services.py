@@ -115,6 +115,7 @@ class RuntimeFactories:
     extraction_http_client_factory: HTTPClientFactory = lambda: None
     telegram_channel_factory: TelegramChannelFactory = _default_telegram_channel_factory
     network_http_client_factory: Callable[[], httpx.Client] = _default_network_http_client_factory
+    jev_probe_transport_factory: Callable[[], httpx.BaseTransport | None] = lambda: None
     now_fn: NowFactory = _default_now
 
 
@@ -427,16 +428,39 @@ def _handle_run(
     discovery_client = factories.discovery_http_client_factory()
     extraction_client = factories.extraction_http_client_factory()
     llm_client = factories.llm_client_factory(cli_ctx.secrets)
+    effective_use_jev = profile.jev.enabled if options.use_jev is None else options.use_jev
+    raw_triage_cap = (
+        profile.jev.max_triage_leads if options.max_triage is None else options.max_triage
+    )
+    effective_max_triage = min(2000, max(0, int(raw_triage_cap)))
+    if effective_max_triage == 0:
+        effective_use_jev = False
+    effective_broad = (
+        profile.jev.broad_recall if options.broad_recall is None else options.broad_recall
+    )
+    discovery_profile = (
+        profile.model_copy(
+            update={"jev": profile.jev.model_copy(update={"broad_recall": effective_broad})}
+        )
+        if effective_broad != profile.jev.broad_recall
+        else profile
+    )
     triage_client: TriageClient | None = (
-        factories.triage_client_factory(cli_ctx.secrets, profile)
-        if profile.jev.enabled
+        factories.triage_client_factory(cli_ctx.secrets, discovery_profile)
+        if effective_use_jev
         else None
     )
+    jev_warning: str | None = None
+    if effective_use_jev and triage_client is None:
+        jev_warning = (
+            "Jev triage was requested, but OPENROUTER_API_KEY is not configured; "
+            "falling back to standard Stage A/B extraction."
+        )
     linkedin_base_dir = _resolve_linkedin_base_dir(sources_cfg, cli_ctx.paths.state_dir)
 
     try:
         leads, attempts = discover_leads(
-            profile,
+            discovery_profile,
             sources_cfg,
             secrets=cli_ctx.secrets,
             client=discovery_client,
@@ -445,19 +469,36 @@ def _handle_run(
         )
         extraction_result = run_extraction_pipeline(
             leads,
-            profile,
+            discovery_profile,
             llm_client,
             ledger_path=cli_ctx.paths.ledger_path,
             legacy_seen_path=cli_ctx.paths.legacy_seen_path,
             http_client=extraction_client,
             max_extractions=options.max_extractions,
             triage_client=triage_client,
+            broad_recall=effective_broad,
+            max_triage_leads=effective_max_triage,
         )
     finally:
         _close_if_closable(triage_client)
         _close_if_closable(llm_client)
         _close_if_closable(discovery_client)
         _close_if_closable(extraction_client)
+
+    triage_summary: str | None = None
+    if extraction_result.triage is not None:
+        tr = extraction_result.triage
+        triage_summary = (
+            f"Discovered {extraction_result.prefilter.input_count} -> "
+            f"Stage A {len(extraction_result.prefilter.shortlist)} "
+            f"(pre-cap +{extraction_result.prefilter.relaxed_keyword_count} broad-recall) -> "
+            f"Pass 1 {tr.pass1_calls} calls ({tr.pass1_rejected} dropped) -> "
+            f"Fetched {tr.fetched_count} -> "
+            f"Pass 2 {tr.pass2_calls} calls ({tr.pass2_rejected} dropped) -> "
+            f"Stage B {extraction_result.llm_calls} extracted"
+        )
+        if tr.jev_warning:
+            jev_warning = tr.jev_warning
 
     will_deliver = not options.dry_run and not options.no_deliver
     outbox_channel: DeliveryChannelType = (
@@ -635,6 +676,8 @@ def _handle_run(
         dry_run=options.dry_run,
         delivered_via=channel_type,
         rendered_terminal=rendered_terminal,
+        triage_summary=triage_summary,
+        jev_warning=jev_warning,
     )
 
 
@@ -755,6 +798,87 @@ def _handle_doctor_network(
                     checks.append(
                         DoctorCheck("Network: LLM", "error", f"Connection failed: {type(exc).__name__}")
                     )
+
+        if cli_ctx.secrets.has_jev:
+            from job_crawler.llm.jev_client import (
+                JevAuthenticationError,
+                JevError,
+                _parse_noul_answer,
+                _validate_jev_api_url,
+            )
+            from job_crawler.llm.openai_client import LLMResponseError
+
+            raw_jev_url = cli_ctx.secrets.effective_jev_api_url()
+            try:
+                _validate_jev_api_url(raw_jev_url)
+            except JevError:
+                checks.append(
+                    DoctorCheck("Network: Jev (OpenRouter)", "error", "Invalid JEV_API_URL configuration")
+                )
+            else:
+                probe_model = cli_ctx.secrets.effective_jev_model(
+                    _profile.jev.model if _profile is not None else None
+                )
+                probe_transport = factories.jev_probe_transport_factory()
+                try:
+                    with OpenRouterJevClient(
+                        api_key=cli_ctx.secrets.effective_jev_api_key(),
+                        api_url=raw_jev_url,
+                        model=probe_model,
+                        timeout=10.0,
+                        max_retries=0,
+                        transport=probe_transport,
+                    ) as jev_probe:
+                        answers = jev_probe.decide(
+                            state="Junior Python ML Engineer",
+                            questions={
+                                "ping": {
+                                    "type": "noul",
+                                    "instructions": "Is this a technical role?",
+                                }
+                            },
+                        )
+                except JevAuthenticationError:
+                    checks.append(
+                        DoctorCheck(
+                            "Network: Jev (OpenRouter)",
+                            "error",
+                            "Authentication rejected by Jev Decisions API",
+                        )
+                    )
+                except LLMResponseError:
+                    checks.append(
+                        DoctorCheck(
+                            "Network: Jev (OpenRouter)",
+                            "warn",
+                            "Decisions API returned invalid JSON or missing 'answers'",
+                        )
+                    )
+                except JevError as exc:
+                    checks.append(
+                        DoctorCheck(
+                            "Network: Jev (OpenRouter)",
+                            "error",
+                            _redact_secrets(str(exc), cli_ctx.secrets),
+                        )
+                    )
+                else:
+                    if _parse_noul_answer(answers, "ping") is not None:
+                        checks.append(
+                            DoctorCheck(
+                                "Network: Jev (OpenRouter)",
+                                "ok",
+                                f"Decisions API reachable (HTTP 200, model={probe_model})",
+                            )
+                        )
+                    else:
+                        checks.append(
+                            DoctorCheck(
+                                "Network: Jev (OpenRouter)",
+                                "warn",
+                                "Decisions API returned HTTP 200 without a usable probe answer",
+                            )
+                        )
 
         if cli_ctx.secrets.has_telegram:
             token = cli_ctx.secrets.get_telegram_bot_token()
