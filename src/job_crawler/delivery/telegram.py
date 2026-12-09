@@ -19,34 +19,20 @@ from pydantic import SecretStr
 from job_crawler.config.secrets import SecretsConfig
 from job_crawler.delivery.base import (
     RecordUpdateCallback,
+    _BaseDeliveryChannel,
     build_delivery_result,
-    compute_record_status,
+    update_record_chunks,
 )
 from job_crawler.delivery.splitter import TELEGRAM_MAX_MESSAGE_CHARS
-from job_crawler.models.delivery import (
-    DeliveryChannelType,
-    DeliveryChunk,
-    DeliveryRecord,
-    DeliveryResult,
-)
+from job_crawler.models.delivery import DeliveryChannelType, DeliveryChunk, DeliveryRecord, DeliveryResult
 
 if TYPE_CHECKING:
     from job_crawler.delivery.store import DeliveryStore
 
 DEFAULT_TELEGRAM_API_BASE_URL = "https://api.telegram.org"
-
 _BOT_PATH_RE = re.compile(r"(/bot)[^/\s\?\"']+(?=/|$|\s|\?|\"|')")
 _MAX_ERROR_LENGTH = 500
-
-_HTTP_LOGGER_NAMES = (
-    "httpx",
-    "httpcore",
-    "httpcore.connection",
-    "httpcore.http11",
-    "httpcore.http2",
-    "httpcore.proxy",
-    "httpcore.socks",
-)
+_HTTP_LOGGER_NAMES = ("httpx", "httpcore", "httpcore.connection", "httpcore.http11", "httpcore.http2", "httpcore.proxy", "httpcore.socks")
 
 
 class TelegramConfigurationError(ValueError):
@@ -61,93 +47,58 @@ _ACTIVE_TOKENS_LOCK = threading.Lock()
 _ACTIVE_TOKEN_PATTERNS: dict[str, tuple[re.Pattern[str], int]] = {}
 
 
-def _hex_nibble_pattern(nibble: int) -> str:
-    char = f"{nibble:X}"
-    return f"[{char}{char.lower()}]" if char.isalpha() else char
-
-
-def _percent_hex_pattern(ch: str) -> str:
-    return "".join(
-        f"%{_hex_nibble_pattern(byte >> 4)}{_hex_nibble_pattern(byte & 0xF)}"
-        for byte in ch.encode("utf-8")
-    )
-
-
 def _build_token_pattern(token: str) -> re.Pattern[str]:
-    """Match a bot token in raw or percent-encoded form (case-insensitive hex, case-sensitive literals)."""
-    parts: list[str] = []
+    def nib(n: int) -> str:
+        c = f"{n:X}"
+        return f"[{c}{c.lower()}]" if c.isalpha() else c
+    parts = []
     for ch in token:
-        options = [re.escape(ch), _percent_hex_pattern(ch)]
-        if ch == " ":
-            options.append(r"\+")
-        parts.append(f"(?:{'|'.join(options)})")
+        pct = "".join(f"%{nib(b >> 4)}{nib(b & 0xF)}" for b in ch.encode("utf-8"))
+        opts = [re.escape(ch), pct, *(("\\+",) if ch == " " else ())]
+        parts.append(f"(?:{'|'.join(opts)})")
     return re.compile("".join(parts))
 
 
 @contextmanager
 def _register_active_token(token: str) -> Iterator[None]:
-    pattern = _build_token_pattern(token)
+    pat = _build_token_pattern(token)
     with _ACTIVE_TOKENS_LOCK:
-        existing = _ACTIVE_TOKEN_PATTERNS.get(token)
-        if existing is None:
-            _ACTIVE_TOKEN_PATTERNS[token] = (pattern, 1)
-        else:
-            _ACTIVE_TOKEN_PATTERNS[token] = (existing[0], existing[1] + 1)
+        cur = _ACTIVE_TOKEN_PATTERNS.get(token)
+        _ACTIVE_TOKEN_PATTERNS[token] = (cur[0], cur[1] + 1) if cur else (pat, 1)
     try:
         yield
     finally:
         with _ACTIVE_TOKENS_LOCK:
-            existing = _ACTIVE_TOKEN_PATTERNS.get(token)
-            if existing is not None:
-                remaining = existing[1] - 1
-                if remaining <= 0:
+            if (cur := _ACTIVE_TOKEN_PATTERNS.get(token)) is not None:
+                if cur[1] <= 1:
                     _ACTIVE_TOKEN_PATTERNS.pop(token, None)
                 else:
-                    _ACTIVE_TOKEN_PATTERNS[token] = (existing[0], remaining)
-
-
-def _snapshot_active_token_patterns() -> tuple[re.Pattern[str], ...]:
-    with _ACTIVE_TOKENS_LOCK:
-        ordered = sorted(
-            _ACTIVE_TOKEN_PATTERNS.items(),
-            key=lambda item: len(item[0]),
-            reverse=True,
-        )
-        return tuple(pattern for _, (pattern, _) in ordered)
+                    _ACTIVE_TOKEN_PATTERNS[token] = (cur[0], cur[1] - 1)
 
 
 def _redact_bot_paths_str(text: str) -> str:
     return _BOT_PATH_RE.sub(r"\1[REDACTED]", text)
 
 
-def _redact_text_with_patterns(
-    text: str,
-    patterns: tuple[re.Pattern[str], ...],
-) -> str:
-    cleaned = text
-    for pattern in patterns:
-        cleaned = pattern.sub("[REDACTED]", cleaned)
-    return _redact_bot_paths_str(cleaned)
+def _redact_text(text: str, patterns: tuple[re.Pattern[str], ...]) -> str:
+    for p in patterns:
+        text = p.sub("[REDACTED]", text)
+    return _redact_bot_paths_str(text)
 
 
 class _TelegramTokenRedactionFilter(logging.Filter):
-    """Logging filter redacting bot tokens (raw, upper/lowercase percent-encoded, and /bot paths)."""
-
     def filter(self, record: logging.LogRecord) -> bool:
-        active_patterns = _snapshot_active_token_patterns()
+        with _ACTIVE_TOKENS_LOCK:
+            pats = tuple(p for _, (p, _) in sorted(_ACTIVE_TOKEN_PATTERNS.items(), key=lambda i: len(i[0]), reverse=True))
         try:
             formatted = record.getMessage()
         except Exception:
             formatted = str(record.msg)
-
-        redacted = _redact_text_with_patterns(formatted, active_patterns)
-        if redacted != formatted:
-            record.msg = redacted
-            record.args = ()
+        if (redacted := _redact_text(formatted, pats)) != formatted:
+            record.msg, record.args = redacted, ()
         if isinstance(record.exc_text, str):
-            redacted_exc = _redact_text_with_patterns(record.exc_text, active_patterns)
-            if redacted_exc != record.exc_text:
-                record.exc_text = redacted_exc
+            if (red_exc := _redact_text(record.exc_text, pats)) != record.exc_text:
+                record.exc_text = red_exc
         return True
 
 
@@ -155,399 +106,195 @@ _REDACTION_FILTER = _TelegramTokenRedactionFilter()
 
 
 def install_httpx_token_redaction() -> None:
-    """Idempotently attach bot-token redaction filters to httpx and httpcore loggers."""
-    for logger_name in _HTTP_LOGGER_NAMES:
-        logger = logging.getLogger(logger_name)
-        if not any(isinstance(f, _TelegramTokenRedactionFilter) for f in logger.filters):
-            logger.addFilter(_REDACTION_FILTER)
+    for name in _HTTP_LOGGER_NAMES:
+        lg = logging.getLogger(name)
+        if not any(isinstance(f, _TelegramTokenRedactionFilter) for f in lg.filters):
+            lg.addFilter(_REDACTION_FILTER)
 
 
-# Install at import time so even pre-configured INFO/DEBUG httpx logging never leaks tokens.
 install_httpx_token_redaction()
 
 
 def _strip_url_userinfo(url: str) -> str:
-    parsed = urlsplit(url)
-    if not parsed.username and not parsed.password:
+    p = urlsplit(url)
+    if not p.username and not p.password:
         return url
-    host = parsed.hostname or ""
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    netloc = f"{host}:{parsed.port}" if parsed.port is not None else host
-    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+    host = f"[{p.hostname}]" if (p.hostname and ":" in p.hostname and not p.hostname.startswith("[")) else (p.hostname or "")
+    return urlunsplit((p.scheme, f"{host}:{p.port}" if p.port is not None else host, p.path, p.query, p.fragment))
 
 
 def _sanitize_error(message: str, token: str | None = None) -> str:
-    """Ensure Telegram bot tokens never appear in error strings or persisted state."""
-    patterns = (_build_token_pattern(token),) if token else ()
-    cleaned = _redact_text_with_patterns(message, patterns)
-    cleaned = " ".join(cleaned.split())
-    if len(cleaned) > _MAX_ERROR_LENGTH:
-        cleaned = cleaned[: _MAX_ERROR_LENGTH - 1].rstrip() + "…"
-    return cleaned
+    cleaned = " ".join(_redact_text(message, (_build_token_pattern(token),) if token else ()).split())
+    return (cleaned[: _MAX_ERROR_LENGTH - 1].rstrip() + "…") if len(cleaned) > _MAX_ERROR_LENGTH else cleaned
 
 
 def _parse_positive_seconds(raw: Any) -> float | None:
     if raw is None or isinstance(raw, bool):
         return None
     try:
-        value = float(raw)
+        val = float(raw)
     except (TypeError, ValueError):
         return None
-    if not math.isfinite(value) or value < 0:
-        return None
-    return value
+    return val if math.isfinite(val) and val >= 0 else None
 
 
-class TelegramDeliveryChannel:
+class TelegramDeliveryChannel(_BaseDeliveryChannel):
     """DeliveryChannel sending plain Unicode chunks via Telegram Bot API."""
 
     channel_name: DeliveryChannelType = "telegram"
 
     def __init__(
-        self,
-        *,
-        secrets: SecretsConfig | None = None,
-        bot_token: SecretStr | str | None = None,
-        chat_id: str | None = None,
-        client: httpx.Client | None = None,
-        api_base_url: str = DEFAULT_TELEGRAM_API_BASE_URL,
-        timeout: float = 30.0,
-        max_retries: int = 3,
-        base_backoff_seconds: float = 1.0,
-        max_backoff_seconds: float = 30.0,
-        max_retry_after_seconds: float = 60.0,
-        sleep_fn: Callable[[float], None] = time.sleep,
-        now_fn: Callable[[], datetime] | None = None,
-        store: DeliveryStore | None = None,
+        self, *, secrets: SecretsConfig | None = None, bot_token: SecretStr | str | None = None,
+        chat_id: str | None = None, client: httpx.Client | None = None,
+        api_base_url: str = DEFAULT_TELEGRAM_API_BASE_URL, timeout: float = 30.0,
+        max_retries: int = 3, base_backoff_seconds: float = 1.0, max_backoff_seconds: float = 30.0,
+        max_retry_after_seconds: float = 60.0, sleep_fn: Callable[[float], None] = time.sleep,
+        now_fn: Callable[[], datetime] | None = None, store: DeliveryStore | None = None,
     ) -> None:
         install_httpx_token_redaction()
-
         self._secrets: SecretsConfig | None = None
         self._bot_token: SecretStr | None = None
-
         if bot_token is not None:
             if isinstance(bot_token, SecretStr):
                 self._bot_token = bot_token
             else:
-                cleaned_raw = bot_token.strip()
-                if not cleaned_raw or any(ch.isspace() for ch in cleaned_raw):
-                    raise TelegramConfigurationError(
-                        "TELEGRAM_BOT_TOKEN is required and must not contain whitespace"
-                    )
-                self._bot_token = SecretStr(cleaned_raw)
-        elif secrets is not None:
-            if secrets.telegram_bot_token is None:
-                raise TelegramConfigurationError(
-                    "TELEGRAM_BOT_TOKEN is required and must not contain whitespace"
-                )
+                cleaned = bot_token.strip()
+                if not cleaned or any(ch.isspace() for ch in cleaned):
+                    raise TelegramConfigurationError("TELEGRAM_BOT_TOKEN is required and must not contain whitespace")
+                self._bot_token = SecretStr(cleaned)
+        elif secrets is not None and secrets.telegram_bot_token is not None:
             self._secrets = secrets
         else:
-            raise TelegramConfigurationError(
-                "TELEGRAM_BOT_TOKEN is required and must not contain whitespace"
-            )
+            raise TelegramConfigurationError("TELEGRAM_BOT_TOKEN is required and must not contain whitespace")
 
-        resolved_chat_id = (
-            chat_id
-            if chat_id is not None
-            else (secrets.telegram_chat_id if secrets is not None else None)
-        )
-        cleaned_chat_id = (resolved_chat_id or "").strip()
-        if not cleaned_chat_id:
-            raise TelegramConfigurationError(
-                "TELEGRAM_CHAT_ID is required for Telegram delivery"
-            )
+        resolved_chat = (chat_id if chat_id is not None else (secrets.telegram_chat_id if secrets else None) or "").strip()
+        if not resolved_chat:
+            raise TelegramConfigurationError("TELEGRAM_CHAT_ID is required for Telegram delivery")
 
         cleaned_base = api_base_url.strip().rstrip("/")
-        parsed_base = urlsplit(cleaned_base)
-        if parsed_base.scheme not in {"http", "https"} or not parsed_base.hostname:
-            raise TelegramConfigurationError(
-                "api_base_url must be a valid http:// or https:// URL with a hostname"
-            )
-
+        parsed = urlsplit(cleaned_base)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise TelegramConfigurationError("api_base_url must be a valid http:// or https:// URL with a hostname")
         if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
             raise TelegramConfigurationError("max_retries must be a non-negative integer")
         if timeout <= 0 or not math.isfinite(timeout):
             raise TelegramConfigurationError("timeout must be a positive finite number")
-        if base_backoff_seconds < 0 or not math.isfinite(base_backoff_seconds):
-            raise TelegramConfigurationError("base_backoff_seconds must be non-negative")
-        if max_backoff_seconds < 0 or not math.isfinite(max_backoff_seconds):
-            raise TelegramConfigurationError("max_backoff_seconds must be non-negative")
-        if max_retry_after_seconds < 0 or not math.isfinite(max_retry_after_seconds):
-            raise TelegramConfigurationError("max_retry_after_seconds must be non-negative")
+        for name, val in (("base_backoff_seconds", base_backoff_seconds), ("max_backoff_seconds", max_backoff_seconds), ("max_retry_after_seconds", max_retry_after_seconds)):
+            if val < 0 or not math.isfinite(val):
+                raise TelegramConfigurationError(f"{name} must be non-negative")
 
-        self._chat_id = cleaned_chat_id
-        self._client = client
-        self._api_base_url = cleaned_base
-        self._display_base_url = _strip_url_userinfo(cleaned_base)
-        self._timeout = float(timeout)
-        self._max_retries = max_retries
-        self._base_backoff_seconds = float(base_backoff_seconds)
-        self._max_backoff_seconds = float(max_backoff_seconds)
+        self._chat_id, self._client = resolved_chat, client
+        self._api_base_url, self._display_base_url = cleaned_base, _strip_url_userinfo(cleaned_base)
+        self._timeout, self._max_retries = float(timeout), max_retries
+        self._base_backoff_seconds, self._max_backoff_seconds = float(base_backoff_seconds), float(max_backoff_seconds)
         self._max_retry_after_seconds = float(max_retry_after_seconds)
         self._sleep_fn = sleep_fn
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
         self._store = store
 
     @classmethod
-    def from_secrets(
-        cls,
-        secrets: SecretsConfig,
-        **kwargs: Any,
-    ) -> TelegramDeliveryChannel:
-        """Create a TelegramDeliveryChannel directly from a SecretsConfig instance."""
+    def from_secrets(cls, secrets: SecretsConfig, **kwargs: Any) -> TelegramDeliveryChannel:
         return cls(secrets=secrets, **kwargs)
 
     def __repr__(self) -> str:
-        return (
-            f"TelegramDeliveryChannel(chat_id={self._chat_id!r}, "
-            f"api_base_url={self._display_base_url!r})"
-        )
+        return f"TelegramDeliveryChannel(chat_id={self._chat_id!r}, api_base_url={self._display_base_url!r})"
 
     def _unwrap_bot_token(self) -> str:
-        raw: str | None = None
-        if self._bot_token is not None:
-            raw = self._bot_token.get_secret_value()
-        elif self._secrets is not None:
-            raw = self._secrets.get_telegram_bot_token()
+        raw = self._bot_token.get_secret_value() if self._bot_token else (self._secrets.get_telegram_bot_token() if self._secrets else None)
         cleaned = (raw or "").strip()
         if not cleaned or any(ch.isspace() for ch in cleaned):
-            raise TelegramConfigurationError(
-                "TELEGRAM_BOT_TOKEN is required and must not contain whitespace"
-            )
+            raise TelegramConfigurationError("TELEGRAM_BOT_TOKEN is required and must not contain whitespace")
         return cleaned
 
-    def _now_iso(self) -> str:
-        dt = self._now_fn()
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.isoformat()
+    def _backoff(self, attempt: int) -> float:
+        return min(self._base_backoff_seconds * (2**attempt), self._max_backoff_seconds)
 
-    def _backoff_delay(self, attempt: int) -> float:
-        raw = self._base_backoff_seconds * (2**attempt)
-        return min(raw, self._max_backoff_seconds)
+    def _retry_after(self, response: httpx.Response, payload: dict[str, Any] | None) -> float | None:
+        raw = payload["parameters"].get("retry_after") if isinstance(payload, dict) and isinstance(payload.get("parameters"), dict) else None
+        secs = _parse_positive_seconds(raw if raw is not None else response.headers.get("Retry-After"))
+        return min(secs, self._max_retry_after_seconds) if secs is not None else None
 
-    def _extract_retry_after(
-        self,
-        response: httpx.Response,
-        payload: dict[str, Any] | None,
-    ) -> float | None:
-        raw_value: Any = None
-        if isinstance(payload, dict):
-            params = payload.get("parameters")
-            if isinstance(params, dict):
-                raw_value = params.get("retry_after")
-        if raw_value is None:
-            raw_value = response.headers.get("Retry-After")
-        seconds = _parse_positive_seconds(raw_value)
-        if seconds is None:
-            return None
-        return min(seconds, self._max_retry_after_seconds)
-
-    def send_chunk(
-        self,
-        chunk: DeliveryChunk,
-        *,
-        client: httpx.Client | None = None,
-    ) -> int:
-        """Send a single DeliveryChunk via Telegram sendMessage and return message_id."""
+    def send_chunk(self, chunk: DeliveryChunk, *, client: httpx.Client | None = None) -> int:
         if not chunk.text or not chunk.text.strip():
             raise TelegramDeliveryError("cannot send empty Telegram message chunk")
         if len(chunk.text) > TELEGRAM_MAX_MESSAGE_CHARS:
-            raise TelegramDeliveryError(
-                f"chunk {chunk.index} exceeds Telegram's {TELEGRAM_MAX_MESSAGE_CHARS}-character limit "
-                f"({len(chunk.text)} chars)"
-            )
+            raise TelegramDeliveryError(f"chunk {chunk.index} exceeds Telegram's {TELEGRAM_MAX_MESSAGE_CHARS}-character limit ({len(chunk.text)} chars)")
 
         install_httpx_token_redaction()
         token = self._unwrap_bot_token()
         endpoint = f"{self._api_base_url}/bot{token}/sendMessage"
-        # Intentionally omit parse_mode so plain Unicode text and URLs never break sending.
-        request_body = {
-            "chat_id": self._chat_id,
-            "text": chunk.text,
-            "disable_web_page_preview": True,
-        }
+        body = {"chat_id": self._chat_id, "text": chunk.text, "disable_web_page_preview": True}
+        active = client if client is not None else self._client
+        client_cm = nullcontext(active) if active is not None else httpx.Client(timeout=self._timeout, follow_redirects=False)
 
-        managed_client = (
-            nullcontext(client)
-            if client is not None
-            else (
-                nullcontext(self._client)
-                if self._client is not None
-                else httpx.Client(timeout=self._timeout, follow_redirects=False)
-            )
-        )
-
-        with _register_active_token(token), managed_client as http_client:
+        with _register_active_token(token), client_cm as http_client:
             for attempt in range(self._max_retries + 1):
                 try:
-                    response = http_client.post(endpoint, json=request_body)
+                    resp = http_client.post(endpoint, json=body)
                 except httpx.HTTPError as exc:
-                    sanitized = _sanitize_error(str(exc), token) or exc.__class__.__name__
                     if attempt < self._max_retries:
-                        self._sleep_fn(self._backoff_delay(attempt))
+                        self._sleep_fn(self._backoff(attempt))
                         continue
-                    raise TelegramDeliveryError(
-                        f"Telegram network error: {sanitized}"
-                    ) from None
+                    raise TelegramDeliveryError(f"Telegram network error: {_sanitize_error(str(exc), token) or exc.__class__.__name__}") from None
 
-                payload: dict[str, Any] | None = None
                 try:
-                    decoded = response.json()
-                    if isinstance(decoded, dict):
-                        payload = decoded
+                    decoded = resp.json()
+                    payload = decoded if isinstance(decoded, dict) else None
                 except ValueError:
                     payload = None
 
-                error_code = payload.get("error_code") if payload else None
-                raw_description = (
-                    str(payload.get("description"))
-                    if payload and payload.get("description")
-                    else response.reason_phrase or f"HTTP {response.status_code}"
-                )
-                description = _sanitize_error(raw_description, token)
+                err_code = payload.get("error_code") if payload else None
+                raw_desc = str(payload["description"]) if payload and payload.get("description") else (resp.reason_phrase or f"HTTP {resp.status_code}")
+                desc = _sanitize_error(raw_desc, token)
 
-                if response.status_code == 429 or error_code == 429:
+                if resp.status_code == 429 or err_code == 429:
                     if attempt < self._max_retries:
-                        retry_after = self._extract_retry_after(response, payload)
-                        delay = (
-                            retry_after
-                            if retry_after is not None
-                            else self._backoff_delay(attempt)
-                        )
-                        self._sleep_fn(delay)
+                        ra = self._retry_after(resp, payload)
+                        self._sleep_fn(ra if ra is not None else self._backoff(attempt))
                         continue
-                    raise TelegramDeliveryError(
-                        f"Telegram rate limit (429): {description}"
-                    )
+                    raise TelegramDeliveryError(f"Telegram rate limit (429): {desc}")
 
-                if (500 <= response.status_code < 600) or (
-                    isinstance(error_code, int)
-                    and not isinstance(error_code, bool)
-                    and 500 <= error_code < 600
-                ):
+                if (500 <= resp.status_code < 600) or (isinstance(err_code, int) and not isinstance(err_code, bool) and 500 <= err_code < 600):
                     if attempt < self._max_retries:
-                        self._sleep_fn(self._backoff_delay(attempt))
+                        self._sleep_fn(self._backoff(attempt))
                         continue
-                    raise TelegramDeliveryError(
-                        f"Telegram server error ({response.status_code}): {description}"
-                    )
+                    raise TelegramDeliveryError(f"Telegram server error ({resp.status_code}): {desc}")
 
-                if response.status_code != 200:
-                    raise TelegramDeliveryError(
-                        f"Telegram API error ({response.status_code}): {description}"
-                    )
-
+                if resp.status_code != 200:
+                    raise TelegramDeliveryError(f"Telegram API error ({resp.status_code}): {desc}")
                 if payload is None:
-                    raise TelegramDeliveryError(
-                        "Telegram API returned a non-JSON response"
-                    )
-
+                    raise TelegramDeliveryError("Telegram API returned a non-JSON response")
                 if payload.get("ok") is not True:
-                    raise TelegramDeliveryError(
-                        f"Telegram API rejected message: {description}"
-                    )
-
+                    raise TelegramDeliveryError(f"Telegram API rejected message: {desc}")
                 result = payload.get("result")
-                message_id = result.get("message_id") if isinstance(result, dict) else None
-                if not isinstance(message_id, int) or isinstance(message_id, bool):
-                    raise TelegramDeliveryError(
-                        "Telegram API response missing integer result.message_id"
-                    )
-                return message_id
-
+                msg_id = result.get("message_id") if isinstance(result, dict) else None
+                if not isinstance(msg_id, int) or isinstance(msg_id, bool):
+                    raise TelegramDeliveryError("Telegram API response missing integer result.message_id")
+                return msg_id
         raise TelegramDeliveryError("Telegram send exhausted retries")
 
-    def deliver(
-        self,
-        record: DeliveryRecord,
-        *,
-        on_record_update: RecordUpdateCallback | None = None,
-    ) -> DeliveryResult:
-        """Deliver unsent chunks in order, routing through self._store whenever configured."""
-        if record.channel != self.channel_name:
-            raise ValueError(
-                f"channel mismatch: expected {self.channel_name!r}, got {record.channel!r}"
-            )
+    def _deliver_direct(self, record: DeliveryRecord, *, on_record_update: RecordUpdateCallback | None = None) -> DeliveryResult:
+        chunks = list(record.chunks)
+        cur = record
+        if all(c.status == "sent" for c in chunks):
+            if cur.status != "delivered":
+                cur = update_record_chunks(cur, chunks, on_record_update)
+            return build_delivery_result(cur)
 
-        if self._store is not None:
-            return self._store.deliver_record(
-                record,
-                self,
-                on_record_update=on_record_update,
-            )
-
-        return self._deliver_direct(record, on_record_update=on_record_update)
-
-    def _deliver_direct(
-        self,
-        record: DeliveryRecord,
-        *,
-        on_record_update: RecordUpdateCallback | None = None,
-    ) -> DeliveryResult:
-        """Inner chunk-sending loop invoked directly or by DeliveryStore under lock."""
-        def persist(updated: DeliveryRecord) -> None:
-            if on_record_update is not None:
-                on_record_update(updated)
-
-        chunks_list = list(record.chunks)
-        current_record = record
-
-        if all(chunk.status == "sent" for chunk in chunks_list):
-            if current_record.status != "delivered":
-                current_record = current_record.model_copy(update={"status": "delivered"})
-                persist(current_record)
-            return build_delivery_result(current_record)
-
-        client_ctx = (
-            nullcontext(self._client)
-            if self._client is not None
-            else httpx.Client(timeout=self._timeout, follow_redirects=False)
-        )
-
-        with client_ctx as active_client:
-            for idx, chunk in enumerate(chunks_list):
+        client_cm = nullcontext(self._client) if self._client is not None else httpx.Client(timeout=self._timeout, follow_redirects=False)
+        with client_cm as http_client:
+            for i, chunk in enumerate(chunks):
                 if chunk.status == "sent":
                     continue
-
                 try:
-                    message_id = self.send_chunk(chunk, client=active_client)
+                    msg_id = self.send_chunk(chunk, client=http_client)
                 except TelegramDeliveryError as exc:
-                    safe_error = _sanitize_error(str(exc))
-                    failed_chunk = chunk.model_copy(
-                        update={
-                            "status": "failed",
-                            "attempts": chunk.attempts + 1,
-                            "last_error": safe_error,
-                        }
-                    )
-                    chunks_list[idx] = failed_chunk
-                    current_record = current_record.model_copy(
-                        update={
-                            "chunks": tuple(chunks_list),
-                            "status": compute_record_status(chunks_list),
-                        }
-                    )
-                    persist(current_record)
-                    return build_delivery_result(current_record, error=safe_error)
-
-                sent_chunk = chunk.model_copy(
-                    update={
-                        "status": "sent",
-                        "attempts": chunk.attempts + 1,
-                        "sent_at": self._now_iso(),
-                        "telegram_message_id": message_id,
-                        "last_error": None,
-                    }
-                )
-                chunks_list[idx] = sent_chunk
-                current_record = current_record.model_copy(
-                    update={
-                        "chunks": tuple(chunks_list),
-                        "status": compute_record_status(chunks_list),
-                    }
-                )
-                persist(current_record)
-
-        return build_delivery_result(current_record)
+                    err = _sanitize_error(str(exc))
+                    chunks[i] = chunk.model_copy(update={"status": "failed", "attempts": chunk.attempts + 1, "last_error": err})
+                    return build_delivery_result(update_record_chunks(cur, chunks, on_record_update), error=err)
+                chunks[i] = chunk.model_copy(update={
+                    "status": "sent", "attempts": chunk.attempts + 1, "sent_at": self._now_iso(),
+                    "telegram_message_id": msg_id, "last_error": None,
+                })
+                cur = update_record_chunks(cur, chunks, on_record_update)
+        return build_delivery_result(cur)

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-MAX_CV_PROMPT_CHARS: int = 30_000
+MAX_CV_PROMPT_CHARS = 30_000
 
-CV_ANALYSIS_SYSTEM_PROMPT: str = """You are an expert career-profile analyst for PashasJobAgent (job-crawler).
+CV_ANALYSIS_SYSTEM_PROMPT = """You are an expert career-profile analyst for PashasJobAgent (job-crawler).
 Analyze the candidate's CV text and return a single valid JSON object matching the exact schema below.
 
 Strict factual grounding rules:
@@ -38,12 +38,7 @@ Output JSON schema:
     }
   ],
   "suggested_skill_signals": [
-    {
-      "label": "Short skill cluster name",
-      "terms": ["lowercase keyword 1", "lowercase keyword 2"],
-      "points": 5,
-      "only_tracks": []
-    }
+    {"label": "Short skill cluster name", "terms": ["lowercase keyword 1", "lowercase keyword 2"], "points": 5, "only_tracks": []}
   ]
 }
 
@@ -56,38 +51,19 @@ Track and signal guidelines:
 """
 
 
-def prepare_cv_text_for_llm(
-    cv_text: str,
-    *,
-    max_chars: int = MAX_CV_PROMPT_CHARS,
-) -> tuple[str, bool]:
-    """Bound CV text length before LLM transmission, returning ``(text, truncated)``."""
+def prepare_cv_text_for_llm(cv_text: str, *, max_chars: int = MAX_CV_PROMPT_CHARS) -> tuple[str, bool]:
     if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars <= 0:
         raise ValueError("max_chars must be a positive integer")
     cleaned = cv_text.strip()
-    if len(cleaned) <= max_chars:
-        return cleaned, False
-    return cleaned[:max_chars].rstrip(), True
+    return (cleaned, False) if len(cleaned) <= max_chars else (cleaned[:max_chars].rstrip(), True)
 
 
-def build_cv_analysis_user_prompt(
-    cv_text: str,
-    *,
-    max_chars: int = MAX_CV_PROMPT_CHARS,
-) -> str:
-    """Build the user message containing bounded CV text for structured JSON analysis."""
-    bounded_text, truncated = prepare_cv_text_for_llm(cv_text, max_chars=max_chars)
-    truncation_note = (
-        f"\nNote: The CV was truncated to the first {len(bounded_text):,} characters.\n"
-        if truncated
-        else "\n"
-    )
+def build_cv_analysis_user_prompt(cv_text: str, *, max_chars: int = MAX_CV_PROMPT_CHARS) -> str:
+    bounded, truncated = prepare_cv_text_for_llm(cv_text, max_chars=max_chars)
+    note = f"\nNote: The CV was truncated to the first {len(bounded):,} characters.\n" if truncated else "\n"
     return (
         "Analyze the candidate CV below and return the structured JSON profile analysis "
         "with 3 to 6 suggested career tracks, verbatim cv_evidence per track, inferred skills, "
-        "languages, seniority targets, and search queries without inventing facts."
-        f"{truncation_note}\n"
-        "<cv_text>\n"
-        f"{bounded_text}\n"
-        "</cv_text>"
+        f"languages, seniority targets, and search queries without inventing facts.{note}\n"
+        f"<cv_text>\n{bounded}\n</cv_text>"
     )

@@ -9,14 +9,11 @@ from typing import TYPE_CHECKING, TextIO
 
 from job_crawler.delivery.base import (
     RecordUpdateCallback,
+    _BaseDeliveryChannel,
     build_delivery_result,
-    compute_record_status,
+    update_record_chunks,
 )
-from job_crawler.models.delivery import (
-    DeliveryChannelType,
-    DeliveryRecord,
-    DeliveryResult,
-)
+from job_crawler.models.delivery import DeliveryChannelType, DeliveryRecord, DeliveryResult
 
 if TYPE_CHECKING:
     from job_crawler.delivery.store import DeliveryStore
@@ -24,163 +21,53 @@ if TYPE_CHECKING:
 RenderCallback = Callable[[str], None]
 
 
-class TerminalDeliveryChannel:
+class TerminalDeliveryChannel(_BaseDeliveryChannel):
     """DeliveryChannel rendering digests cleanly to stdout/stream or a custom callback."""
 
     channel_name: DeliveryChannelType = "terminal"
 
     def __init__(
-        self,
-        *,
-        stream: TextIO | None = None,
-        render_fn: RenderCallback | None = None,
-        now_fn: Callable[[], datetime] | None = None,
-        store: DeliveryStore | None = None,
+        self, *, stream: TextIO | None = None, render_fn: RenderCallback | None = None,
+        now_fn: Callable[[], datetime] | None = None, store: DeliveryStore | None = None,
     ) -> None:
-        self._stream = stream
-        self._render_fn = render_fn
+        self._stream, self._render_fn = stream, render_fn
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
         self._store = store
 
-    def _now_iso(self) -> str:
-        dt = self._now_fn()
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.isoformat()
+    def _deliver_direct(self, record: DeliveryRecord, *, on_record_update: RecordUpdateCallback | None = None) -> DeliveryResult:
+        chunks = list(record.chunks)
+        cur = record
+        unsent = [i for i, c in enumerate(chunks) if c.status != "sent"]
+        if not unsent:
+            if cur.status != "delivered":
+                cur = update_record_chunks(cur, chunks, on_record_update)
+            return build_delivery_result(cur)
 
-    def deliver(
-        self,
-        record: DeliveryRecord,
-        *,
-        on_record_update: RecordUpdateCallback | None = None,
-    ) -> DeliveryResult:
-        """Write unsent chunks to the terminal stream or callback, routing through self._store if set."""
-        if record.channel != self.channel_name:
-            raise ValueError(
-                f"channel mismatch: expected {self.channel_name!r}, got {record.channel!r}"
-            )
-
-        if self._store is not None:
-            return self._store.deliver_record(
-                record,
-                self,
-                on_record_update=on_record_update,
-            )
-
-        return self._deliver_direct(record, on_record_update=on_record_update)
-
-    def _deliver_direct(
-        self,
-        record: DeliveryRecord,
-        *,
-        on_record_update: RecordUpdateCallback | None = None,
-    ) -> DeliveryResult:
-        """Inner terminal delivery loop invoked directly or by DeliveryStore under lock."""
-        def persist(updated: DeliveryRecord) -> None:
-            if on_record_update is not None:
-                on_record_update(updated)
-
-        chunks_list = list(record.chunks)
-        current_record = record
-
-        unsent_indices = [
-            idx for idx, chunk in enumerate(chunks_list) if chunk.status != "sent"
-        ]
-        if not unsent_indices:
-            if current_record.status != "delivered":
-                current_record = current_record.model_copy(update={"status": "delivered"})
-                persist(current_record)
-            return build_delivery_result(current_record)
+        def fail_at(idx: int, exc: Exception) -> DeliveryResult:
+            err = str(exc) or exc.__class__.__name__
+            chunks[idx] = chunks[idx].model_copy(update={"status": "failed", "attempts": chunks[idx].attempts + 1, "last_error": err})
+            return build_delivery_result(update_record_chunks(cur, chunks, on_record_update), error=err)
 
         if self._render_fn is not None:
-            combined_text = (
-                chunks_list[unsent_indices[0]].text
-                if len(unsent_indices) == 1
-                else "\n\n".join(chunks_list[idx].text for idx in unsent_indices)
-            )
+            combined = chunks[unsent[0]].text if len(unsent) == 1 else "\n\n".join(chunks[i].text for i in unsent)
             try:
-                self._render_fn(combined_text)
+                self._render_fn(combined)
             except Exception as exc:
-                error_text = str(exc) or exc.__class__.__name__
-                first_idx = unsent_indices[0]
-                chunks_list[first_idx] = chunks_list[first_idx].model_copy(
-                    update={
-                        "status": "failed",
-                        "attempts": chunks_list[first_idx].attempts + 1,
-                        "last_error": error_text,
-                    }
-                )
-                current_record = current_record.model_copy(
-                    update={
-                        "chunks": tuple(chunks_list),
-                        "status": compute_record_status(chunks_list),
-                    }
-                )
-                persist(current_record)
-                return build_delivery_result(current_record, error=error_text)
+                return fail_at(unsent[0], exc)
+            ts = self._now_iso()
+            for i in unsent:
+                chunks[i] = chunks[i].model_copy(update={"status": "sent", "attempts": chunks[i].attempts + 1, "sent_at": ts, "last_error": None})
+            return build_delivery_result(update_record_chunks(cur, chunks, on_record_update))
 
-            timestamp = self._now_iso()
-            for idx in unsent_indices:
-                chunks_list[idx] = chunks_list[idx].model_copy(
-                    update={
-                        "status": "sent",
-                        "attempts": chunks_list[idx].attempts + 1,
-                        "sent_at": timestamp,
-                        "last_error": None,
-                    }
-                )
-            current_record = current_record.model_copy(
-                update={
-                    "chunks": tuple(chunks_list),
-                    "status": compute_record_status(chunks_list),
-                }
-            )
-            persist(current_record)
-            return build_delivery_result(current_record)
-
-        output_stream = self._stream if self._stream is not None else sys.stdout
-        last_unsent_idx = unsent_indices[-1]
-        for idx in unsent_indices:
-            chunk = chunks_list[idx]
-            payload_text = (
-                chunk.text if idx == last_unsent_idx else (chunk.text + "\n\n")
-            )
+        out = self._stream if self._stream is not None else sys.stdout
+        for i in unsent:
+            text = chunks[i].text if i == unsent[-1] else (chunks[i].text + "\n\n")
             try:
-                output_stream.write(payload_text)
-                if hasattr(output_stream, "flush"):
-                    output_stream.flush()
+                out.write(text)
+                if hasattr(out, "flush"):
+                    out.flush()
             except Exception as exc:
-                error_text = str(exc) or exc.__class__.__name__
-                chunks_list[idx] = chunk.model_copy(
-                    update={
-                        "status": "failed",
-                        "attempts": chunk.attempts + 1,
-                        "last_error": error_text,
-                    }
-                )
-                current_record = current_record.model_copy(
-                    update={
-                        "chunks": tuple(chunks_list),
-                        "status": compute_record_status(chunks_list),
-                    }
-                )
-                persist(current_record)
-                return build_delivery_result(current_record, error=error_text)
-
-            chunks_list[idx] = chunk.model_copy(
-                update={
-                    "status": "sent",
-                    "attempts": chunk.attempts + 1,
-                    "sent_at": self._now_iso(),
-                    "last_error": None,
-                }
-            )
-            current_record = current_record.model_copy(
-                update={
-                    "chunks": tuple(chunks_list),
-                    "status": compute_record_status(chunks_list),
-                }
-            )
-            persist(current_record)
-
-        return build_delivery_result(current_record)
+                return fail_at(i, exc)
+            chunks[i] = chunks[i].model_copy(update={"status": "sent", "attempts": chunks[i].attempts + 1, "sent_at": self._now_iso(), "last_error": None})
+            cur = update_record_chunks(cur, chunks, on_record_update)
+        return build_delivery_result(cur)

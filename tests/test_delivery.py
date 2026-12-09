@@ -1732,3 +1732,26 @@ def test_launchd_plist_xml_escaping_and_calendar_intervals(tmp_path: Path) -> No
 
     assert resolve_job_crawler_binary("/custom/job-crawler") == "/custom/job-crawler"
     assert Path(resolve_job_crawler_binary("./bin/job-crawler")).is_absolute()
+
+
+def test_delivery_timestamps_preserve_non_utc_offsets(tmp_path: Path) -> None:
+    from datetime import timedelta
+
+    cet = timezone(timedelta(hours=2))
+    ts = datetime(2026, 4, 21, 10, 30, tzinfo=cet)
+
+    record = build_delivery_record("Digest", channel="terminal", selected_urls=("https://example.com/1",), created_at=ts.isoformat())
+    term = TerminalDeliveryChannel(stream=io.StringIO(), now_fn=lambda: ts).deliver(record)
+    assert term.record.chunks[0].sent_at == ts.isoformat()
+
+    tg_record = build_delivery_record("Digest", channel="telegram", selected_urls=("https://example.com/1",), created_at=ts.isoformat())
+    client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True, "result": {"message_id": 7}})))
+    tg = TelegramDeliveryChannel(bot_token="123:abc", chat_id="99", client=client, now_fn=lambda: ts).deliver(tg_record)
+    assert tg.record.chunks[0].sent_at == ts.isoformat()
+
+    ledger = tmp_path / "jobs.json"
+    ledger.write_text(json.dumps({"jobs": {"https://example.com/1": {"url": "https://example.com/1", "title": "Dev", "company": "Co", "status": "pending_delivery", "first_seen": ts.isoformat(), "last_seen": ts.isoformat()}}}), encoding="utf-8")
+    promoted = promote_record_urls(ledger, term.record, now=ts)
+    assert promoted == ("https://example.com/1",)
+    assert json.loads(ledger.read_text(encoding="utf-8"))["jobs"]["https://example.com/1"]["reported_at"] == ts.isoformat()
+

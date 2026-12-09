@@ -2100,3 +2100,31 @@ def test_no_clobber_when_sources_created_during_staging_and_rollback_resilience(
     assert load_profile(res_sig2.profile_path).candidate.name == "Ada Lovelace"
     assert load_sources(res_sig2.sources_path).version == 1
     monkeypatch.setattr(os, "replace", real_replace)
+
+
+def test_suppress_pypdf_logs_silences_dynamic_child_logger(capsys: pytest.CaptureFixture[str]) -> None:
+    import logging
+    from job_crawler.onboarding.cv_extract import _suppress_pypdf_logs
+
+    root = logging.getLogger()
+    pypdf_root = logging.getLogger("pypdf")
+    mid = logging.getLogger("pypdf._reader")
+    prev_root_handlers = list(root.handlers)
+    prev_pypdf_handlers = list(pypdf_root.handlers)
+    prev_mid_handlers = list(mid.handlers)
+    prev_mid_level = mid.level
+    try:
+        root.handlers.clear()
+        pypdf_root.handlers.clear()
+        mid.handlers.clear()
+        mid.setLevel(logging.WARNING)
+        with _suppress_pypdf_logs():
+            logging.getLogger("pypdf._reader._dynamic_child_regression").warning("noisy warning")
+        assert mid.level == logging.WARNING
+        assert capsys.readouterr().err == ""
+    finally:
+        root.handlers[:] = prev_root_handlers
+        pypdf_root.handlers[:] = prev_pypdf_handlers
+        mid.handlers[:] = prev_mid_handlers
+        mid.setLevel(prev_mid_level)
+

@@ -1106,3 +1106,16 @@ def test_jev_bounded_semantic_scoring_and_malformed_input_safety() -> None:
     legacy_base, _ = score_job(dict(base_job), NOW, profile, legacy_mode=True)
     legacy_with_jev, _ = score_job(dict(base_job, jev_fit_score=5.0), NOW, profile, legacy_mode=True)
     assert legacy_with_jev == legacy_base
+
+
+def test_clean_text_preserves_fence_before_star_removal_order() -> None:
+    from job_crawler.pipeline.normalize import clean_text, content_hash
+
+    # Removing ``` before * leaves ``*` -> ``` intact (different from ``` which is stripped),
+    # keeping pre-refactor content hashes stable.
+    assert clean_text("``*`hello`") == "```hello`"
+    assert clean_text("```hello`") == "hello`"
+    assert content_hash({"title": "``*`Role`", "company": "Co", "location": "Oslo"}) != content_hash(
+        {"title": "```Role`", "company": "Co", "location": "Oslo"}
+    )
+
