@@ -3,21 +3,25 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast
 
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Input, Select, Static, Switch
+from textual.widgets import Button, DataTable, DirectoryTree, Input, Select, Static, Switch
 from textual.worker import Worker, WorkerState
 
 from job_crawler.models.delivery import DeliveryChannelType
 from job_crawler.models.profile import TrackConfig, normalize_country_code
 from job_crawler.models.source import BoardTarget
-from job_crawler.tui.backend import MODEL_PRESETS, ModelPreset, TUIBackend, split_csv as _split_csv
+from job_crawler.onboarding.cv_extract import SUPPORTED_CV_EXTENSIONS
+from job_crawler.tui.backend import (
+    MODEL_PRESETS, ModelPreset, TUIBackend, normalize_dropped_path, resolve_user_path, split_csv as _split_csv,
+)
 from job_crawler.tui.theme import (
-    AMBER_WARNING, CYAN_ACCENT, FG_DIM, FG_MUTED, FG_PRIMARY, FG_SECONDARY, MINT_SUCCESS, PINK_PRIMARY,
+    AMBER_WARNING, CORAL_ERROR, CYAN_ACCENT, FG_DIM, FG_MUTED, FG_PRIMARY, FG_SECONDARY, MINT_SUCCESS, PINK_PRIMARY,
 )
 
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_]+")
@@ -129,82 +133,258 @@ class TrackModal(_CancelModal[TrackConfig | None]):
         self.dismiss(track)
 
 
+class _CVDirectoryTree(DirectoryTree):
+    """DirectoryTree filtered to folders and supported CV files (.pdf, .md, .txt)."""
+
+    def filter_paths(self, paths: Iterable[Path]) -> Iterable[Path]:
+        out: list[Path] = []
+        for p in paths:
+            if p.name.startswith("."):
+                continue
+            try:
+                if p.is_dir() or (p.is_file() and p.suffix.lower() in SUPPORTED_CV_EXTENSIONS):
+                    out.append(p)
+            except OSError:
+                continue
+        return out
+
+
+class CVFileBrowserModal(_CancelModal[Path | None]):
+    """Visual Finder-style file browser for picking a .pdf, .md, or .txt CV."""
+    _cancel_result = None
+
+    def __init__(self, start_dir: Path | None = None, *, home: Path | None = None) -> None:
+        super().__init__()
+        self._home = home if home is not None else Path.home()
+        candidate = start_dir if (start_dir is not None and start_dir.is_dir()) else Path.cwd()
+        self._current_dir = candidate
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-dialog"):
+            yield Static("Choose Your CV File", classes="modal-title")
+            yield Static(
+                f"[{FG_MUTED}]Select a [bold {FG_PRIMARY}].pdf[/], [bold {FG_PRIMARY}].md[/], or [bold {FG_PRIMARY}].txt[/] file below. "
+                f"Tip: You can also drag a CV from Finder straight into the main Home box.[/]",
+                classes="modal-subtitle",
+            )
+            yield Horizontal(
+                Button("Current", id="fb-loc-cwd", classes="seg-btn"),
+                Button("Home", id="fb-loc-home", classes="seg-btn"),
+                Button("Desktop", id="fb-loc-desktop", classes="seg-btn"),
+                Button("Documents", id="fb-loc-docs", classes="seg-btn"),
+                Button("Downloads", id="fb-loc-downloads", classes="seg-btn"),
+                classes="fb-locations",
+            )
+            yield Static(f"[{FG_MUTED}]Folder:[/] [{CYAN_ACCENT}]{self._current_dir}[/]", id="fb-path-label", classes="section-caption")
+            yield _CVDirectoryTree(str(self._current_dir), id="fb-tree")
+            yield Static("", id="fb-status", classes="modal-status")
+            yield Horizontal(Button("Cancel", id="fb-cancel"), classes="modal-actions")
+
+    def on_mount(self) -> None:
+        self.query_one("#fb-tree", _CVDirectoryTree).focus()
+
+    def _jump_to(self, folder: Path) -> None:
+        status = self.query_one("#fb-status", Static)
+        try:
+            if not folder.exists() or not folder.is_dir():
+                status.update(f"[{AMBER_WARNING}]Folder not found: {folder}[/]")
+                return
+            self._current_dir = folder
+            tree = self.query_one("#fb-tree", _CVDirectoryTree)
+            tree.path = folder
+            self.query_one("#fb-path-label", Static).update(f"[{FG_MUTED}]Folder:[/] [{CYAN_ACCENT}]{folder}[/]")
+            status.update("")
+            tree.focus()
+        except OSError as exc:
+            status.update(f"[{CORAL_ERROR}]Cannot open folder: {exc}[/]")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid == "fb-cancel":
+            self.dismiss(None)
+            return
+        targets: dict[str, Path] = {
+            "fb-loc-cwd": Path.cwd(),
+            "fb-loc-home": self._home,
+            "fb-loc-desktop": self._home / "Desktop",
+            "fb-loc-docs": self._home / "Documents",
+            "fb-loc-downloads": self._home / "Downloads",
+        }
+        if target := targets.get(bid):
+            self._jump_to(target)
+
+    def on_directory_tree_file_selected(self, event: DirectoryTree.FileSelected) -> None:
+        chosen = Path(event.path)
+        if chosen.suffix.lower() not in SUPPORTED_CV_EXTENSIONS:
+            self.query_one("#fb-status", Static).update(
+                f"[{AMBER_WARNING}]Please pick a .pdf, .md, or .txt file (selected {chosen.name}).[/]"
+            )
+            return
+        self.dismiss(chosen)
+
+
 class CVOnboardingModal(_CancelModal[bool]):
-    """In-app CV onboarding modal with explicit privacy disclosure before LLM call."""
+    """Guided CV onboarding modal with drag-and-drop path cleaning, browser, and privacy preview."""
     _cancel_result = False
     _focus_id = "#cv-path"
 
-    def __init__(self, backend: TUIBackend) -> None:
+    def __init__(self, backend: TUIBackend, *, initial_cv_path: Path | str | None = None) -> None:
         super().__init__()
-        self.backend, self._disclosure_confirmed_for = backend, None
+        self.backend = backend
+        self._disclosure_confirmed_for: str | None = None
+        self._initial_cv_path = normalize_dropped_path(str(initial_cv_path)) if initial_cv_path else ""
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(classes="modal-dialog"):
-            yield Static("CV Onboarding Wizard", classes="modal-title")
-            yield Static(f"[{FG_MUTED}]Extract your CV (.pdf, .md, or .txt), review the privacy disclosure, and generate tailored tracks and sources.yaml (including FINN.no for NO).[/]", classes="modal-subtitle")
-            yield _field_row("CV file path *", Input(placeholder="/path/to/your_cv.pdf", id="cv-path", classes="field-input"))
-            yield _field_row("Target countries", Input(value="NO, NL, CH, IE", placeholder="ISO-2 comma-separated e.g. NO, NL, CH, IE", id="cv-countries", classes="field-input"))
-            yield _field_row("Seniority targets", Input(value="internship, graduate, junior", placeholder="internship, graduate, junior", id="cv-seniority", classes="field-input"))
-            yield _field_row("Delivery channel", Select([("Telegram", "telegram"), ("Terminal", "terminal")], value="telegram", allow_blank=False, id="cv-delivery"))
+            yield Static("Import Your CV", classes="modal-title")
+            yield Static(
+                f"[{FG_MUTED}]Drop or pick your CV ([bold {FG_PRIMARY}].pdf[/], [bold {FG_PRIMARY}].md[/], [bold {FG_PRIMARY}].txt[/]) to build your job tracks & boards automatically.[/]",
+                classes="modal-subtitle",
+            )
+            yield Horizontal(
+                Static("", id="cv-key-banner-text", classes="key-banner-text"),
+                Button("Set up AI Key →", id="cv-setup-key", variant="primary"),
+                id="cv-key-banner",
+                classes="key-banner",
+            )
+            yield _field_row(
+                "CV file *",
+                Input(
+                    value=self._initial_cv_path,
+                    placeholder="Drag from Finder, paste path (e.g. ~/Desktop/cv.pdf), or click Browse",
+                    id="cv-path",
+                    classes="field-input",
+                ),
+                Button("Browse…", id="cv-browse", classes="inline-btn"),
+            )
+            yield _field_row("Target countries", Input(value="NO, NL, CH, IE", placeholder="e.g. NO, NL, CH, IE (2-letter codes)", id="cv-countries", classes="field-input"))
+            yield _field_row("Experience level", Input(value="internship, graduate, junior", placeholder="internship, graduate, junior", id="cv-seniority", classes="field-input"))
+            yield _field_row("Send alerts to", Select([("Telegram", "telegram"), ("Terminal", "terminal")], value="telegram", allow_blank=False, id="cv-delivery"))
             yield Static("", id="cv-disclosure-box")
             yield Static("", id="cv-status", classes="modal-status")
-            yield Horizontal(Button("Cancel", id="cv-cancel"), Button("Preview Disclosure", id="cv-preview"), Button("Analyze CV & Save", id="cv-run", variant="primary", disabled=True), classes="modal-actions")
+            yield Horizontal(
+                Button("Cancel", id="cv-cancel"),
+                Button("Preview Disclosure", id="cv-preview"),
+                Button("Analyze CV & Save", id="cv-run", variant="primary", disabled=True),
+                classes="modal-actions",
+            )
+
+    def on_mount(self) -> None:
+        self._refresh_key_banner()
+        if self._initial_cv_path:
+            self._preview_disclosure()
+            if not self.query_one("#cv-run", Button).disabled:
+                self.query_one("#cv-run", Button).focus()
+                return
+        self.query_one("#cv-path", Input).focus()
+
+    def _refresh_key_banner(self) -> None:
+        sec = self.backend.load_snapshot().secrets
+        banner = self.query_one("#cv-key-banner", Horizontal)
+        if sec.has_llm:
+            banner.display = False
+        else:
+            banner.display = True
+            self.query_one("#cv-key-banner-text", Static).update(
+                f"[{AMBER_WARNING}]AI key needed first:[/] [{FG_SECONDARY}]Connect an OpenRouter or OpenAI key so we can read your CV.[/]"
+            )
+
+    def _resolved_cv_path(self) -> Path | None:
+        cleaned = normalize_dropped_path(self._in("#cv-path"))
+        if not cleaned:
+            return None
+        return resolve_user_path(cleaned, home=self.backend.home)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "cv-path":
+            resolved = self._resolved_cv_path()
+            if resolved is not None and self._disclosure_confirmed_for == str(resolved):
+                return
             self._disclosure_confirmed_for = None
             self.query_one("#cv-run", Button).disabled = True
 
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "cv-path":
+            cv_path = self._resolved_cv_path()
+            if cv_path is not None and self._disclosure_confirmed_for == str(cv_path):
+                self._start_onboarding()
+            else:
+                self._preview_disclosure()
+        else:
+            if not self.query_one("#cv-run", Button).disabled:
+                self._start_onboarding()
+            else:
+                self._preview_disclosure()
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "cv-cancel":
+        bid = event.button.id or ""
+        if bid == "cv-cancel":
             self.dismiss(False)
-        elif event.button.id == "cv-preview":
+        elif bid == "cv-browse":
+            cur = self._resolved_cv_path()
+            start = cur.parent if (cur is not None and cur.parent.is_dir()) else None
+            def _on_picked(chosen: Path | None) -> None:
+                if chosen is not None:
+                    self.query_one("#cv-path", Input).value = str(chosen)
+                    self._preview_disclosure()
+            self.app.push_screen(CVFileBrowserModal(start_dir=start, home=self.backend.home), _on_picked)
+        elif bid == "cv-setup-key":
+            def _after_model(_model: str | None) -> None:
+                self._refresh_key_banner()
+                if self._in("#cv-path"):
+                    self._preview_disclosure()
+            self.app.push_screen(ModelPickerModal(self.backend), _after_model)
+        elif bid == "cv-preview":
             self._preview_disclosure()
-        elif event.button.id == "cv-run":
+        elif bid == "cv-run":
             self._start_onboarding()
 
     def _preview_disclosure(self) -> None:
-        raw_path, status, box = self._in("#cv-path"), self.query_one("#cv-status", Static), self.query_one("#cv-disclosure-box", Static)
-        if not raw_path:
-            status.update("[#FB7185]Please enter a path to your CV file (.pdf, .md, or .txt).[/]")
+        cv_path = self._resolved_cv_path()
+        status, box = self.query_one("#cv-status", Static), self.query_one("#cv-disclosure-box", Static)
+        if cv_path is None:
+            status.update(f"[{CORAL_ERROR}]Enter a path, drag a CV file from Finder, or click Browse…[/]")
             return
-        cv_path = Path(raw_path).expanduser()
         try:
             _, disc = self.backend.prepare_cv_disclosure(cv_path)
         except Exception as exc:
-            status.update(f"[#FB7185]Could not read CV: {exc}[/]")
+            status.update(f"[{CORAL_ERROR}]Could not read CV: {exc}[/]")
             box.update("")
             self.query_one("#cv-run", Button).disabled = True
             return
-        trunc = f" (truncated from {disc.original_char_count:,} chars)" if disc.truncated else ""
+        trunc = f" (trimmed from {disc.original_char_count:,} chars)" if disc.truncated else ""
         box.update(
-            f"[bold {PINK_PRIMARY}]Privacy Disclosure[/]\n"
-            f"  File: [#F4F4F8]{disc.cv_filename}[/] ({disc.char_count:,} chars{trunc})\n"
-            f"  Endpoint: [#38BDF8]{disc.endpoint}[/] · Model: [#38BDF8]{disc.model}[/]\n"
-            f"  Sent: [#7C7F93]{disc.data_summary}[/]"
+            f"[bold {PINK_PRIMARY}]Privacy Check — Ready to Analyze[/]\n"
+            f"  File:     [{FG_PRIMARY}]{disc.cv_filename}[/] ({disc.char_count:,} chars{trunc})\n"
+            f"  AI Model: [{CYAN_ACCENT}]{disc.model}[/] [{FG_DIM}]via[/] [{CYAN_ACCENT}]{disc.endpoint}[/]\n"
+            f"  Purpose:  [{FG_MUTED}]{disc.data_summary}[/]"
         )
-        status.update("[#4ADE80]Disclosure ready. Click 'Analyze CV & Save' to proceed.[/]")
         self._disclosure_confirmed_for = str(cv_path)
         self.query_one("#cv-run", Button).disabled = False
+        if not self.backend.load_snapshot().secrets.has_llm:
+            status.update(f"[{AMBER_WARNING}]CV looks great! Click 'Set up AI Key →' above before analyzing.[/]")
+        else:
+            status.update(f"[{MINT_SUCCESS}]Ready! Click 'Analyze CV & Save' to build your profile & job boards.[/]")
 
     def _start_onboarding(self) -> None:
-        cv_path, status = Path(self._in("#cv-path")).expanduser(), self.query_one("#cv-status", Static)
-        if self._disclosure_confirmed_for != str(cv_path):
-            status.update("[#FBBF24]Preview privacy disclosure first.[/]")
+        cv_path = self._resolved_cv_path()
+        status = self.query_one("#cv-status", Static)
+        if cv_path is None or self._disclosure_confirmed_for != str(cv_path):
+            status.update(f"[{AMBER_WARNING}]Preview your CV first (click Preview Disclosure or press Enter).[/]")
             return
         try:
             countries = tuple(normalize_country_code(c, strict=True) for c in _split_csv(self._in("#cv-countries")))
         except ValueError as exc:
-            status.update(f"[#FB7185]Invalid country code: {exc}[/]")
+            status.update(f"[{CORAL_ERROR}]Invalid country code: {exc}[/]")
             return
         if not countries:
-            status.update("[#FB7185]Enter at least one ISO-2 country code (e.g. NO, NL).[/]")
+            status.update(f"[{CORAL_ERROR}]Enter at least one 2-letter country code (e.g. NO, NL).[/]")
             return
         seniority = _split_csv(self._in("#cv-seniority")) or ("internship", "graduate", "junior")
         val = self.query_one("#cv-delivery", Select).value
         delivery = cast(DeliveryChannelType, val if val in {"telegram", "terminal"} else "telegram")
         self.query_one("#cv-run", Button).disabled = self.query_one("#cv-preview", Button).disabled = True
-        status.update(f"[bold {PINK_PRIMARY}]Analyzing CV with LLM… please wait…[/]")
+        status.update(f"[bold {PINK_PRIMARY}]Analyzing your CV with AI… this usually takes a few seconds…[/]")
         self.run_worker(lambda: self.backend.run_cv_onboarding(cv_path=cv_path, countries=countries, seniority=seniority, delivery=delivery), thread=True, exclusive=True, exit_on_error=False, name="cv-onboarding")
 
     def on_worker_state_changed(self, event: object) -> None:
@@ -213,34 +393,44 @@ class CVOnboardingModal(_CancelModal[bool]):
         if worker.state == WorkerState.SUCCESS:
             self.dismiss(True)
         elif worker.state == WorkerState.ERROR:
-            self.query_one("#cv-status", Static).update(f"[#FB7185]Onboarding failed: {worker.error}[/]")
+            self.query_one("#cv-status", Static).update(f"[{CORAL_ERROR}]Onboarding failed: {worker.error}[/]")
             self.query_one("#cv-run", Button).disabled = self.query_one("#cv-preview", Button).disabled = False
 
 
 class ModelPickerModal(_CancelModal[str | None]):
-    """Interactive LLM model & OpenRouter API key switcher modal."""
+    """Interactive AI model & OpenRouter API key switcher modal."""
     _focus_id = "#model-filter"
 
-    def __init__(self, backend: TUIBackend) -> None:
+    def __init__(self, backend: TUIBackend, *, initial_openrouter_key: str | None = None) -> None:
         super().__init__()
         self.backend = backend
+        self._initial_openrouter_key = (initial_openrouter_key or "").strip()
         self._catalog: list[ModelPreset] = list(MODEL_PRESETS)
         self._filtered: list[ModelPreset] = list(MODEL_PRESETS)
 
     def compose(self) -> ComposeResult:
         sec = self.backend.load_snapshot().secrets
-        or_ph = "Configured (leave blank to keep)" if sec.has_openrouter else "sk-or-v1-..."
-        or_st = f"[{MINT_SUCCESS}]configured[/]" if sec.has_openrouter else f"[{AMBER_WARNING}]not set[/]"
+        or_ph = "Configured (leave blank to keep)" if sec.has_openrouter else "Paste OpenRouter key (sk-or-v1-...)"
+        or_st = f"[{MINT_SUCCESS}]connected[/]" if sec.has_openrouter else f"[{AMBER_WARNING}]not set[/]"
+        oa_st = f"[{MINT_SUCCESS}]connected[/]" if sec.has_openai else f"[{FG_DIM}]not set[/]"
+        default_model = sec.openai_model if not self._initial_openrouter_key or "/" in sec.openai_model else MODEL_PRESETS[0].model_id
+        default_provider = "openrouter" if (sec.uses_openrouter or self._initial_openrouter_key) else "auto"
         with VerticalScroll(classes="modal-dialog"):
-            yield Static("Switch LLM Model & Provider", classes="modal-title")
-            yield Static(f"[{FG_MUTED}]Active:[/] [bold {CYAN_ACCENT}]{sec.openai_model}[/] [{FG_DIM}]via[/] [bold {PINK_PRIMARY}]{sec.effective_llm_provider()}[/]  [{FG_DIM}]·[/]  [{FG_MUTED}]OpenRouter key:[/] {or_st}", id="model-current-info", classes="modal-subtitle")
-            yield _field_row("Filter presets", Input(placeholder="Type china, qwen4, deepseek, kimi, glm, minimax, openai...", id="model-filter", classes="field-input"), Button("Live OpenRouter", id="model-fetch-live", classes="inline-btn"), tight=True)
+            yield Static("Choose AI Model & Key", classes="modal-title")
+            yield Static(
+                f"[{FG_MUTED}]Pick any AI model below. Models with '/' use OpenRouter (one key unlocks DeepSeek, Qwen, Claude, GPT & Gemini).[/]\n"
+                f"[{FG_MUTED}]Active:[/] [bold {CYAN_ACCENT}]{sec.openai_model}[/] [{FG_DIM}]via[/] [bold {PINK_PRIMARY}]{sec.effective_llm_provider()}[/]  "
+                f"[{FG_DIM}]·[/]  [{FG_MUTED}]OpenRouter:[/] {or_st}  [{FG_DIM}]·[/]  [{FG_MUTED}]OpenAI:[/] {oa_st}",
+                id="model-current-info",
+                classes="modal-subtitle",
+            )
+            yield _field_row("Search models", Input(placeholder="Type china, deepseek, qwen, claude, gemini, openai...", id="model-filter", classes="field-input"), Button("Live OpenRouter", id="model-fetch-live", classes="inline-btn"), tight=True)
             yield DataTable(id="model-picker-table", cursor_type="row")
-            yield _field_row("Model ID *", Input(value=sec.openai_model, placeholder="e.g. deepseek/deepseek-v4.1-flash or qwen/qwen4-max", id="model-custom-id", classes="field-input"), tight=True)
-            yield _field_row("Provider", Select([("Auto (OpenRouter if '/' in ID)", "auto"), ("OpenRouter (openrouter.ai)", "openrouter"), ("OpenAI Direct (api.openai.com)", "openai")], value="openrouter" if sec.uses_openrouter else "auto", allow_blank=False, id="model-provider"), tight=True)
-            yield _field_row("OpenRouter key", Input(placeholder=or_ph, password=True, id="model-openrouter-key", classes="field-input"), tight=True)
+            yield _field_row("Model ID *", Input(value=default_model, placeholder="e.g. deepseek/deepseek-v4.1-flash or gpt-4o-mini", id="model-custom-id", classes="field-input"), tight=True)
+            yield _field_row("Provider", Select([("Auto (OpenRouter if '/' in ID)", "auto"), ("OpenRouter (openrouter.ai)", "openrouter"), ("OpenAI Direct (api.openai.com)", "openai")], value=default_provider, allow_blank=False, id="model-provider"), tight=True)
+            yield _field_row("OpenRouter key", Input(value=self._initial_openrouter_key, placeholder=or_ph, password=True, id="model-openrouter-key", classes="field-input"), tight=True)
             yield Static("", id="model-error", classes="modal-status")
-            yield Horizontal(Button("Cancel", id="model-cancel"), Button("Apply & Save", id="model-save", variant="primary"), classes="modal-actions")
+            yield Horizontal(Button("Cancel", id="model-cancel"), Button("Save & Use Model", id="model-save", variant="primary"), classes="modal-actions")
 
     def on_mount(self) -> None:
         self.query_one("#model-picker-table", DataTable).add_columns("Model ID", "Name", "Provider", "Origin", "Notes")
@@ -399,22 +589,26 @@ class HelpModal(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         keys = (
-            ("Ctrl+P", "Open command palette"), ("Tab", "Cycle between views (when not typing)"),
-            ("1-7", "Jump directly to any view (1 Home through 7 Schedule)"), ("/", "Focus Home command and job search bar"),
-            ("m", "Switch LLM model and OpenRouter API key"), ("t", "Configure Telegram bot (guided setup, detect Chat ID & test)"),
-            ("r", "Start a discovery crawl"), ("d", "Open Doctor & API settings"),
-            ("o", "Open selected job URL in browser (Discover view)"), ("?", "Toggle this help overlay"), ("Ctrl+Q", "Quit PashasJobAgent"),
+            ("Drop a CV", "Drag any .pdf, .md, or .txt CV from Finder into the Home box & press Enter"),
+            ("Click / Tab", "Click any tab or button, or press Tab to move to the next page"),
+            ("1-7", "Jump straight to Home (1), Jobs (2), Job Boards (3), Profile (4), Alerts (5), Settings (6), Auto-Run (7)"),
+            ("Esc", "Clear search or return to Home"),
+            ("Ctrl+P", "Open Spotlight-style command menu from anywhere"),
+            ("/", "Jump back to the Home search & CV box"),
+            ("m / t / r", "Quick shortcuts: AI Model (m), Telegram Alerts (t), Find Jobs (r)"),
+            ("o", "Open the selected job listing in your browser (Jobs page)"),
+            ("? / Ctrl+Q", "Toggle this guide (?) or quit cleanly (Ctrl+Q)"),
         )
-        cmds = ", ".join(f"[bold {FG_PRIMARY}]{c}[/]" for c in ("run", "dry", "model", "sources", "finn", "profile", "cv", "deliveries", "doctor", "schedule"))
         body = (
-            f"[bold {PINK_PRIMARY}]Global Keys[/]\n"
-            + "\n".join(f"  [bold {CYAN_ACCENT}]{k:<10}[/] [{FG_SECONDARY}]{d}[/]" for k, d in keys)
-            + f"\n\n[bold {PINK_PRIMARY}]Home Quick Bar Commands[/]\n  [{FG_SECONDARY}]Type a command ({cmds}) or any job keyword and press [bold {FG_PRIMARY}]Enter[/].[/]"
+            f"[bold {PINK_PRIMARY}]Quick Guide — How to Use PashasJobAgent[/]\n"
+            f"  [{FG_SECONDARY}]1. Connect an AI key (OpenRouter or OpenAI)  ·  2. Drop or browse your CV  ·  3. Click Find Jobs![/]\n\n"
+            f"[bold {PINK_PRIMARY}]Navigation & Shortcuts[/]\n"
+            + "\n".join(f"  [bold {CYAN_ACCENT}]{k:<12}[/] [{FG_SECONDARY}]{d}[/]" for k, d in keys)
         )
         with VerticalScroll(classes="modal-dialog-compact"):
-            yield Static("Keyboard Shortcuts & Navigation", classes="modal-title")
+            yield Static("Help & Quick Guide", classes="modal-title")
             yield Static(body, id="help-body")
-            yield Horizontal(Button("Close", id="help-close", variant="primary"), classes="modal-actions")
+            yield Horizontal(Button("Got it", id="help-close", variant="primary"), classes="modal-actions")
 
     def action_close(self) -> None:
         self.dismiss(None)

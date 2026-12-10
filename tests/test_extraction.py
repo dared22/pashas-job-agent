@@ -1187,3 +1187,69 @@ def test_single_pass_html_preserves_flat_text_on_malformed_skip_tags_and_evidenc
         page = fetch_posting_page("https://example.com/jobs/malformed", client=client)
     assert page.ok and page.text == "ML Intern Requirements: Python"
     assert has_positive_evidence(evidence=PostingEvidence(open=True, seniority="internship")) is True
+
+
+def test_prefilter_drops_stale_undated_and_expired_leads_before_cap() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+    profile = _profile(max_llm_extractions=10)
+    leads = [
+        _direct("https://example.no/stale", "PyTorch forecasting", posted_at=(now - timedelta(days=90)).isoformat()),
+        _direct("https://example.no/expired", "PyTorch forecasting", deadline=(now - timedelta(days=1)).isoformat()),
+        _direct("https://example.no/fresh", "PyTorch forecasting", posted_at=(now - timedelta(days=10)).isoformat()),
+        _direct("https://example.no/old-with-future-dl", "PyTorch forecasting", posted_at=(now - timedelta(days=90)).isoformat(), deadline=(now + timedelta(days=15)).isoformat()),
+        _direct("https://example.no/old-rolling", "PyTorch forecasting", posted_at=(now - timedelta(days=90)).isoformat(), rolling=True),
+    ]
+    res = prefilter_leads_detailed(leads, profile, now=now)
+    assert res.filtered_stale_count == 2
+    assert {l.url for l in res.shortlist} == {
+        "https://example.no/fresh",
+        "https://example.no/old-with-future-dl",
+        "https://example.no/old-rolling",
+    }
+
+
+def test_prefilter_suppresses_unchanged_deterministic_rejections_only() -> None:
+    profile = _profile()
+    unchanged_rej = _direct("https://example.no/rej-unchanged", "PyTorch forecasting requires 8 years.")
+    changed_rej_old = _direct("https://example.no/rej-changed", "Old 8 years requirement PyTorch forecasting.")
+    changed_rej_now = changed_rej_old.model_copy(update={"description": "New graduate PyTorch forecasting role."})
+    transient_rej = _direct("https://example.no/rej-transient", "PyTorch forecasting transient timeout.")
+    hashless_rej = _direct("https://example.no/rej-hashless", "PyTorch forecasting without hash.")
+    ledger = {
+        "version": 2,
+        "jobs": {
+            unchanged_rej.url: {"status": "rejected", "rejection_reason": "experience_5_plus", "source_content_hash": compute_lead_content_hash(unchanged_rej)},
+            changed_rej_now.url: {"status": "rejected", "rejection_reason": "experience_5_plus", "source_content_hash": compute_lead_content_hash(changed_rej_old)},
+            transient_rej.url: {"status": "rejected", "rejection_reason": "unverified_evidence", "source_content_hash": compute_lead_content_hash(transient_rej)},
+            hashless_rej.url: {"status": "rejected", "rejection_reason": "experience_5_plus"},
+        },
+    }
+    res = prefilter_leads_detailed([unchanged_rej, changed_rej_now, transient_rej, hashless_rej], profile, ledger=ledger)
+    assert res.suppressed_count == 1
+    assert {l.url for l in res.shortlist} == {changed_rej_now.url, transient_rej.url, hashless_rej.url}
+    assert load_suppressed_urls(ledger=ledger) == set()
+
+
+def test_prefilter_round_robin_fairness_prevents_single_source_starvation() -> None:
+    profile = _profile(max_llm_extractions=6)
+    gh_leads = [
+        _direct(f"https://example.nl/gh-{i}", "PyTorch forecasting time series climate ml python", company="Cognite", country="NL", source_id="greenhouse:stripe")
+        for i in range(10)
+    ]
+    bind_leads = [
+        _direct(f"https://bindeleddet.no/jobs/{i}", "PyTorch forecasting role", company="LocalNO", country="NO", source_id="bindeleddet")
+        for i in range(3)
+    ]
+    finn_leads = [
+        _lead(f"https://finn.no/job/ad/{i}", title="Climate ML Intern", company="FinnCo", country="NO", source_id="finn", description="forecasting")
+        for i in range(3)
+    ]
+    res = prefilter_leads_detailed([*gh_leads, *bind_leads, *finn_leads], profile)
+    sources = {l.source_id for l in res.shortlist}
+    assert len(res.shortlist) == 6
+    assert sources == {"greenhouse:stripe", "bindeleddet", "finn"}
+    assert sum(1 for l in res.shortlist if l.source_id == "greenhouse:stripe") == 2
+    assert sum(1 for l in res.shortlist if l.source_id == "bindeleddet") == 2
+    assert sum(1 for l in res.shortlist if l.source_id == "finn") == 2

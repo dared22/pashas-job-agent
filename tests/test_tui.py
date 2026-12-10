@@ -30,7 +30,10 @@ from job_crawler.models.delivery import DeliveryResult
 from job_crawler.models.job import DigestArtifact, SelectedJob
 from job_crawler.models.source import SourceAttempt
 from job_crawler.tui.app import PashasJobAgentApp, ViewId
-from job_crawler.tui.backend import TUIBackend
+from job_crawler.tui.backend import (
+    TUIBackend, detect_pasted_api_key, inspect_path_input, normalize_dropped_path,
+)
+from job_crawler.tui.modals import CVFileBrowserModal, CVOnboardingModal, ModelPickerModal
 from job_crawler.tui.theme import render_brand_logo
 
 _SAMPLE_URL = "https://finn.no/job/ad/479708992"
@@ -362,5 +365,143 @@ def test_tui_telegram_guided_setup_detect_and_test(tmp_path: Path) -> None:
             loaded = load_secrets(paths=backend.paths, env={}, home=tmp_path)
             assert loaded.get_telegram_bot_token() == "123456:TEST_BOT_TOKEN" and loaded.telegram_chat_id == "987654321"
             assert loaded.has_telegram is True and _file_mode(backend.paths.config_env_path) == 0o600
+
+    asyncio.run(_run())
+
+
+def test_path_normalization_and_cv_inspection(tmp_path: Path) -> None:
+    cv_dir = tmp_path / "My Resumes"
+    cv_dir.mkdir()
+    cv_file = cv_dir / "Pasha CV (2026).md"
+    cv_file.write_text("# Pasha\nML Engineer\n", encoding="utf-8")
+    docx_file = cv_dir / "old_resume.docx"
+    docx_file.write_text("binary", encoding="utf-8")
+
+    # Finder backslash escapes, quotes, file:// URIs
+    escaped = str(cv_file).replace(" ", r"\ ").replace("(", r"\(").replace(")", r"\)")
+    assert normalize_dropped_path(escaped) == str(cv_file)
+    assert normalize_dropped_path(f"'{cv_file}'") == str(cv_file)
+    assert normalize_dropped_path(f'"{cv_file}"') == str(cv_file)
+    assert normalize_dropped_path(f"file://{cv_file}".replace(" ", "%20")) == str(cv_file)
+    assert normalize_dropped_path(f"file://localhost{cv_file}".replace(" ", "%20")) == str(cv_file)
+
+    # CV detection, unsupported file, directory, partial autocomplete, and non-path commands
+    assert inspect_path_input(escaped, home=tmp_path) is not None
+    assert inspect_path_input(escaped, home=tmp_path).kind == "cv_file"  # type: ignore[union-attr]
+    assert inspect_path_input("~/My Resumes/Pasha CV (2026).md", home=tmp_path).kind == "cv_file"  # type: ignore[union-attr]
+    assert inspect_path_input(str(docx_file), home=tmp_path).kind == "unsupported_file"  # type: ignore[union-attr]
+
+    dir_res = inspect_path_input(str(cv_dir), home=tmp_path)
+    assert dir_res is not None and dir_res.kind == "directory" and cv_file in dir_res.candidates
+    assert docx_file not in dir_res.candidates
+
+    partial_res = inspect_path_input(str(cv_dir / "Pash"), home=tmp_path)
+    assert partial_res is not None and partial_res.kind == "partial" and cv_file in partial_res.candidates
+
+    for cmd in ("finn", "profile", "deepseek", "run", "Fjord"):
+        assert inspect_path_input(cmd, home=tmp_path) is None
+
+    # OpenRouter API key detection masks secret
+    key_info = detect_pasted_api_key("sk-or-v1-abcdef1234567890wxyz")
+    assert key_info is not None and key_info[0] == "openrouter" and "abcdef1234567890" not in key_info[1]
+    assert detect_pasted_api_key("hello world") is None
+
+
+def test_home_main_box_accepts_cv_path_and_auto_previews(tmp_path: Path) -> None:
+    backend, _, _ = _setup_workspace(tmp_path)
+    cv_dir = tmp_path / "CV Folder"
+    cv_dir.mkdir()
+    cv = cv_dir / "My CV 2026.md"
+    cv.write_text("# Pasha\nMSc AI & ML. PyTorch, Python, forecasting.\n", encoding="utf-8")
+
+    async def _run() -> None:
+        app = PashasJobAgentApp(backend=backend)
+        async with app.run_test(size=(120, 38)) as pilot:
+            # Drop Finder-escaped path with spaces into the main Home box
+            escaped = str(cv).replace(" ", r"\ ")
+            app.query_one("#home-search-input", Input).value = escaped
+            await pilot.pause()
+            assert app._home_suggestions and app._home_suggestions[0].kind == "cv_file"
+            assert "My CV 2026.md" in app._home_suggestions[0].label
+            # Press Enter -> opens CVOnboardingModal pre-filled & auto-previewed!
+            await _press(pilot, "enter")
+            assert isinstance(app.screen, CVOnboardingModal)
+            assert app.screen.query_one("#cv-path", Input).value == str(cv)
+            assert "My CV 2026.md" in _rendered(app.screen.query_one("#cv-disclosure-box", Static))
+            assert app.screen.query_one("#cv-run", Button).disabled is False
+            await _click(pilot, app.screen, "#cv-cancel")
+
+            # Folder path drills into files and selects the CV
+            app.query_one("#home-search-input", Input).value = str(cv_dir)
+            await pilot.pause()
+            assert app._home_suggestions and app._home_suggestions[0].kind == "cv_file"
+            await _press(pilot, "enter")
+            assert isinstance(app.screen, CVOnboardingModal)
+            await _click(pilot, app.screen, "#cv-cancel")
+
+            # Pasted OpenRouter API key offers masked shortcut into ModelPickerModal
+            secret_key = "sk-or-v1-testsecret999988887777"
+            app.query_one("#home-search-input", Input).value = secret_key
+            await pilot.pause()
+            assert app._home_suggestions and app._home_suggestions[0].kind == "api_key"
+            assert secret_key not in app._home_suggestions[0].label
+            await _press(pilot, "enter")
+            assert isinstance(app.screen, ModelPickerModal)
+            assert app.screen.query_one("#model-openrouter-key", Input).value == secret_key
+            await _click(pilot, app.screen, "#model-cancel")
+
+    asyncio.run(_run())
+
+
+def test_guided_first_run_setup_checklist_file_browser_and_schedule_presets(tmp_path: Path) -> None:
+    paths = resolve_paths(config_dir=tmp_path / "config", state_dir=tmp_path / "state", home=tmp_path)
+    backend = TUIBackend(paths=paths, env={}, home=tmp_path)
+
+    async def _run() -> None:
+        app = PashasJobAgentApp(backend=backend)
+        async with app.run_test(size=(120, 38)) as pilot:
+            # Step 0/2: Setup card visible, Quick Actions hidden, Step 1 highlighted
+            assert app.query_one("#home-setup-card").display is True
+            assert app.query_one("#home-quick-actions").display is False
+            assert app.query_one("#btn-step-model", Button).variant == "primary"
+            assert "Setup 0/2" in _rendered(app.query_one("#status-pill-box", Static))
+
+            # Browse CV button opens visual file browser
+            await _click(pilot, app, "#btn-home-browse-cv")
+            assert isinstance(app.screen, CVFileBrowserModal)
+            await _click(pilot, app.screen, "#fb-cancel")
+
+            # CV modal shows inline AI-key banner when no key is configured yet
+            await _click(pilot, app, "#btn-step-cv")
+            assert isinstance(app.screen, CVOnboardingModal)
+            assert app.screen.query_one("#cv-key-banner").display is True
+            await _click(pilot, app.screen, "#cv-cancel")
+
+            # Complete Step 1 (AI key) -> Step 2 (Import CV) becomes primary
+            await _click(pilot, app, "#btn-step-model")
+            assert isinstance(app.screen, ModelPickerModal)
+            app.screen.query_one("#model-custom-id", Input).value = "deepseek/deepseek-v4.1-flash"
+            app.screen.query_one("#model-openrouter-key", Input).value = "sk-or-v1-setupkey1234567890"
+            await _click(pilot, app.screen, "#model-save")
+            assert app.query_one("#home-setup-card").display is True
+            assert app.query_one("#btn-step-model", Button).has_class("-step-done")
+            assert app.query_one("#btn-step-cv", Button).variant == "primary"
+            assert "1 of 2" in _rendered(app.query_one("#home-setup-title", Static))
+            assert "deepseek/deepseek-v4.1-flash" in _rendered(app.query_one("#status-pill-box", Static))
+
+            # Complete Step 2 (save profile) -> Setup card collapses into Ready Quick Actions
+            save_profile(legacy_default_profile(), paths.profile_path)
+            save_sources(default_sources_config(), paths.sources_path)
+            app._refresh_all_views()
+            await pilot.pause()
+            assert app.query_one("#home-setup-card").display is False
+            assert app.query_one("#home-quick-actions").display is True
+
+            # Schedule quick preset buttons fill cron expression automatically
+            await _go(pilot, "schedule")
+            await _click(pilot, app, "#btn-sched-daily")
+            assert app.query_one("#sched-cron-input", Input).value == "0 8 * * *"
+            await _click(pilot, app, "#btn-sched-weekdays")
+            assert app.query_one("#sched-cron-input", Input).value == "0 8 * * 1-5"
 
     asyncio.run(_run())

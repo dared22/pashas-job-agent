@@ -34,8 +34,13 @@ _SEGMENT_SPLIT_RE = re.compile(r"[,;/|()]+")
 
 _COUNTRY_NAME_PHRASES: tuple[tuple[str, str], ...] = (
     ("northern ireland", "UK"), ("united kingdom", "UK"), ("great britain", "UK"),
-    ("the netherlands", "NL"), ("united states", "US"),
+    ("the netherlands", "NL"), ("united states", "US"), ("united arab emirates", "AE"),
     ("remote - europe", "EU"), ("remote (europe)", "EU"), ("europe remote", "EU"), ("eu remote", "EU"),
+    ("remote in the us", "US"), ("remote - us", "US"), ("us - remote", "US"), ("us-remote", "US"),
+    ("us remote", "US"), ("remote us", "US"), ("remote (us)", "US"), ("us-rem", "US"),
+    ("czech republic", "CZ"), ("czechia", "CZ"), ("new zealand", "NZ"), ("south korea", "KR"),
+    ("south africa", "ZA"), ("hong kong", "HK"), ("north carolina", "US"), ("new jersey", "US"),
+    ("british columbia", "CA"),
     ("norway", "NO"), ("norge", "NO"), ("netherlands", "NL"), ("holland", "NL"), ("nederland", "NL"),
     ("switzerland", "CH"), ("schweiz", "CH"), ("suisse", "CH"), ("svizzera", "CH"),
     ("ireland", "IE"), ("éire", "IE"), ("eire", "IE"),
@@ -45,14 +50,29 @@ _COUNTRY_NAME_PHRASES: tuple[tuple[str, str], ...] = (
     ("finland", "FI"), ("suomi", "FI"), ("belgium", "BE"), ("austria", "AT"), ("österreich", "AT"),
     ("spain", "ES"), ("españa", "ES"), ("italy", "IT"), ("italia", "IT"),
     ("poland", "PL"), ("polska", "PL"), ("portugal", "PT"), ("luxembourg", "LU"),
-    ("u.s.a.", "US"), ("u.s.", "US"), ("usa", "US"), ("canada", "CA"),
+    ("romania", "RO"), ("hungary", "HU"), ("greece", "GR"), ("bulgaria", "BG"), ("croatia", "HR"),
+    ("slovakia", "SK"), ("slovenia", "SI"), ("estonia", "EE"), ("latvia", "LV"), ("lithuania", "LT"),
+    ("iceland", "IS"), ("cyprus", "CY"), ("malta", "MT"),
+    ("u.s.a.", "US"), ("u.s.", "US"), ("usa", "US"), ("americas", "US"), ("amer", "US"),
+    ("texas", "US"), ("massachusetts", "US"), ("illinois", "US"), ("colorado", "US"), ("virginia", "US"),
+    ("florida", "US"), ("pennsylvania", "US"), ("ohio", "US"), ("michigan", "US"), ("minnesota", "US"),
+    ("oregon", "US"), ("utah", "US"), ("arizona", "US"),
+    ("canada", "CA"), ("ontario", "CA"), ("quebec", "CA"), ("alberta", "CA"),
+    ("india", "IN"), ("china", "CN"), ("japan", "JP"), ("korea", "KR"),
+    ("mexico", "MX"), ("méxico", "MX"), ("brazil", "BR"), ("brasil", "BR"),
+    ("taiwan", "TW"), ("malaysia", "MY"), ("israel", "IL"), ("argentina", "AR"),
+    ("colombia", "CO"), ("chile", "CL"), ("philippines", "PH"), ("indonesia", "ID"),
+    ("thailand", "TH"), ("vietnam", "VN"), ("turkey", "TR"), ("türkiye", "TR"),
     ("singapore", "SG"), ("australia", "AU"), ("europe", "EU"), ("emea", "EU"),
 )
 
 _CITY_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("NL", ("the hague", "den haag")),
-    ("US", ("new york", "san francisco", "los angeles", "mountain view", "menlo park", "palo alto", "washington, dc", "washington dc")),
+    ("US", ("new york", "san francisco", "los angeles", "mountain view", "menlo park", "palo alto", "washington, dc", "washington dc", "san jose", "santa clara", "san diego", "salt lake city")),
     ("CH", ("st. gallen", "st gallen")), ("FR", ("sophia antipolis",)),
+    ("IN", ("new delhi",)), ("MX", ("mexico city", "ciudad de méxico")),
+    ("BR", ("sao paulo", "são paulo", "rio de janeiro")), ("MY", ("kuala lumpur",)),
+    ("IL", ("tel aviv",)), ("AE", ("abu dhabi",)),
     ("NO", ("oslo", "bergen", "trondheim", "stavanger", "tromsø", "tromso", "lysaker", "fornebu", "drammen", "sandvika", "kristiansand", "ålesund", "alesund")),
     ("NL", ("amsterdam", "rotterdam", "utrecht", "eindhoven", "delft", "groningen", "leiden", "haarlem")),
     ("CH", ("zurich", "zürich", "geneva", "genève", "genf", "basel", "bern", "lausanne", "zug", "winterthur")),
@@ -69,9 +89,22 @@ _CITY_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("IT", ("milan", "milano", "rome", "roma", "turin", "torino", "bologna")),
     ("PL", ("warsaw", "warszawa", "krakow", "kraków", "wroclaw", "wrocław", "gdansk")),
     ("PT", ("lisbon", "lisboa", "porto")),
-    ("US", ("seattle", "boston", "austin", "chicago", "california", "nyc")),
-    ("CA", ("toronto", "vancouver", "montreal", "montréal", "ottawa", "waterloo")),
+    ("RO", ("bucharest", "bucurești", "cluj")),
+    ("CZ", ("prague", "praha", "brno")),
+    ("HU", ("budapest",)),
+    ("GR", ("athens",)),
+    ("US", ("seattle", "boston", "austin", "chicago", "california", "nyc", "sf", "sunnyvale", "redmond", "bellevue", "denver", "atlanta", "dallas", "houston", "miami", "philadelphia", "pittsburgh", "portland", "minneapolis", "brooklyn", "manhattan", "arlington", "lubbock")),
+    ("CA", ("toronto", "vancouver", "montreal", "montréal", "ottawa", "waterloo", "calgary", "edmonton")),
     ("AU", ("sydney", "melbourne", "brisbane")),
+    ("IN", ("bangalore", "bengaluru", "mumbai", "hyderabad", "pune", "delhi", "gurgaon", "gurugram", "noida", "chennai")),
+    ("CN", ("shanghai", "beijing", "shenzhen", "guangzhou", "hangzhou", "chengdu")),
+    ("JP", ("tokyo", "osaka", "kyoto")),
+    ("KR", ("seoul", "busan")),
+    ("MX", ("guadalajara", "monterrey")),
+    ("TW", ("taipei",)),
+    ("NZ", ("auckland", "wellington")),
+    ("IL", ("jerusalem", "haifa")),
+    ("AE", ("dubai",)),
 )
 
 _COUNTRY_PATTERNS = tuple((re.compile(rf"(?<!\w){re.escape(p)}(?!\w)", re.IGNORECASE), c) for p, c in _COUNTRY_NAME_PHRASES)
@@ -81,6 +114,11 @@ _CITY_PATTERNS = tuple(
 )
 _US_ONLY_STATE_CODES = frozenset("AK AZ CT DC FL HI IA KS KY MI MN MS NC ND NH NJ NM NV NY OH OK OR RI SD TN TX UT VT WA WI WV WY".split())
 _AMBIGUOUS_STATE_COUNTRY_CODES = frozenset("AL AR CA CO DE GA ID IL IN LA MA MD ME MO MT NE PA SC SD VA".split())
+_ISO3_COUNTRY_CODES = {
+    "USA": "US", "CAN": "CA", "GBR": "UK", "AUS": "AU", "IND": "IN", "JPN": "JP", "CHN": "CN",
+    "MEX": "MX", "BRA": "BR", "KOR": "KR", "NZL": "NZ", "SGP": "SG", "DEU": "DE", "FRA": "FR",
+    "NLD": "NL", "CHE": "CH", "IRL": "IE", "NOR": "NO",
+}
 COUNTRY_NAMES = {
     "NO": "Norway", "NL": "Netherlands", "CH": "Switzerland", "IE": "Ireland", "UK": "United Kingdom",
     "GB": "United Kingdom", "DE": "Germany", "FR": "France", "SE": "Sweden", "DK": "Denmark",
@@ -238,7 +276,11 @@ def infer_country(
     pos = 0
     for seg in _SEGMENT_SPLIT_RE.split(text):
         tok = seg.strip()
-        if len(tok) == 2 and tok.isascii() and tok.isupper() and tok.isalpha():
+        if tok.startswith("US-") and len(tok) >= 4:
+            unambig_m.append((pos, "US"))
+        elif len(tok) == 3 and tok.isascii() and tok.isupper() and (iso3 := _ISO3_COUNTRY_CODES.get(tok)):
+            unambig_m.append((pos, iso3))
+        elif len(tok) == 2 and tok.isascii() and tok.isupper() and tok.isalpha():
             if tok in _US_ONLY_STATE_CODES:
                 unambig_m.append((pos, "US"))
             elif tok == "GB":

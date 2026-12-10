@@ -108,21 +108,33 @@ Button.nav-btn.-active:hover {{ color: {BG_CANVAS}; background: #FF74E2; border:
 #view-home {{ width: 100%; height: 100%; align: center middle; padding: 1 3; overflow-y: auto; }}
 #home-hero {{ width: 100%; max-width: 92; height: auto; align: center middle; }}
 #home-logo {{ width: 100%; height: auto; content-align: center middle; margin-bottom: 1; }}
-#home-subtitle {{ width: 100%; height: 1; content-align: center middle; color: {FG_MUTED}; margin-bottom: 2; }}
+#home-subtitle {{ width: 100%; height: 1; content-align: center middle; color: {FG_SECONDARY}; margin-bottom: 1; }}
 #home-command-card {{ width: 100%; max-width: 90; height: auto; background: {BG_SURFACE}; border: solid {BORDER_STRONG}; border-left: heavy {PINK_PRIMARY}; padding: 1 2; }}
 #home-command-card:focus-within {{ border: solid {PINK_PRIMARY}; border-left: heavy {PINK_PRIMARY}; }}
 #home-search-row {{ width: 100%; height: 1; align: left middle; margin-bottom: 1; }}
 #home-search-prompt {{ width: 3; height: 1; color: {PINK_PRIMARY}; text-style: bold; content-align: left middle; }}
 #home-search-input, #home-search-input:focus {{ width: 1fr; height: 1; background: transparent; border: none; padding: 0; color: {FG_PRIMARY}; }}
+Button.inline-pill-btn {{ min-width: 10; width: auto; height: 1; margin-left: 1; padding: 0 1; background: {BG_PANEL}; color: {FG_SECONDARY}; border: none; text-style: none; }}
+Button.inline-pill-btn:hover, Button.inline-pill-btn:focus {{ background: {PINK_PRIMARY}; color: {BG_CANVAS}; border: none; text-style: bold; }}
 #home-meta-bar {{ width: 100%; height: 1; color: {FG_MUTED}; }}
-#home-results-panel {{ width: 100%; max-width: 90; height: auto; max-height: 12; margin-top: 1; background: {BG_SURFACE}; border: solid {BORDER_SUBTLE}; padding: 0 1; }}
-#home-results-list {{ width: 100%; height: auto; max-height: 10; background: transparent; border: none; }}
+#home-setup-card {{ width: 100%; max-width: 90; height: auto; margin-top: 1; background: {BG_SURFACE}; border: solid {BORDER_SUBTLE}; border-left: heavy {AMBER_WARNING}; padding: 0 2; }}
+#home-setup-title {{ width: 100%; height: 1; margin-bottom: 0; }}
+#home-setup-steps {{ width: 100%; height: 3; align: left middle; }}
+Button.setup-step-btn {{ width: 1fr; margin-right: 1; }}
+Button.setup-step-btn.-step-done {{ background: #10241A; color: {MINT_SUCCESS}; border: solid {MINT_SUCCESS}; }}
+Button.setup-step-btn.-step-done:hover {{ background: #163324; color: {MINT_SUCCESS}; border: solid {MINT_SUCCESS}; }}
+#home-quick-actions {{ width: 100%; max-width: 90; height: 3; margin-top: 1; align: center middle; }}
+Button.quick-action-btn {{ margin: 0 1; }}
+#home-results-panel {{ width: 100%; max-width: 90; height: auto; max-height: 9; margin-top: 1; background: {BG_SURFACE}; border: solid {BORDER_SUBTLE}; padding: 0 1; }}
+#home-results-list {{ width: 100%; height: auto; max-height: 7; background: transparent; border: none; }}
 #home-results-list > ListItem {{ height: 1; padding: 0 1; background: transparent; }}
 #home-results-list > ListItem.--highlight {{ background: {BG_HOVER}; }}
 #home-quick-stats {{ width: 100%; max-width: 88; margin-top: 1; height: 1; color: {FG_MUTED}; content-align: center middle; }}
 
 .view-container {{ width: 100%; height: 100%; padding: 1 2; }}
-.view-header, .card-header {{ height: 3; width: 100%; align: left middle; margin-bottom: 1; }}
+.view-header {{ height: 3; width: 100%; align: left middle; margin-bottom: 0; }}
+.view-subtitle {{ width: 100%; height: auto; color: {FG_MUTED}; margin-bottom: 1; }}
+.card-header {{ height: 3; width: 100%; align: left middle; margin-bottom: 1; }}
 .view-title {{ width: 1fr; height: 3; color: {FG_PRIMARY}; text-style: bold; content-align: left middle; }}
 .toolbar {{ width: auto; height: 3; align: right middle; }}
 .toolbar Button {{ min-width: 6; padding: 0 1; margin-left: 1; }}
@@ -193,6 +205,13 @@ ModalScreen {{ align: center middle; background: rgba(6, 7, 12, 0.82); }}
 .modal-title {{ width: 100%; height: 1; color: {FG_PRIMARY}; text-style: bold; margin-bottom: 1; }}
 .modal-subtitle {{ width: 100%; height: auto; color: {FG_MUTED}; margin-bottom: 1; }}
 .modal-status {{ width: 100%; height: auto; margin-top: 0; margin-bottom: 0; }}
+Collapsible {{ width: 100%; height: auto; background: {BG_SURFACE}; border: solid {BORDER_SUBTLE}; padding: 0 1; margin-bottom: 1; }}
+CollapsibleTitle {{ color: {FG_SECONDARY}; text-style: bold; padding: 0 1; }}
+CollapsibleTitle:hover {{ color: {PINK_PRIMARY}; background: {BG_HOVER}; }}
+.key-banner {{ width: 100%; height: auto; min-height: 3; background: #261E0F; border: solid {AMBER_WARNING}; padding: 0 1; margin-bottom: 1; align: left middle; }}
+.key-banner-text {{ width: 1fr; height: auto; content-align: left middle; padding-right: 1; }}
+.fb-locations {{ width: 100%; height: 3; background: {BG_PANEL}; border: solid {BORDER_SUBTLE}; padding: 0 1; margin-bottom: 1; align: left middle; }}
+#fb-tree {{ width: 100%; height: 14; background: {BG_PANEL}; border: solid {BORDER_SUBTLE}; margin-bottom: 1; padding: 0 1; }}
 #model-picker-table {{ height: 8; margin-bottom: 1; }}
 #cv-disclosure-box {{ width: 100%; height: auto; margin-bottom: 1; }}
 .modal-actions {{ width: 100%; height: 3; align: right middle; margin-top: 1; }}

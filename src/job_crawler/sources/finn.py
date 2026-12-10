@@ -61,12 +61,19 @@ def build_finn_queries(profile: CandidateProfile, config: FinnSourceConfig, *, b
     if config.max_queries_per_run <= 0:
         return []
     use_broad = profile.jev.broad_recall if broad_recall is None else broad_recall
-    raw_cands: list[str] = list(config.queries) if config.queries else [
-        *(q for t in profile.tracks for q in t.search_queries),
-        *(k for t in profile.tracks for k in t.title_keywords),
-        *(k for t in profile.tracks for k in (t.body_keywords if use_broad else ())),
-        *(t.name for t in profile.tracks),
-    ]
+    if config.queries:
+        raw_cands: list[str] = list(config.queries)
+    else:
+        all_sq = [q for t in profile.tracks for q in t.search_queries]
+        concise_sq = [q for q in all_sq if len(clean_text(q).split()) <= 4]
+        verbose_sq = [q for q in all_sq if len(clean_text(q).split()) > 4]
+        raw_cands = [
+            *concise_sq,
+            *(k for t in profile.tracks for k in t.title_keywords),
+            *(k for t in profile.tracks for k in (t.body_keywords if use_broad else ())),
+            *verbose_sq,
+            *(t.name for t in profile.tracks),
+        ]
     seen: dict[str, str] = {}
     for raw in raw_cands:
         if c := clean_text(raw):

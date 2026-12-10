@@ -12,7 +12,8 @@ import webbrowser
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -36,13 +37,171 @@ from job_crawler.models.delivery import DeliveryChannelType, DeliveryRecord, Del
 from job_crawler.models.job import SelectedJob
 from job_crawler.models.profile import CandidateProfile, DeliveryConfig
 from job_crawler.models.source import SourcesConfig
-from job_crawler.onboarding.cv_extract import extract_cv_text
+from job_crawler.onboarding.cv_extract import SUPPORTED_CV_EXTENSIONS, extract_cv_text
 from job_crawler.onboarding.prompts import MAX_CV_PROMPT_CHARS
 from job_crawler.onboarding.wizard import PrivacyDisclosure, run_onboarding_wizard
 from job_crawler.pipeline.ledger import load_ledger
 
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SAFE_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
+_POSIX_ESCAPE_RE = re.compile(r"\\([ \t'\"()&;<>|*?\[\]{}$`!#])")
+_DOC_LIKE_EXTENSIONS = frozenset({".pdf", ".md", ".txt", ".docx", ".doc", ".rtf"})
+_OPENROUTER_KEY_RE = re.compile(r"^sk-or-v1-[A-Za-z0-9_-]{16,}$")
+
+
+@dataclass(frozen=True)
+class PathInspection:
+    """Result of inspecting user text in the Home universal box as a file/folder path."""
+    kind: Literal["cv_file", "directory", "partial", "unsupported_file", "not_found"]
+    path: Path
+    candidates: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True)
+class SetupStatus:
+    """High-level onboarding progress used to guide first-time and returning users."""
+    has_llm: bool
+    has_profile: bool
+    has_telegram: bool
+    has_sources: bool
+
+    @property
+    def completed_required(self) -> int:
+        return int(self.has_llm) + int(self.has_profile)
+
+    @property
+    def total_required(self) -> int:
+        return 2
+
+    @property
+    def ready_to_search(self) -> bool:
+        return self.has_llm and self.has_profile
+
+    @property
+    def next_step(self) -> Literal["model", "cv", "run"]:
+        if not self.has_llm:
+            return "model"
+        if not self.has_profile:
+            return "cv"
+        return "run"
+
+
+def compute_setup_status(snapshot: TUIStateSnapshot) -> SetupStatus:
+    """Compute clear onboarding progress from the current TUI state snapshot."""
+    return SetupStatus(
+        has_llm=snapshot.secrets.has_llm,
+        has_profile=snapshot.profile is not None,
+        has_telegram=snapshot.secrets.has_telegram,
+        has_sources=bool(snapshot.enabled_source_names),
+    )
+
+
+def normalize_dropped_path(raw: str) -> str:
+    """Normalize pasted or Finder-dropped paths (quotes, file:// URIs, backslash escapes)."""
+    text = raw.strip()
+    if not text:
+        return ""
+    if text.lower().startswith("file://"):
+        parsed = urlsplit(text)
+        if parsed.netloc in ("", "localhost"):
+            text = unquote(parsed.path)
+    elif len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        text = text[1:-1].strip()
+    else:
+        text = _POSIX_ESCAPE_RE.sub(r"\1", text).strip()
+    return text
+
+
+def resolve_user_path(raw: str, *, cwd: Path | None = None, home: Path | None = None) -> Path:
+    """Resolve a normalized user path string relative to `home` and `cwd`."""
+    cleaned = normalize_dropped_path(raw)
+    if cleaned == "~":
+        return home if home is not None else Path.home()
+    if cleaned.startswith("~/"):
+        base_home = home if home is not None else Path.home()
+        return base_home / cleaned[2:]
+    p = Path(cleaned)
+    if not p.is_absolute() and cwd is not None:
+        return cwd / p
+    return p
+
+
+def _list_cv_dir_entries(directory: Path, *, prefix: str = "", limit: int = 8) -> tuple[Path, ...]:
+    """List matching supported CV files and subdirectories safely without crashing on permissions."""
+    cv_files: list[Path] = []
+    subdirs: list[Path] = []
+    prefix_low = prefix.lower()
+    show_hidden = prefix.startswith(".")
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return ()
+    for entry in entries:
+        name = entry.name
+        if not show_hidden and name.startswith("."):
+            continue
+        if prefix_low and not name.lower().startswith(prefix_low):
+            continue
+        try:
+            if entry.is_dir():
+                subdirs.append(entry)
+            elif entry.is_file() and entry.suffix.lower() in SUPPORTED_CV_EXTENSIONS:
+                cv_files.append(entry)
+        except OSError:
+            continue
+    cv_files.sort(key=lambda p: p.name.lower())
+    subdirs.sort(key=lambda p: p.name.lower())
+    return tuple((cv_files + subdirs)[:limit])
+
+
+def inspect_path_input(raw: str, *, cwd: Path | None = None, home: Path | None = None) -> PathInspection | None:
+    """Recognize CV file paths, folders, or partial paths typed/dropped into the main input."""
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    cleaned = normalize_dropped_path(stripped)
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+    has_path_prefix = (
+        stripped.lower().startswith("file://")
+        or cleaned.startswith(("/", "~/", "./", "../"))
+        or cleaned == "~"
+    )
+    has_doc_ext = Path(cleaned).suffix.lower() in _DOC_LIKE_EXTENSIONS
+    if not has_path_prefix and not has_doc_ext:
+        return None
+
+    target = resolve_user_path(cleaned, cwd=cwd, home=home)
+    try:
+        if target.is_file():
+            if target.suffix.lower() in SUPPORTED_CV_EXTENSIONS:
+                return PathInspection("cv_file", target)
+            return PathInspection("unsupported_file", target)
+        if target.is_dir():
+            return PathInspection("directory", target, _list_cv_dir_entries(target))
+    except OSError:
+        return PathInspection("not_found", target)
+
+    if has_path_prefix:
+        parent = target.parent
+        prefix = target.name if not cleaned.endswith("/") else ""
+        try:
+            if parent.is_dir():
+                matches = _list_cv_dir_entries(parent, prefix=prefix)
+                if matches:
+                    return PathInspection("partial", target, matches)
+        except OSError:
+            pass
+    return PathInspection("not_found", target)
+
+
+def detect_pasted_api_key(raw: str) -> tuple[str, str] | None:
+    """Detect a pasted OpenRouter API key and return (provider, masked_preview)."""
+    cleaned = raw.strip()
+    if _OPENROUTER_KEY_RE.fullmatch(cleaned):
+        return ("openrouter", f"{cleaned[:10]}…{cleaned[-4:]}")
+    return None
 
 
 @dataclass(frozen=True)

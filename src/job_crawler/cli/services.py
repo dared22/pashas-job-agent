@@ -263,6 +263,7 @@ def _handle_run(cli_ctx: CLIContext, options: RunOptions, factories: RuntimeFact
             ledger_path=cli_ctx.paths.ledger_path, legacy_seen_path=cli_ctx.paths.legacy_seen_path,
             http_client=extraction_client, max_extractions=options.max_extractions,
             triage_client=triage_client, broad_recall=eff_broad, max_triage_leads=eff_max_triage,
+            now=now,
         )
     finally:
         for res in (triage_client, llm_client, discovery_client, extraction_client):

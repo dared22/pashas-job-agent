@@ -14,7 +14,7 @@ from textual.binding import Binding
 from textual.command import Hit, Hits, Provider
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import (
-    Button, ContentSwitcher, DataTable, Input, ListItem, ListView, RichLog, Select, Static, Switch,
+    Button, Collapsible, ContentSwitcher, DataTable, Input, ListItem, ListView, RichLog, Select, Static, Switch,
 )
 from textual.worker import Worker, WorkerState
 
@@ -29,11 +29,11 @@ from job_crawler.models.source import (
     FinnSourceConfig, LinkedInStagingConfig, SourcesConfig,
 )
 from job_crawler.tui.backend import (
-    JobEntry, TUIBackend, TUIStateSnapshot, copy_text_to_system_clipboard,
-    open_url_in_browser, selected_job_to_entry, split_csv as _split_csv,
+    JobEntry, SetupStatus, TUIBackend, TUIStateSnapshot, compute_setup_status, copy_text_to_system_clipboard,
+    detect_pasted_api_key, inspect_path_input, open_url_in_browser, selected_job_to_entry, split_csv as _split_csv,
 )
 from job_crawler.tui.modals import (
-    BoardModal, CVOnboardingModal, HelpModal, ModelPickerModal, TelegramSetupModal, TrackModal, _field_row,
+    BoardModal, CVFileBrowserModal, CVOnboardingModal, HelpModal, ModelPickerModal, TelegramSetupModal, TrackModal, _field_row,
 )
 from job_crawler.tui.theme import (
     AMBER_WARNING, APP_CSS, CORAL_ERROR, CYAN_ACCENT, FG_DIM, FG_MUTED, FG_PRIMARY,
@@ -43,46 +43,49 @@ from job_crawler.tui.theme import (
 ViewId = Literal["home", "discover", "sources", "profile", "deliveries", "doctor", "schedule"]
 VIEW_ORDER: tuple[ViewId, ...] = ("home", "discover", "sources", "profile", "deliveries", "doctor", "schedule")
 VIEW_LABELS: dict[ViewId, str] = {
-    "home": "Home", "discover": "Discover", "sources": "Sources", "profile": "Profile",
-    "deliveries": "Deliveries", "doctor": "Doctor", "schedule": "Schedule",
+    "home": "Home", "discover": "Jobs", "sources": "Boards", "profile": "Profile",
+    "deliveries": "Alerts", "doctor": "Settings", "schedule": "Auto",
 }
 _COMPACT_LABELS: dict[ViewId, str] = {
-    "home": "Home", "discover": "Disc", "sources": "Src", "profile": "Prof",
-    "deliveries": "Deliv", "doctor": "Doc", "schedule": "Sched",
+    "home": "Home", "discover": "Jobs", "sources": "Brd", "profile": "Prof",
+    "deliveries": "Alrt", "doctor": "Cfg", "schedule": "Auto",
 }
 
 
 @dataclass(frozen=True)
 class _HomeSuggestion:
-    kind: Literal["action", "job"]
+    kind: Literal["action", "job", "cv_file", "directory", "api_key", "notice"]
     key: str
     label: str
     detail: str
     keywords: str
     job: JobEntry | None = None
+    path: Path | None = None
+    secret_value: str | None = None
 
 
 _BASE_HOME_ACTIONS: tuple[_HomeSuggestion, ...] = (
-    _HomeSuggestion("action", "run", "Run discovery crawl", "Fetch sources, score roles, and send digest", "run crawl start discover fetch jobs"),
-    _HomeSuggestion("action", "dry", "Run dry-run preview", "Score listings without saving or sending", "dry preview test simulate crawl"),
-    _HomeSuggestion("action", "model", "Switch LLM model", "Pick DeepSeek, Qwen, Kimi, GLM, or OpenAI", "model switch llm openrouter deepseek qwen kimi glm minimax china gpt claude gemini"),
-    _HomeSuggestion("action", "telegram", "Configure Telegram bot", "Guided @BotFather setup, detect Chat ID & test ping", "telegram bot botfather chat id notify alerts setup"),
-    _HomeSuggestion("action", "sources", "Sources manager", "Configure FINN.no, Bindeleddet, ATS & Brave", "sources finn bindeleddet greenhouse lever brave linkedin boards"),
-    _HomeSuggestion("action", "profile", "Profile & role tracks", "Edit countries, seniority, gates & tracks", "profile tracks countries seniority gates keywords"),
-    _HomeSuggestion("action", "cv", "CV onboarding wizard", "Generate tracks and sources from your CV", "cv onboard init wizard resume pdf"),
-    _HomeSuggestion("action", "deliveries", "Deliveries & history", "Inspect digests and retry Telegram chunks", "deliveries telegram digest retry history outbox"),
-    _HomeSuggestion("action", "doctor", "Doctor & API keys", "Run health checks and manage .env keys", "doctor health network env keys settings token openai telegram"),
-    _HomeSuggestion("action", "schedule", "Schedule automation", "Generate cron or macOS launchd snippets", "schedule cron launchd automation timer"),
+    _HomeSuggestion("action", "run", "Find jobs now", "Search boards, score with AI & send alerts", "run crawl start discover fetch find jobs search"),
+    _HomeSuggestion("action", "dry", "Preview jobs (dry run)", "Score listings without saving or sending", "dry preview test simulate crawl jobs"),
+    _HomeSuggestion("action", "cv", "Import CV (setup)", "Build profile, tracks & boards from your CV", "cv onboard init wizard resume pdf md txt setup import"),
+    _HomeSuggestion("action", "model", "Choose AI model & key", "Pick DeepSeek, Qwen, Claude, GPT & API key", "model switch llm ai key openrouter deepseek qwen kimi glm minimax china gpt claude gemini"),
+    _HomeSuggestion("action", "telegram", "Set up Telegram alerts", "Guided @BotFather setup, Chat ID & test ping", "telegram bot botfather chat id notify alerts setup phone"),
+    _HomeSuggestion("action", "sources", "Manage job boards", "FINN.no, Bindeleddet, Greenhouse & Lever", "sources boards finn bindeleddet greenhouse lever brave linkedin"),
+    _HomeSuggestion("action", "profile", "Edit profile & tracks", "Countries, experience level & role tracks", "profile tracks countries seniority gates keywords markets"),
+    _HomeSuggestion("action", "deliveries", "Alerts & digest history", "View sent digests and retry unsent alerts", "deliveries alerts telegram digest retry history outbox"),
+    _HomeSuggestion("action", "doctor", "Settings & health check", "Test connections and manage API keys (.env)", "doctor settings health network env keys config token openai telegram"),
+    _HomeSuggestion("action", "schedule", "Auto-run schedule", "Run automatically with macOS launchd or cron", "schedule auto cron launchd automation timer background"),
 )
+_ACTION_BY_KEY: dict[str, _HomeSuggestion] = {item.key: item for item in _BASE_HOME_ACTIONS}
 
 _ENV_FIELDS: tuple[tuple[str, str, str, bool], ...] = (
-    ("Model", "env-openai-model", "gpt-4o-mini", False),
-    ("Base URL", "env-openai-base", "Optional OpenAI-compatible URL", False),
+    ("AI model", "env-openai-model", "gpt-4o-mini or deepseek/deepseek-v4.1-flash", False),
+    ("Custom API URL", "env-openai-base", "Leave blank for OpenAI / auto OpenRouter", False),
     ("OpenAI key", "env-openai-key", "Leave blank to keep existing key", True),
-    ("OpenRouter key", "env-openrouter-key", "sk-or-v1-... (DeepSeek, Qwen, Kimi)", True),
-    ("Telegram token", "env-tg-token", "Leave blank to keep existing token", True),
-    ("Telegram chat", "env-tg-chat", "Numeric chat or channel ID", False),
-    ("Brave API key", "env-brave-key", "Optional Brave Search API key", True),
+    ("OpenRouter key", "env-openrouter-key", "sk-or-v1-... (DeepSeek, Qwen, Claude, GPT)", True),
+    ("Telegram token", "env-tg-token", "From @BotFather (leave blank to keep)", True),
+    ("Telegram chat ID", "env-tg-chat", "Numeric chat or channel ID", False),
+    ("Brave key (opt.)", "env-brave-key", "Optional Brave Search API key", True),
 )
 
 _PROF_SWITCHES: tuple[tuple[str, str, bool], ...] = (
@@ -107,13 +110,13 @@ def _kv_lines(rows: tuple[tuple[str, str], ...]) -> list[str]:
 
 
 _VIEW_PALETTE_HELP: tuple[tuple[ViewId, str, str], ...] = (
-    ("home", "Go to Home", "OpenCode-style hero hub & quick search bar"),
-    ("discover", "Go to Discover & Results", "Browse matched jobs, scores, and live crawl logs"),
-    ("sources", "Go to Sources Manager", "Configure FINN.no, Bindeleddet, Greenhouse, Lever, Brave"),
-    ("profile", "Go to Profile & Tracks", "Edit target countries, tracks, hard gates, and CV onboarding"),
-    ("deliveries", "Go to Deliveries & History", "Inspect digest history and retry pending Telegram sends"),
-    ("doctor", "Go to Doctor & Settings", "Run health checks and edit API keys (.env)"),
-    ("schedule", "Go to Schedule Generator", "Generate cron or macOS launchd automation snippets"),
+    ("home", "Go to Home", "Setup checklist, CV drop box & quick search"),
+    ("discover", "Go to Jobs", "Find matching roles, inspect AI scores & open listings"),
+    ("sources", "Go to Job Boards", "Turn FINN.no, Bindeleddet, Greenhouse & Lever on or off"),
+    ("profile", "Go to Profile & Tracks", "Edit countries, role tracks, or import your CV"),
+    ("deliveries", "Go to Alerts & History", "View sent job digests and retry unsent Telegram alerts"),
+    ("doctor", "Go to Settings & Health", "Run health checks, pick AI model & edit API keys"),
+    ("schedule", "Go to Auto-Run Schedule", "Set up automatic background runs (macOS launchd / cron)"),
 )
 
 
@@ -211,9 +214,9 @@ class PashasJobAgentApp(App[None]):
             yield from self._compose_doctor_view()
             yield from self._compose_schedule_view()
 
-        hints = "   ".join(f"[bold {FG_PRIMARY}]{k}[/] [{FG_MUTED}]{d}[/]" for k, d in (
-            ("1-7", "views"), ("tab", "next"), ("ctrl+p", "commands"), ("m", "model"),
-            ("t", "telegram"), ("r", "run"), ("?", "help"), ("ctrl+q", "quit"),
+        hints = "  ".join(f"[bold {FG_PRIMARY}]{k}[/] [{FG_MUTED}]{d}[/]" for k, d in (
+            ("Enter", "select"), ("Esc", "home"), ("Tab", "next"), ("1-7", "pages"),
+            ("Ctrl+P", "menu"), ("?", "help"), ("Ctrl+Q", "quit"),
         ))
         yield Static(f"[bold {PINK_PRIMARY}]PashasJobAgent[/] [{FG_DIM}]v{__version__}[/]  [{FG_DIM}]|[/]  {hints}", id="bottom-bar")
 
@@ -221,11 +224,37 @@ class PashasJobAgentApp(App[None]):
         yield Vertical(
             Vertical(
                 Static(render_brand_logo(100), id="home-logo"),
-                Static("Automated job discovery, LLM scoring, and digest delivery", id="home-subtitle"),
+                Static(self._render_home_subtitle(), id="home-subtitle"),
                 Vertical(
-                    Horizontal(Static("›", id="home-search-prompt"), Input(placeholder='Search jobs or run a command (e.g. "run", "finn", "deepseek", "doctor")', id="home-search-input"), id="home-search-row"),
+                    Horizontal(
+                        Static("›", id="home-search-prompt"),
+                        Input(
+                            placeholder='Drop a CV path (.pdf, .md, .txt), search jobs, or type a command…',
+                            id="home-search-input",
+                        ),
+                        Button("Browse CV…", id="btn-home-browse-cv", classes="inline-pill-btn"),
+                        id="home-search-row",
+                    ),
                     Static(self._render_home_meta_bar(), id="home-meta-bar"),
                     id="home-command-card",
+                ),
+                Vertical(
+                    Static("", id="home-setup-title"),
+                    Horizontal(
+                        Button("1. Connect AI", id="btn-step-model", classes="setup-step-btn"),
+                        Button("2. Import CV", id="btn-step-cv", classes="setup-step-btn"),
+                        Button("3. Telegram (Optional)", id="btn-step-telegram", classes="setup-step-btn"),
+                        id="home-setup-steps",
+                    ),
+                    id="home-setup-card",
+                ),
+                Horizontal(
+                    Button("▶ Find Jobs", id="btn-home-run", variant="primary", classes="quick-action-btn"),
+                    Button("Preview", id="btn-home-dry", classes="quick-action-btn"),
+                    Button("Import CV", id="btn-home-cv", classes="quick-action-btn"),
+                    Button("AI Model", id="btn-home-model", classes="quick-action-btn"),
+                    Button("Telegram", id="btn-home-telegram", classes="quick-action-btn"),
+                    id="home-quick-actions",
                 ),
                 Vertical(ListView(id="home-results-list"), id="home-results-panel"),
                 Static(self._render_home_quick_stats(), id="home-quick-stats"),
@@ -237,18 +266,19 @@ class PashasJobAgentApp(App[None]):
     def _compose_discover_view(self) -> ComposeResult:
         yield Vertical(
             _view_header(
-                "Discover", Button("Dry Run", id="btn-run-dry"), Button("Deliver", id="btn-run-deliver"),
-                Button("Digest", id="btn-toggle-digest"), Button("Open URL", id="btn-open-url"), Button("Run Crawl", id="btn-run-full", variant="primary"),
+                "Jobs", Button("Preview", id="btn-run-dry"), Button("Send Alerts", id="btn-run-deliver"),
+                Button("Digest", id="btn-toggle-digest"), Button("Open in Browser", id="btn-open-url"), Button("▶ Find Jobs", id="btn-run-full", variant="primary"),
             ),
+            Static("Search enabled job boards, score listings with AI, and inspect why each role matched your CV.", classes="view-subtitle"),
             Horizontal(
-                Input(placeholder="Filter jobs by title, company, location, source, or track...", id="discover-filter", classes="field-input"),
-                Static("Max LLM", classes="field-sub-label"), Input(value="", placeholder="auto", id="discover-max-ext", classes="field-input-xs"),
-                Static("Terminal only", classes="field-sub-label"), Switch(value=False, id="discover-terminal-only"),
+                Input(placeholder="Filter jobs by title, company, city, board, or track…", id="discover-filter", classes="field-input"),
+                Static("AI limit", classes="field-sub-label"), Input(value="", placeholder="auto", id="discover-max-ext", classes="field-input-xs"),
+                Static("Screen only", classes="field-sub-label"), Switch(value=False, id="discover-terminal-only"),
                 classes="field-row",
             ),
             Horizontal(
                 Vertical(DataTable(id="discover-table", cursor_type="row"), classes="split-left"),
-                VerticalScroll(Static(f"[{FG_MUTED}]Select a job row or press [bold {PINK_PRIMARY}]Run Crawl[/] to discover fresh roles.[/]", id="discover-detail"), classes="split-right detail-scroll"),
+                VerticalScroll(Static(f"[{FG_MUTED}]Select a job on the left, or click [bold {PINK_PRIMARY}]▶ Find Jobs[/] above to discover fresh roles.[/]", id="discover-detail"), classes="split-right detail-scroll"),
                 classes="split-horizontal",
             ),
             RichLog(id="discover-log", classes="log-box", markup=True, wrap=True),
@@ -257,21 +287,21 @@ class PashasJobAgentApp(App[None]):
 
     def _compose_sources_view(self) -> ComposeResult:
         def _toggle_hdr(title: str, sid: str, val: bool = True) -> Horizontal:
-            return Horizontal(Static(title, classes="section-heading"), Static("Enabled", classes="switch-label"), Switch(value=val, id=sid), classes="card-header")
+            return Horizontal(Static(title, classes="section-heading"), Static("On", classes="switch-label"), Switch(value=val, id=sid), classes="card-header")
 
         yield VerticalScroll(
-            _view_header("Sources Manager  [dim](sources.yaml)[/]", Button("Reload", id="btn-sources-reload"), Button("Save sources.yaml", id="btn-sources-save", variant="primary")),
+            _view_header("Job Boards  [dim](sources.yaml)[/]", Button("Reload", id="btn-sources-reload"), Button("Save Changes", id="btn-sources-save", variant="primary")),
+            Static("Turn job boards on or off. FINN.no and Bindeleddet work out of the box with no API keys.", classes="view-subtitle"),
             Horizontal(
                 Vertical(Vertical(
-                    _toggle_hdr("FINN.no  [dim]Norway public job search[/]", "src-finn-enabled"),
-                    _field_row("Country (ISO-2)", Input(value="NO", id="src-finn-country", classes="field-input-xs"), Static("Max queries", classes="field-sub-label"), Input(value="6", id="src-finn-max-queries", classes="field-input-xs"), Static("Pages", classes="field-sub-label"), Input(value="1", id="src-finn-max-pages", classes="field-input-xs")),
-                    _field_row("Search queries", Input(placeholder="Comma-separated (blank auto-derives from profile tracks)", id="src-finn-queries", classes="field-input"), tight=True),
+                    _toggle_hdr("FINN.no  [dim]Norway's main job board[/]", "src-finn-enabled"),
+                    _field_row("Country", Input(value="NO", id="src-finn-country", classes="field-input-xs"), Static("Max queries", classes="field-sub-label"), Input(value="6", id="src-finn-max-queries", classes="field-input-xs"), Static("Pages", classes="field-sub-label"), Input(value="1", id="src-finn-max-pages", classes="field-input-xs")),
+                    _field_row("Search terms", Input(placeholder="Leave blank to auto-fill from your CV profile tracks", id="src-finn-queries", classes="field-input"), tight=True),
                     classes="accent-card",
                 ), classes="grid-col-wide"),
                 Vertical(Vertical(
-                    _toggle_hdr("Bindeleddet.no  [dim]NTNU[/]", "src-bind-enabled"),
-                    _toggle_hdr("Brave Search  [dim]Web[/]", "src-brave-enabled"),
-                    Horizontal(Static("Queries", classes="switch-label"), Input(value="12", id="src-brave-max-queries", classes="field-input-xs"), Static("Per query", classes="field-sub-label"), Input(value="10", id="src-brave-max-results", classes="field-input-xs"), classes="field-row-tight"),
+                    _toggle_hdr("Bindeleddet.no  [dim]NTNU & student tech[/]", "src-bind-enabled"),
+                    Static(f"[{FG_MUTED}]Automatically checks Norwegian tech & student job listings. No configuration needed.[/]", classes="section-caption"),
                     classes="card",
                 ), classes="grid-col-narrow"),
                 classes="grid-row",
@@ -281,63 +311,84 @@ class PashasJobAgentApp(App[None]):
                     Horizontal(Static(title, classes="section-heading"), Horizontal(Switch(value=True, id=f"src-{p}-enabled"), Button("+ Add", id=f"btn-{p}-add"), Button("Remove", id=f"btn-{p}-remove"), classes="toolbar"), classes="card-header"),
                     DataTable(id=f"src-{p}-table", cursor_type="row", classes="embedded-table"),
                     classes="card",
-                ), classes=col) for col, title, p in (("grid-col-left", "Greenhouse ATS", "gh"), ("grid-col-right", "Lever ATS", "lever"))),
+                ), classes=col) for col, title, p in (("grid-col-left", "Greenhouse  [dim]Company career pages[/]", "gh"), ("grid-col-right", "Lever  [dim]Company career pages[/]", "lever"))),
                 classes="grid-row",
             ),
-            Vertical(
-                _toggle_hdr("LinkedIn Staging  [dim]Local JSON candidates file[/]", "src-li-enabled", False),
-                _field_row("Staging path", Input(value="state/linkedin_candidates.json", id="src-li-path", classes="field-input"), Static("Max age (h)", classes="field-sub-label"), Input(value="24", id="src-li-max-age", classes="field-input-xs"), tight=True),
-                classes="card",
+            Collapsible(
+                Vertical(
+                    _toggle_hdr("Brave Web Search  [dim]Optional web discovery (requires Brave key)[/]", "src-brave-enabled"),
+                    Horizontal(Static("Max queries", classes="field-label-sm"), Input(value="12", id="src-brave-max-queries", classes="field-input-xs"), Static("Per query", classes="field-sub-label"), Input(value="10", id="src-brave-max-results", classes="field-input-xs"), classes="field-row"),
+                    _toggle_hdr("LinkedIn Staging  [dim]Optional local JSON file[/]", "src-li-enabled", False),
+                    _field_row("File path", Input(value="state/linkedin_candidates.json", id="src-li-path", classes="field-input"), Static("Max age (h)", classes="field-sub-label"), Input(value="24", id="src-li-max-age", classes="field-input-xs"), tight=True),
+                    classes="card",
+                ),
+                title="Advanced Sources (Brave Web Search & LinkedIn Staging)",
+                collapsed=True,
+                id="src-advanced-collapsible",
             ),
             id="view-sources", classes="view-container",
         )
 
     def _compose_profile_view(self) -> ComposeResult:
         prof_rows = (
-            ("Name", "prof-name", "Optional", False), ("Summary", "prof-summary", "", False),
-            ("Primary countries", "prof-primary-countries", "NO, NL, CH, IE", False),
-            ("Secondary countries", "prof-secondary-countries", "UK, DE, SE", False),
+            ("Your name", "prof-name", "Optional", False),
+            ("Short bio", "prof-summary", "One sentence about your background", False),
+            ("Target countries", "prof-primary-countries", "NO, NL, CH, IE", False),
+            ("Backup countries", "prof-secondary-countries", "UK, DE, SE", False),
             ("Preferred cities", "prof-cities", "oslo, amsterdam, zurich, dublin", False),
-            ("Seniority targets", "prof-seniority", "internship, graduate, junior", True),
+            ("Experience level", "prof-seniority", "internship, graduate, junior", True),
         )
         yield VerticalScroll(
-            _view_header("Profile & Role Tracks  [dim](profile.yaml)[/]", Button("CV Onboarding", id="btn-cv-onboarding"), Button("Telegram Setup", id="btn-setup-telegram-prof"), Button("Reload", id="btn-profile-reload"), Button("Save profile.yaml", id="btn-profile-save", variant="primary")),
+            _view_header("Profile & Role Tracks  [dim](profile.yaml)[/]", Button("Import CV", id="btn-cv-onboarding", variant="primary"), Button("Set Up Telegram", id="btn-setup-telegram-prof"), Button("Reload", id="btn-profile-reload"), Button("Save Changes", id="btn-profile-save")),
+            Static("Tell the agent where you want to work and what roles fit you — or click Import CV to fill everything automatically.", classes="view-subtitle"),
             Horizontal(
-                Vertical(Vertical(Static("Candidate & Target Markets", classes="section-heading"), *(_field_row(l, Input(placeholder=ph, id=wid, classes="field-input"), tight=t) for l, wid, ph, t in prof_rows), classes="accent-card"), classes="grid-col-wide"),
+                Vertical(Vertical(Static("About You & Target Markets", classes="section-heading"), *(_field_row(l, Input(placeholder=ph, id=wid, classes="field-input"), tight=t) for l, wid, ph, t in prof_rows), classes="accent-card"), classes="grid-col-wide"),
                 Vertical(Vertical(
-                    Static("Delivery, Limits & Hard Gates", classes="section-heading"),
-                    _field_row("Delivery", Select([("Telegram", "telegram"), ("Terminal", "terminal")], value="telegram", allow_blank=False, id="prof-delivery"), label_cls="field-label-sm"),
-                    _field_row("Max results", Input(value="12", id="prof-max-results", classes="field-input-xs"), Static("Per co.", classes="field-sub-label"), Input(value="2", id="prof-max-company", classes="field-input-xs"), label_cls="field-label-sm"),
-                    _field_row("Max years", Input(value="3", id="prof-max-years", classes="field-input-xs"), Static("Stale d.", classes="field-sub-label"), Input(value="45", id="prof-max-stale", classes="field-input-xs"), label_cls="field-label-sm"),
-                    *(_switch_row(lbl, sid, val) for lbl, sid, val in _PROF_SWITCHES),
+                    Static("Where to Send Job Alerts", classes="section-heading"),
+                    _field_row("Alert channel", Select([("Telegram", "telegram"), ("Terminal", "terminal")], value="telegram", allow_blank=False, id="prof-delivery"), label_cls="field-label-sm"),
+                    Static(f"[{FG_MUTED}]Tip: Choose Telegram to get daily job digests on your phone, or Terminal to view them right here.[/]", classes="section-caption"),
                     classes="card",
                 ), classes="grid-col-narrow"),
                 classes="grid-row",
             ),
             Vertical(
-                Horizontal(Static("Role Tracks", classes="section-heading"), Horizontal(Button("+ Add Track", id="btn-track-add"), Button("Edit Selected", id="btn-track-edit"), Button("Delete", id="btn-track-delete"), classes="toolbar"), classes="card-header"),
+                Horizontal(Static("Your Role Tracks", classes="section-heading"), Horizontal(Button("+ Add Track", id="btn-track-add"), Button("Edit Selected", id="btn-track-edit"), Button("Delete", id="btn-track-delete"), classes="toolbar"), classes="card-header"),
                 DataTable(id="prof-tracks-table", cursor_type="row"),
                 classes="card",
+            ),
+            Collapsible(
+                Vertical(
+                    Static("Limits & Hard Filters", classes="section-heading"),
+                    _field_row("Max jobs/run", Input(value="12", id="prof-max-results", classes="field-input-xs"), Static("Per company", classes="field-sub-label"), Input(value="2", id="prof-max-company", classes="field-input-xs"), label_cls="field-label-sm"),
+                    _field_row("Max years exp", Input(value="3", id="prof-max-years", classes="field-input-xs"), Static("Max age (days)", classes="field-sub-label"), Input(value="45", id="prof-max-stale", classes="field-input-xs"), label_cls="field-label-sm"),
+                    *(_switch_row(lbl, sid, val) for lbl, sid, val in _PROF_SWITCHES),
+                    classes="card",
+                ),
+                title="Advanced Filters, Limits & Experimental (Optional)",
+                collapsed=True,
+                id="prof-advanced-collapsible",
             ),
             id="view-profile", classes="view-container",
         )
 
     def _compose_deliveries_view(self) -> ComposeResult:
         yield Vertical(
-            _view_header("Deliveries & Digest History", Button("Telegram Setup", id="btn-setup-telegram-deliv"), Button("Refresh", id="btn-deliv-refresh"), Button("Send Latest", id="btn-deliv-latest"), Button("Retry Pending", id="btn-deliv-retry", variant="primary")),
+            _view_header("Alerts & Digest History", Button("Set Up Telegram", id="btn-setup-telegram-deliv"), Button("Refresh", id="btn-deliv-refresh"), Button("Send Latest", id="btn-deliv-latest"), Button("Retry Unsent", id="btn-deliv-retry", variant="primary")),
+            Static("Review past job digests sent to Telegram or Terminal, and retry any alerts that didn't go through.", classes="view-subtitle"),
             Horizontal(Vertical(DataTable(id="deliveries-table", cursor_type="row"), classes="split-left"), VerticalScroll(Static("", id="deliveries-detail"), classes="split-right detail-scroll"), classes="split-horizontal"),
             id="view-deliveries", classes="view-container",
         )
 
     def _compose_doctor_view(self) -> ComposeResult:
         yield Vertical(
-            _view_header("Doctor & API Settings  [dim](.env)[/]", Button("Switch Model", id="btn-switch-model"), Button("Telegram Setup", id="btn-setup-telegram-doc"), Button("Local Checks", id="btn-doc-local"), Button("Check Network", id="btn-doc-network", variant="primary")),
+            _view_header("Settings & Health Check  [dim](.env)[/]", Button("Choose AI Model", id="btn-switch-model"), Button("Set Up Telegram", id="btn-setup-telegram-doc"), Button("Local Check", id="btn-doc-local"), Button("Test Connections", id="btn-doc-network", variant="primary")),
+            Static("Verify your setup, switch AI models, and safely store API keys (saved locally with 0600 permissions).", classes="view-subtitle"),
             Horizontal(
                 Vertical(DataTable(id="doctor-table", cursor_type="row"), classes="split-even-left"),
                 VerticalScroll(
-                    Static("Credentials & Runtime Settings", classes="section-heading"), Static("", id="env-path-label", classes="section-caption"),
+                    Static("AI Model & API Keys", classes="section-heading"), Static("", id="env-path-label", classes="section-caption"),
                     *(_field_row(lbl, Input(placeholder=ph, password=is_pw, id=wid, classes="field-input"), tight=True, label_cls="field-label-sm") for lbl, wid, ph, is_pw in _ENV_FIELDS),
-                    Horizontal(Button("Save to .env (0600)", id="btn-env-save", variant="primary"), classes="modal-actions"),
+                    Horizontal(Button("Save Keys (.env)", id="btn-env-save", variant="primary"), classes="modal-actions"),
                     classes="split-even-right env-scroll",
                 ),
                 classes="split-horizontal",
@@ -348,11 +399,19 @@ class PashasJobAgentApp(App[None]):
     def _compose_schedule_view(self) -> ComposeResult:
         yield Vertical(
             _view_header(
-                "Schedule Automation",
+                "Auto-Run Schedule",
                 Horizontal(Button("Cron", id="btn-sched-cron", variant="primary", classes="seg-btn"), Button("macOS launchd", id="btn-sched-launchd", classes="seg-btn"), classes="seg-group"),
                 Button("Copy Snippet", id="btn-sched-copy", variant="primary"),
             ),
-            _field_row("Cron expression", Input(value="0 8 * * 1", placeholder="minute hour day month weekday (e.g. 0 8 * * 1)", id="sched-cron-input", classes="field-input"), Button("Generate", id="btn-sched-generate", classes="inline-btn")),
+            Static("Run PashasJobAgent automatically in the background. Pick a preset below or enter a custom cron schedule.", classes="view-subtitle"),
+            Horizontal(
+                Static("Quick presets", classes="field-label-sm"),
+                Button("Daily 8:00 AM", id="btn-sched-daily", classes="inline-btn"),
+                Button("Weekdays 8:00 AM", id="btn-sched-weekdays", classes="inline-btn"),
+                Button("Mondays 8:00 AM", id="btn-sched-weekly", classes="inline-btn"),
+                classes="field-row-tight",
+            ),
+            _field_row("Schedule (cron)", Input(value="0 8 * * 1", placeholder="minute hour day month weekday (e.g. 0 8 * * 1)", id="sched-cron-input", classes="field-input"), Button("Update", id="btn-sched-generate", classes="inline-btn")),
             VerticalScroll(Static("", id="sched-output"), classes="code-scroll"),
             id="view-schedule", classes="view-container",
         )
@@ -382,18 +441,22 @@ class PashasJobAgentApp(App[None]):
         try:
             self.query_one("#home-logo", Static).update(render_brand_logo(width))
             self.query_one("#nav-brand", Static).update(
-                f"[bold {PINK_PRIMARY}]PJA[/]" if width < 114 else f"[bold {FG_PRIMARY}]Pashas[/][bold {PINK_PRIMARY}]JobAgent[/]"
+                f"[bold {PINK_PRIMARY}]PJA[/]" if width < 118 else f"[bold {FG_PRIMARY}]Pashas[/][bold {PINK_PRIMARY}]JobAgent[/]"
             )
-            labels = _COMPACT_LABELS if width < 108 else VIEW_LABELS
+            labels = _COMPACT_LABELS if width < 104 else VIEW_LABELS
             for idx, vid in enumerate(VIEW_ORDER, start=1):
                 self.query_one(f"#nav-{vid}", Button).label = f"{idx} {labels[vid]}"
         except Exception:
             pass
 
+    def _setup_status(self) -> SetupStatus:
+        return compute_setup_status(self.snapshot)
+
     def _idle_status_text(self) -> str:
-        if self.snapshot.profile is None:
-            return f"Setup needed · v{__version__}"
-        return f"Ready · {len(self.snapshot.enabled_source_names)} sources"
+        st = self._setup_status()
+        if not st.ready_to_search:
+            return f"Setup {st.completed_required}/{st.total_required}"
+        return f"Ready · {len(self.snapshot.enabled_source_names)} boards"
 
     def set_status_pill(self, text: str, *, level: Literal["default", "running", "ok", "warn", "error"] = "default") -> None:
         pill = self.query_one("#status-pill-box", Static)
@@ -402,26 +465,74 @@ class PashasJobAgentApp(App[None]):
             pill.add_class(level)
         pill.update(text)
 
+    def _render_home_subtitle(self) -> str:
+        st = self._setup_status()
+        if not st.has_llm and not st.has_profile:
+            return "Welcome! Set up in 2 easy steps: connect an AI key and drop your CV path below."
+        if not st.has_llm:
+            return "Almost ready — connect an AI key (Step 1) so we can read your CV and score jobs."
+        if not st.has_profile:
+            return "One step left — drop your CV (.pdf, .md, .txt) into the box below or click Browse CV."
+        return "Drop a CV path to update your profile, search jobs, or click Find Jobs."
+
     def _render_home_meta_bar(self) -> str:
         snap = self.snapshot
         model, provider = snap.secrets.openai_model or "gpt-4o-mini", snap.secrets.effective_llm_provider()
-        key_warn = "" if snap.secrets.has_llm else f"  [{CORAL_ERROR}]No {provider} key[/]"
+        key_warn = "" if snap.secrets.has_llm else f"  [{CORAL_ERROR}]AI key needed[/]"
         channel = snap.profile.delivery.default_channel.title() if snap.profile else "Terminal"
         src_count = len(snap.enabled_source_names)
-        srcs = f"{src_count} active sources" if src_count else "No sources"
+        srcs = f"{src_count} job boards" if src_count else "No job boards yet"
         return f"[{CYAN_ACCENT}]{model}[/] [{FG_DIM}]via[/] [{FG_SECONDARY}]{provider}[/]  [{FG_DIM}]·[/]  [{AMBER_WARNING}]{channel}[/]  [{FG_DIM}]·[/]  [{MINT_SUCCESS}]{srcs}[/]{key_warn}"
 
     def _render_home_quick_stats(self) -> str:
         snap = self.snapshot
         tracks = len(snap.profile.tracks) if snap.profile else 0
-        countries = ", ".join(snap.profile.geography.primary_countries) if snap.profile else "Not configured"
+        countries = ", ".join(snap.profile.geography.primary_countries) if snap.profile else "Not set yet"
         pending = sum(1 for d in snap.deliveries if d.status != "delivered")
-        p_str = f"  [{FG_DIM}]·[/]  [{AMBER_WARNING}]{pending} pending delivery[/]" if pending else ""
+        p_str = f"  [{FG_DIM}]·[/]  [{AMBER_WARNING}]{pending} unsent alert[/]" if pending else ""
         return (
-            f"[{FG_MUTED}]Tracks[/] [bold {FG_PRIMARY}]{tracks}[/]  [{FG_DIM}]·[/]  "
+            f"[{FG_MUTED}]Role tracks[/] [bold {FG_PRIMARY}]{tracks}[/]  [{FG_DIM}]·[/]  "
             f"[{FG_MUTED}]Markets[/] [{CYAN_ACCENT}]{countries}[/]  [{FG_DIM}]·[/]  "
-            f"[{FG_MUTED}]Tracked jobs[/] [bold {FG_PRIMARY}]{len(self._all_known_jobs())}[/]{p_str}"
+            f"[{FG_MUTED}]Saved jobs[/] [bold {FG_PRIMARY}]{len(self._all_known_jobs())}[/]{p_str}"
         )
+
+    def _refresh_home_setup_ui(self) -> None:
+        st = self._setup_status()
+        self.query_one("#home-subtitle", Static).update(self._render_home_subtitle())
+        inp = self.query_one("#home-search-input", Input)
+        inp.placeholder = (
+            "Drop your CV here (.pdf, .md, .txt) or paste its path…"
+            if not st.has_profile
+            else 'Drop a CV path, search jobs, or type "run", "finn", "model"…'
+        )
+        setup_card = self.query_one("#home-setup-card", Vertical)
+        quick_actions = self.query_one("#home-quick-actions", Horizontal)
+        typing = bool(inp.value.strip())
+        if typing:
+            setup_card.display = False
+            quick_actions.display = False
+            return
+        if st.ready_to_search:
+            setup_card.display = False
+            quick_actions.display = True
+            return
+        setup_card.display = True
+        quick_actions.display = False
+        self.query_one("#home-setup-title", Static).update(
+            f"[bold {FG_PRIMARY}]Getting Started[/]  [{FG_MUTED}]{st.completed_required} of {st.total_required} required steps done — click the highlighted step[/]"
+        )
+        btn_model = self.query_one("#btn-step-model", Button)
+        btn_cv = self.query_one("#btn-step-cv", Button)
+        btn_tg = self.query_one("#btn-step-telegram", Button)
+        btn_model.label = "✓ 1. AI Ready" if st.has_llm else "1. Connect AI →"
+        btn_cv.label = "✓ 2. CV Imported" if st.has_profile else "2. Import CV →"
+        btn_tg.label = "✓ 3. Telegram On" if st.has_telegram else "3. Telegram (Opt.)"
+        btn_model.variant = "primary" if st.next_step == "model" else "default"
+        btn_cv.variant = "primary" if st.next_step == "cv" else "default"
+        btn_tg.variant = "default"
+        btn_model.set_class(st.has_llm, "-step-done")
+        btn_cv.set_class(st.has_profile, "-step-done")
+        btn_tg.set_class(st.has_telegram, "-step-done")
 
     def _all_known_jobs(self) -> list[JobEntry]:
         seen: set[str] = set()
@@ -435,7 +546,9 @@ class PashasJobAgentApp(App[None]):
     def _refresh_all_views(self) -> None:
         self.snapshot = self.backend.load_snapshot()
         if not self._is_running_crawl:
-            self.set_status_pill(self._idle_status_text())
+            st = self._setup_status()
+            self.set_status_pill(self._idle_status_text(), level="default" if st.ready_to_search else "warn")
+        self._refresh_home_setup_ui()
         self.query_one("#home-meta-bar", Static).update(self._render_home_meta_bar())
         self.query_one("#home-quick-stats", Static).update(self._render_home_quick_stats())
         self._rebuild_home_suggestions(self.query_one("#home-search-input", Input).value)
@@ -520,13 +633,71 @@ class PashasJobAgentApp(App[None]):
         if not self._is_typing_in_input() and self.current_view == "discover" and self._selected_job is not None:
             self._open_job_url(self._selected_job.url)
 
-    # -- Home Quick Command & Job Search Bar --
+    # -- Home Universal Spotlight & CV Drop Bar --
+
+    def _default_home_suggestions(self) -> list[_HomeSuggestion]:
+        st = self._setup_status()
+        if not st.has_llm:
+            order = ("model", "cv", "telegram", "sources")
+        elif not st.has_profile:
+            order = ("cv", "run", "telegram", "sources")
+        else:
+            order = ("run", "dry", "cv", "model", "telegram", "sources")
+        return [_ACTION_BY_KEY[k] for k in order]
 
     def _rebuild_home_suggestions(self, query: str) -> None:
-        cleaned = query.strip().lower()
-        if not cleaned:
-            suggestions: list[_HomeSuggestion] = list(_BASE_HOME_ACTIONS[:6])
+        stripped = query.strip()
+        suggestions: list[_HomeSuggestion] = []
+
+        if not stripped:
+            suggestions = self._default_home_suggestions()
+        elif (detected_key := detect_pasted_api_key(stripped)) is not None:
+            provider, masked = detected_key
+            suggestions = [_HomeSuggestion(
+                "api_key", provider, f"Save OpenRouter key ({masked})",
+                "Press Enter to open AI Model picker with this key pre-filled",
+                "", secret_value=stripped,
+            )]
+        elif (path_info := inspect_path_input(stripped, home=self.backend.home)) is not None:
+            if path_info.kind == "cv_file":
+                suggestions = [_HomeSuggestion(
+                    "cv_file", str(path_info.path), f"Import CV: {path_info.path.name}",
+                    "Press Enter to preview & build your profile",
+                    "", path=path_info.path,
+                )]
+            elif path_info.kind in {"directory", "partial"}:
+                if path_info.candidates:
+                    for cand in path_info.candidates:
+                        if cand.is_dir():
+                            suggestions.append(_HomeSuggestion(
+                                "directory", str(cand), f"{cand.name}/",
+                                f"Open folder ({cand.parent.name or '/'})", "", path=cand,
+                            ))
+                        else:
+                            suggestions.append(_HomeSuggestion(
+                                "cv_file", str(cand), f"Import CV: {cand.name}",
+                                f"Use this CV from {cand.parent.name or '/'}", "", path=cand,
+                            ))
+                else:
+                    suggestions = [_HomeSuggestion(
+                        "notice", "empty-dir", f"Folder: {path_info.path.name or str(path_info.path)}",
+                        "No .pdf, .md, or .txt CV files found here — try Browse CV…",
+                        "", path=path_info.path,
+                    )]
+            elif path_info.kind == "unsupported_file":
+                suggestions = [_HomeSuggestion(
+                    "notice", "unsupported", f"Unsupported file ({path_info.path.suffix})",
+                    "Please export your CV as .pdf, .md, or .txt first",
+                    "", path=path_info.path,
+                )]
+            else:
+                suggestions = [_HomeSuggestion(
+                    "notice", "not-found", f"File not found: {path_info.path.name or stripped}",
+                    "Check the path, drag your CV from Finder, or click Browse CV…",
+                    "", path=path_info.path,
+                )]
         else:
+            cleaned = stripped.lower()
             tokens = cleaned.split()
             scored = []
             for idx, item in enumerate(_BASE_HOME_ACTIONS):
@@ -552,14 +723,23 @@ class PashasJobAgentApp(App[None]):
         lv = self.query_one("#home-results-list", ListView)
         lv.clear()
         if not suggestions:
-            lv.append(ListItem(Static(f"[{FG_MUTED}]No matching commands or tracked jobs for {query!r}. Press Enter to filter Discover.[/]")))
+            lv.append(ListItem(Static(f"[{FG_MUTED}]No matching commands or jobs for {query!r}. Press Enter to filter Jobs, or drop a CV file path.[/]")))
             return
+        styles: dict[str, tuple[str, str]] = {
+            "cv_file": (MINT_SUCCESS, "★"),
+            "directory": (CYAN_ACCENT, "▸"),
+            "api_key": (AMBER_WARNING, "★"),
+            "notice": (AMBER_WARNING, "!"),
+            "action": (PINK_PRIMARY, "▸"),
+            "job": (CYAN_ACCENT, "·"),
+        }
         for item in suggestions:
-            acc, pre = (PINK_PRIMARY, "▸") if item.kind == "action" else (CYAN_ACCENT, "·")
-            lv.append(ListItem(Static(f"[{acc}]{pre}[/] [bold {FG_PRIMARY}]{item.label[:24]:<24}[/]  [{FG_MUTED}]{item.detail[:52]}[/]")))
+            acc, pre = styles.get(item.kind, (PINK_PRIMARY, "▸"))
+            lv.append(ListItem(Static(f"[{acc}]{pre}[/] [bold {FG_PRIMARY}]{item.label[:28]:<28}[/]  [{FG_MUTED}]{item.detail[:54]}[/]")))
 
     @on(Input.Changed, "#home-search-input")
     def _on_home_search_changed(self, event: Input.Changed) -> None:
+        self._refresh_home_setup_ui()
         self._rebuild_home_suggestions(event.value)
 
     @on(Input.Submitted, "#home-search-input")
@@ -577,7 +757,22 @@ class PashasJobAgentApp(App[None]):
             self._execute_home_suggestion(self._home_suggestions[idx])
 
     def _execute_home_suggestion(self, item: _HomeSuggestion) -> None:
-        self.query_one("#home-search-input", Input).value = ""
+        inp = self.query_one("#home-search-input", Input)
+        if item.kind == "directory" and item.path is not None:
+            inp.value = f"{item.path}/"
+            inp.cursor_position = len(inp.value)
+            inp.focus()
+            return
+        if item.kind == "notice":
+            self.notify(item.detail, severity="warning")
+            return
+        inp.value = ""
+        if item.kind == "cv_file" and item.path is not None:
+            self.action_open_cv_onboarding(initial_cv_path=item.path)
+            return
+        if item.kind == "api_key" and item.secret_value:
+            self.action_open_model_picker(initial_openrouter_key=item.secret_value)
+            return
         if item.kind == "job" and item.job is not None:
             self.switch_view("discover")
             self._selected_job, self._digest_view_mode = item.job, False
@@ -592,6 +787,16 @@ class PashasJobAgentApp(App[None]):
             actions[item.key]()
         elif item.key in VIEW_ORDER:
             self.switch_view(cast(ViewId, item.key))
+
+    def _open_home_cv_browser(self) -> None:
+        def _on_picked(chosen: Path | None) -> None:
+            if chosen is not None:
+                self.action_open_cv_onboarding(initial_cv_path=chosen)
+        self.push_screen(CVFileBrowserModal(home=self.backend.home), _on_picked)
+
+    def _apply_schedule_preset(self, cron_expr: str) -> None:
+        self.query_one("#sched-cron-input", Input).value = cron_expr
+        self._refresh_schedule_preview()
 
     # -- Button Dispatch --
 
@@ -617,6 +822,15 @@ class PashasJobAgentApp(App[None]):
             self.switch_view(cast(ViewId, bid[4:]))
             return
         dispatch: dict[str, Callable[[], None]] = {
+            "btn-home-browse-cv": self._open_home_cv_browser,
+            "btn-step-model": self.action_open_model_picker,
+            "btn-step-cv": self.action_open_cv_onboarding,
+            "btn-step-telegram": self.action_open_telegram_setup,
+            "btn-home-run": self.action_start_run,
+            "btn-home-dry": self.action_start_dry_run,
+            "btn-home-cv": self.action_open_cv_onboarding,
+            "btn-home-model": self.action_open_model_picker,
+            "btn-home-telegram": self.action_open_telegram_setup,
             "btn-run-full": self.action_start_run,
             "btn-run-dry": self.action_start_dry_run,
             "btn-run-deliver": self.action_send_latest_digest,
@@ -636,7 +850,7 @@ class PashasJobAgentApp(App[None]):
             "btn-track-delete": self._delete_selected_track,
             "btn-deliv-retry": self.action_retry_deliveries,
             "btn-deliv-latest": self.action_send_latest_digest,
-            "btn-deliv-refresh": lambda: (self._refresh_all_views(), self.notify("Refreshed deliveries")),
+            "btn-deliv-refresh": lambda: (self._refresh_all_views(), self.notify("Refreshed alerts")),
             "btn-doc-local": lambda: (self._run_local_doctor_sync(), self.notify("Local health checks completed")),
             "btn-switch-model": self.action_open_model_picker,
             "btn-setup-telegram-prof": self.action_open_telegram_setup,
@@ -646,6 +860,9 @@ class PashasJobAgentApp(App[None]):
             "btn-env-save": self._save_env_from_form,
             "btn-sched-cron": lambda: self._set_schedule_format("cron"),
             "btn-sched-launchd": lambda: self._set_schedule_format("launchd"),
+            "btn-sched-daily": lambda: self._apply_schedule_preset("0 8 * * *"),
+            "btn-sched-weekdays": lambda: self._apply_schedule_preset("0 8 * * 1-5"),
+            "btn-sched-weekly": lambda: self._apply_schedule_preset("0 8 * * 1"),
             "btn-sched-generate": self._refresh_schedule_preview,
             "btn-sched-copy": self._copy_schedule_snippet,
         }
@@ -913,8 +1130,11 @@ class PashasJobAgentApp(App[None]):
             return
         self._ok_refresh("Saved profile.yaml", f"Saved {saved}")
 
-    def action_open_cv_onboarding(self) -> None:
-        self.push_screen(CVOnboardingModal(self.backend), lambda saved: self._ok_refresh("CV onboarding complete", "Saved generated profile.yaml & sources.yaml!") if saved else None)
+    def action_open_cv_onboarding(self, *, initial_cv_path: Path | str | None = None) -> None:
+        self.push_screen(
+            CVOnboardingModal(self.backend, initial_cv_path=initial_cv_path),
+            lambda saved: self._ok_refresh("CV imported", "Built your profile & job boards from your CV!") if saved else None,
+        )
 
     # -- Deliveries & History --
 
@@ -1012,13 +1232,13 @@ class PashasJobAgentApp(App[None]):
             return
         self._ok_refresh("Saved .env", f"Updated {saved} (0o600)")
 
-    def action_open_model_picker(self) -> None:
+    def action_open_model_picker(self, *, initial_openrouter_key: str | None = None) -> None:
         def _on_selected(model_id: str | None) -> None:
             if model_id:
                 self._refresh_all_views()
-                self.set_status_pill(f"Model: {model_id}", level="ok")
+                self.set_status_pill(f"AI: {model_id}", level="ok")
                 self.notify(f"Switched to {model_id} ({self.snapshot.secrets.effective_llm_provider()})")
-        self.push_screen(ModelPickerModal(self.backend), _on_selected)
+        self.push_screen(ModelPickerModal(self.backend, initial_openrouter_key=initial_openrouter_key), _on_selected)
 
     def action_open_telegram_setup(self) -> None:
         self.push_screen(TelegramSetupModal(self.backend), lambda saved: self._ok_refresh("Telegram configured", "Telegram bot settings saved!") if saved else None)

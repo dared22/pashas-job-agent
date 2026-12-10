@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from job_crawler.extraction.fetcher import (
     is_same_posting_redirect,
 )
 from job_crawler.extraction.prefilter import (
+    _TRANSIENT_REJECTION_REASONS,
     LedgerEntryState,
     PrefilterResult,
     canonicalize_url,
@@ -217,12 +219,21 @@ def _is_suppressed_after_fetch(
         "description": posting_text, "location": resolved_location,
         "deadline": resolved_deadline if resolved_deadline is not None else lead.deadline,
     }))
-    return any(
-        (s.content_hash is None and s.source_content_hash is None)
-        or (s.source_content_hash is not None and s.source_content_hash == src_hash)
-        or (s.content_hash is not None and s.content_hash == v2_hash)
-        for s in matched
-    )
+    for s in matched:
+        if s.status == "rejected":
+            if s.rejection_reason and s.rejection_reason not in _TRANSIENT_REJECTION_REASONS and (
+                (s.source_content_hash is not None and s.source_content_hash == src_hash)
+                or (s.content_hash is not None and s.content_hash == v2_hash)
+            ):
+                return True
+            continue
+        if (
+            (s.content_hash is None and s.source_content_hash is None)
+            or (s.source_content_hash is not None and s.source_content_hash == src_hash)
+            or (s.content_hash is not None and s.content_hash == v2_hash)
+        ):
+            return True
+    return False
 
 
 def _prob_to_bool(prob: float | None, threshold: float) -> bool | None:
@@ -437,6 +448,7 @@ def run_extraction_pipeline(
     max_page_chars: int = DEFAULT_MAX_PAGE_CHARS, max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     max_prompt_text_chars: int = DEFAULT_MAX_PROMPT_TEXT_CHARS, dns_resolver: DNSResolver | None = None,
     triage_client: TriageClient | None = None, broad_recall: bool | None = None, max_triage_leads: int | None = None,
+    now: datetime | None = None,
 ) -> ExtractionResult:
     budget = effective_extraction_limit(profile, max_extractions)
     triage_cap = (0 if budget == 0 else max(0, int(profile.jev.max_triage_leads if max_triage_leads is None else max_triage_leads))) if triage_client is not None else None
@@ -444,8 +456,9 @@ def run_extraction_pipeline(
         leads, profile, ledger_path=ledger_path, ledger=ledger, legacy_seen_path=legacy_seen_path,
         suppressed_urls=suppressed_urls, max_extractions=budget,
         broad_recall=profile.jev.broad_recall if broad_recall is None else broad_recall, shortlist_limit=triage_cap,
+        now=now,
     )
-    ledger_states = load_ledger_states(ledger_path=ledger_path, ledger=ledger, legacy_seen_path=legacy_seen_path) if any((ledger_path, ledger is not None, legacy_seen_path)) else {}
+    ledger_states = load_ledger_states(ledger_path=ledger_path, ledger=ledger, legacy_seen_path=legacy_seen_path, include_rejected=True) if any((ledger_path, ledger is not None, legacy_seen_path)) else {}
     fetch_kw: dict[str, Any] = dict(
         http_client=http_client, timeout=timeout, max_page_chars=max_page_chars,
         max_response_bytes=max_response_bytes, max_prompt_text_chars=max_prompt_text_chars,

@@ -19,13 +19,21 @@ from job_crawler.sources._utils import (
 GREENHOUSE_API_URL_TMPL = "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
 
 
+_PLACEHOLDER_LOCATIONS = frozenset({"n/a", "na", "location", "none", "tbd", "unknown", "-"})
+
+
+def _clean_location(raw: object) -> str:
+    val = clean_text(raw)
+    return "" if val.lower() in _PLACEHOLDER_LOCATIONS else val
+
+
 def _extract_location(job: dict[str, Any]) -> str:
     loc = job.get("location")
-    if name := clean_text(loc.get("name") if isinstance(loc, dict) else loc if isinstance(loc, str) else ""):
+    if name := _clean_location(loc.get("name") if isinstance(loc, dict) else loc if isinstance(loc, str) else ""):
         return name
     if isinstance(offices := job.get("offices"), list):
         parts = list(dict.fromkeys(
-            p for o in offices if isinstance(o, dict) and (p := clean_text(o.get("location") or o.get("name")))
+            p for o in offices if isinstance(o, dict) and (p := _clean_location(o.get("location") or o.get("name")))
         ))
         return "; ".join(parts)
     return ""
@@ -42,7 +50,7 @@ def _parse_greenhouse_job(job: dict[str, Any], board: BoardTarget, profile: Cand
     return RawLead(
         title=title, company=clean_text(board.company or job.get("company_name") or board.slug),
         location=loc,
-        country=infer_country(loc, default_country=board.default_country, preferred_countries=profile.all_target_countries()),
+        country=infer_country(loc, default_country=board.default_country if loc else None, preferred_countries=profile.all_target_countries()),
         url=strip_tracking_params(raw_url), source_id=f"greenhouse:{board.slug}",
         description=desc or None, posted_at=posted.isoformat() if posted else None,
         needs_page_fetch=not bool(desc), evidence_verified=False,

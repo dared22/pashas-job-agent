@@ -607,3 +607,42 @@ def test_lever_malformed_lists_and_timestamp_and_brave_query_order() -> None:
     assert lead is not None and lead.posted_at is not None and lead.posted_at.startswith("2286-")
     finn_ts = _parse_finn_timestamp(100_000_000_000)
     assert finn_ts is not None and finn_ts.year == 1973
+
+
+def test_infer_country_recognizes_non_eu_hubs_and_us_remote_patterns() -> None:
+    cases = (
+        ("Bengaluru", "IN"), ("Bangalore", "IN"), ("Bengaluru, India", "IN"), ("Mumbai, India", "IN"),
+        ("Shanghai, China", "CN"), ("Tokyo, Japan", "JP"), ("Tokyo", "JP"), ("Seoul, South Korea", "KR"),
+        ("Mexico City", "MX"), ("Sao Paulo", "BR"), ("Taipei, Taiwan", "TW"), ("Auckland, New Zealand", "NZ"),
+        ("Bucharest", "RO"), ("Ontario, CAN", "CA"), ("Lubbock, Texas", "US"),
+        ("US-Remote", "US"), ("US Remote", "US"), ("Remote US", "US"), ("Remote in the US", "US"),
+        ("US-SF-HQ", "US"), ("US-SF, US-NY, US-Remote", "US"), ("AMER", "US"),
+    )
+    for loc, expected in cases:
+        assert infer_country(loc, default_country="IE") == expected, loc
+
+
+def test_greenhouse_placeholder_location_falls_back_to_offices_or_none() -> None:
+    payload = {"jobs": [
+        {"id": 1, "title": "ML Intern", "absolute_url": "https://boards.greenhouse.io/acme/jobs/1", "location": {"name": "N/A"}, "offices": [{"name": "Dublin, Ireland"}], "content": "<p>Python</p>"},
+        {"id": 2, "title": "ML Intern 2", "absolute_url": "https://boards.greenhouse.io/acme/jobs/2", "location": {"name": "N/A"}, "offices": [], "content": "<p>Python</p>"},
+        {"id": 3, "title": "ML Intern 3", "absolute_url": "https://boards.greenhouse.io/acme/jobs/3", "location": {"name": "LOCATION"}, "content": "<p>Python</p>"},
+    ]}
+    cfg = ATSBoardsConfig(enabled=True, boards=(BoardTarget(slug="acme", company="Acme", default_country="IE"),))
+    with make_http_client(lambda _r: json_response(payload)) as client:
+        leads, _ = GreenhouseAdapter(cfg, client=client).fetch(_sample_profile())
+    assert (leads[0].location, leads[0].country) == ("Dublin, Ireland", "IE")
+    assert (leads[1].location, leads[1].country) == ("", None)
+    assert (leads[2].location, leads[2].country) == ("", None)
+
+
+def test_build_finn_queries_deprioritizes_verbose_search_queries() -> None:
+    profile = CandidateProfile(
+        tracks=(TrackConfig(
+            id="ts", name="Time Series",
+            title_keywords=("machine learning engineer", "data scientist"),
+            search_queries=("time series forecasting research intern Norway", "foundation models machine learning research internship"),
+        ),),
+    )
+    queries = build_finn_queries(profile, FinnSourceConfig(enabled=True, max_queries_per_run=2))
+    assert queries == ["machine learning engineer", "data scientist"]
