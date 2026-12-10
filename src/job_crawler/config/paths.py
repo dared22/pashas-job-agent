@@ -31,6 +31,10 @@ class AppPaths:
     @property
     def sources_path(self) -> Path: return self.config_dir / "sources.yaml"
     @property
+    def dossier_path(self) -> Path: return self.config_dir / "dossier.yaml"
+    @property
+    def templates_dir(self) -> Path: return self.config_dir / "templates"
+    @property
     def config_env_path(self) -> Path: return self.config_dir / ".env"
     @property
     def ledger_path(self) -> Path: return self.state_dir / "jobs.json"
@@ -44,6 +48,12 @@ class AppPaths:
     def last_digest_path(self) -> Path: return self.state_dir / "last_digest.txt"
     @property
     def linkedin_staging_path(self) -> Path: return self.state_dir / "linkedin_candidates.json"
+    @property
+    def postings_dir(self) -> Path: return self.state_dir / "postings"
+    @property
+    def packets_dir(self) -> Path: return self.state_dir / "packets"
+    @property
+    def applications_path(self) -> Path: return self.state_dir / "applications.json"
 
     def ensure_dirs(self) -> None:
         self.config_dir.mkdir(parents=True, exist_ok=True)
