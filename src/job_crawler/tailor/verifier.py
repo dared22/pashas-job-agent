@@ -1,0 +1,552 @@
+"""Deterministic truthfulness, provenance, and anti-slop verification gate."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+
+from job_crawler.documents.ats_check import _build_synonym_lookup, _canonical_keyword
+from job_crawler.documents.models import RenderCVData
+from job_crawler.models.application import PostingSnapshot
+from job_crawler.models.dossier import CandidateDossier, ExperienceEntry, ProjectEntry, VerifiedBullet
+from job_crawler.models.tailor import (
+    TailoredCVPlan,
+    TailoredCoverLetter,
+    VerificationIssue,
+    VerificationReport,
+)
+
+# Captures currency-prefixed numbers, percentages, multipliers, unit-suffixed numbers, years, and plain numbers.
+_NUMERIC_TOKEN_RE = re.compile(
+    r"(?<!\w)"
+    r"(?:(?:NOK|EUR|USD|GBP|SEK|DKK|CHF)\s*|[€$£])?"
+    r"\d+(?:[.,]\d+)*"
+    r"(?:\s*(?:%|x|×|k|K|M|B|ms|s|GB|TB|MB|KB|kr|NOK|EUR|USD|\+))?"
+    r"(?!\w)",
+    re.IGNORECASE,
+)
+
+_WORD_RE = re.compile(r"[a-z0-9][a-z0-9+#.-]*", re.IGNORECASE)
+_STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "as", "at", "by", "for", "from", "in", "into",
+        "of", "on", "or", "the", "to", "with", "via", "using", "across",
+    }
+)
+
+_DEFAULT_CLICHES: tuple[str, ...] = (
+    "spearheaded",
+    "orchestrated",
+    "synergies",
+    "synergy",
+    "leveraged",
+    "cutting-edge",
+    "results-driven",
+    "passionate self-starter",
+    "delve",
+    "testament to",
+    "dynamic landscape",
+    "pivotal",
+    "tapestry",
+    "revolutionized",
+    "game-changer",
+    "thought leader",
+    "hit the ground running",
+)
+
+_CONTRAST_SLOP_RE = re.compile(
+    r"\bnot\s+(?:just|only|merely)\b[^.!?\n]{1,120}\bbut(?:\s+also)?\b",
+    re.IGNORECASE,
+)
+
+_BOLD_LEAD_BULLET_RE = re.compile(r"^\s*\*\*[^*\n]{1,40}:?\*\*\s*")
+
+_CANNED_COVER_LETTER_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "canned opener",
+        re.compile(r"\bi am writing to express my (?:keen |strong |sincere )?interest\b", re.IGNORECASE),
+    ),
+    (
+        "canned opener",
+        re.compile(r"\bi am (?:thrilled|excited|delighted) to (?:apply|submit my application)\b", re.IGNORECASE),
+    ),
+    (
+        "canned closer",
+        re.compile(r"\boverall,\s+my unique blend\b", re.IGNORECASE),
+    ),
+    (
+        "canned closer",
+        re.compile(r"\bi believe my unique combination of\b", re.IGNORECASE),
+    ),
+    (
+        "canned closer",
+        re.compile(r"\bi would be thrilled to bring my passion\b", re.IGNORECASE),
+    ),
+)
+
+_SAFE_PROSE_NUMBERS = frozenset({"1", "2", "3"})
+_MAX_EM_DASHES = 2
+
+
+def _normalize_numeric_token(raw: str) -> str:
+    cleaned = re.sub(r"\s+", "", raw.strip()).replace(",", "").replace("×", "x")
+    return cleaned.casefold()
+
+
+def _extract_numeric_tokens(text: str) -> set[str]:
+    return {_normalize_numeric_token(m.group(0)) for m in _NUMERIC_TOKEN_RE.finditer(text) if m.group(0).strip()}
+
+
+def _content_words(text: str) -> set[str]:
+    return {
+        tok.casefold().strip(".,;:-")
+        for tok in _WORD_RE.findall(text)
+        if len(tok) >= 2 and tok.casefold() not in _STOPWORDS
+    }
+
+
+def _collect_dossier_numeric_tokens(dossier: CandidateDossier) -> set[str]:
+    tokens: set[str] = set()
+    texts: list[str] = [
+        dossier.profile_summary,
+        *dossier.additional,
+        dossier.qa_bank.earliest_start,
+        dossier.qa_bank.graduation_date,
+        dossier.qa_bank.salary_expectation,
+        dossier.qa_bank.notice_period,
+    ]
+    for exp in dossier.experiences:
+        texts.extend((exp.role, exp.organization, exp.start_date, exp.end_date))
+        for b in exp.bullets:
+            texts.append(b.text)
+            texts.extend(b.metrics)
+    for proj in dossier.projects:
+        texts.extend((proj.name, proj.tagline, proj.start_date, proj.end_date))
+        for b in proj.bullets:
+            texts.append(b.text)
+            texts.extend(b.metrics)
+    for edu in dossier.education:
+        texts.extend((edu.degree, edu.institution, edu.start_date, edu.end_date, edu.gpa, edu.thesis, *edu.highlights))
+    for pub in dossier.publications:
+        texts.extend((pub.title, pub.venue, pub.date))
+    for text in texts:
+        if text:
+            tokens.update(_extract_numeric_tokens(text))
+    return tokens
+
+
+def _bullet_parent_map(dossier: CandidateDossier) -> dict[str, tuple[VerifiedBullet, ExperienceEntry | ProjectEntry]]:
+    mapping: dict[str, tuple[VerifiedBullet, ExperienceEntry | ProjectEntry]] = {}
+    for entry in (*dossier.experiences, *dossier.projects):
+        for bullet in entry.bullets:
+            mapping[bullet.id] = (bullet, entry)
+    return mapping
+
+
+def _allowed_tokens_for_bullet(bullet: VerifiedBullet, parent: ExperienceEntry | ProjectEntry) -> set[str]:
+    parts: list[str] = [bullet.text, *bullet.metrics, parent.start_date, parent.end_date]
+    if isinstance(parent, ExperienceEntry):
+        parts.extend((parent.role, parent.organization))
+    else:
+        parts.extend((parent.name, parent.tagline))
+    tokens: set[str] = set()
+    for part in parts:
+        if part:
+            tokens.update(_extract_numeric_tokens(part))
+    return tokens
+
+
+def _allowed_skill_keys(dossier: CandidateDossier) -> set[str]:
+    synonym_lookup = _build_synonym_lookup(dossier.alias_map())
+    allowed: set[str] = set()
+
+    def _add_with_synonyms(term: str) -> None:
+        key = _canonical_keyword(term)
+        if not key:
+            return
+        allowed.add(key)
+        allowed.update(synonym_lookup.get(key, ()))
+
+    for skill in dossier.all_skills():
+        _add_with_synonyms(skill)
+    for canonical, aliases in dossier.alias_map().items():
+        _add_with_synonyms(canonical)
+        for alias in aliases:
+            _add_with_synonyms(alias)
+    return allowed
+
+
+def _compile_phrase_patterns(phrases: Iterable[str]) -> tuple[tuple[str, re.Pattern[str]], ...]:
+    patterns: list[tuple[str, re.Pattern[str]]] = []
+    seen: set[str] = set()
+    for raw in phrases:
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        escaped = re.escape(cleaned).replace(r"\ ", r"\s+")
+        patterns.append((cleaned, re.compile(rf"(?<!\w){escaped}(?!\w)", re.IGNORECASE)))
+    return tuple(patterns)
+
+
+def _lint_ai_tells(
+    text: str,
+    location: str,
+    phrase_patterns: tuple[tuple[str, re.Pattern[str]], ...],
+    issues: list[VerificationIssue],
+    *,
+    check_bold_lead: bool = False,
+    check_canned_letter: bool = False,
+) -> None:
+    if not text.strip():
+        return
+
+    for phrase, pattern in phrase_patterns:
+        if pattern.search(text):
+            issues.append(
+                VerificationIssue(
+                    category="ai_slop",
+                    location=location,
+                    detail=f"Blocked cliché or banned phrase detected: {phrase!r}.",
+                    severity="error",
+                )
+            )
+
+    if match := _CONTRAST_SLOP_RE.search(text):
+        issues.append(
+            VerificationIssue(
+                category="ai_slop",
+                location=location,
+                detail=f"AI contrast-slop pattern detected: {match.group(0)!r}.",
+                severity="error",
+            )
+        )
+
+    if check_bold_lead and _BOLD_LEAD_BULLET_RE.search(text):
+        issues.append(
+            VerificationIssue(
+                category="ai_slop",
+                location=location,
+                detail="Bold-lead bullet prefix (e.g. '**Impact:**') is disallowed.",
+                severity="error",
+            )
+        )
+
+    if check_canned_letter:
+        for label, pattern in _CANNED_COVER_LETTER_RES:
+            if match := pattern.search(text):
+                issues.append(
+                    VerificationIssue(
+                        category="ai_slop",
+                        location=location,
+                        detail=f"Canned cover-letter {label} detected: {match.group(0)!r}.",
+                        severity="error",
+                    )
+                )
+
+
+def verify_tailored_content(
+    dossier: CandidateDossier,
+    plan: TailoredCVPlan,
+    cv_data: RenderCVData,
+    cover_letter: TailoredCoverLetter | None = None,
+    *,
+    snapshot: PostingSnapshot | None = None,
+) -> VerificationReport:
+    """Run deterministic truthfulness, provenance, edit-guard, and anti-slop checks."""
+    issues: list[VerificationIssue] = []
+
+    bullet_parents = _bullet_parent_map(dossier)
+    dossier_numbers = _collect_dossier_numeric_tokens(dossier)
+    allowed_skills = _allowed_skill_keys(dossier)
+    phrase_patterns = _compile_phrase_patterns((*_DEFAULT_CLICHES, *dossier.style.banned_phrases))
+
+    # 1. Entity & structural provenance locks on plan IDs and rendered identity
+    valid_exp_ids = {e.id for e in dossier.experiences}
+    for eid in plan.experience_ids:
+        if eid not in valid_exp_ids:
+            issues.append(
+                VerificationIssue(
+                    category="entity_lock",
+                    location=f"plan.experience_ids[{eid}]",
+                    detail=f"Unknown experience_id not present in dossier: {eid!r}.",
+                )
+            )
+
+    valid_proj_ids = {p.id for p in dossier.projects}
+    for pid in plan.project_ids:
+        if pid not in valid_proj_ids:
+            issues.append(
+                VerificationIssue(
+                    category="entity_lock",
+                    location=f"plan.project_ids[{pid}]",
+                    detail=f"Unknown project_id not present in dossier: {pid!r}.",
+                )
+            )
+
+    valid_pub_ids = {p.id for p in dossier.publications}
+    for pub_id in plan.publication_ids:
+        if pub_id not in valid_pub_ids:
+            issues.append(
+                VerificationIssue(
+                    category="entity_lock",
+                    location=f"plan.publication_ids[{pub_id}]",
+                    detail=f"Unknown publication_id not present in dossier: {pub_id!r}.",
+                )
+            )
+
+    if cv_data.name != dossier.identity.name:
+        issues.append(
+            VerificationIssue(
+                category="entity_lock",
+                location="cv_data.name",
+                detail=f"Rendered CV name {cv_data.name!r} does not match dossier identity {dossier.identity.name!r}.",
+            )
+        )
+    if cv_data.email != dossier.identity.email:
+        issues.append(
+            VerificationIssue(
+                category="entity_lock",
+                location="cv_data.email",
+                detail=f"Rendered CV email {cv_data.email!r} does not match dossier identity {dossier.identity.email!r}.",
+            )
+        )
+
+    valid_exp_triples = {(e.organization, e.role) for e in dossier.experiences}
+    for idx, exp in enumerate(cv_data.experiences):
+        if (exp.organization, exp.role) not in valid_exp_triples:
+            issues.append(
+                VerificationIssue(
+                    category="entity_lock",
+                    location=f"cv_data.experiences[{idx}]",
+                    detail=f"Experience ({exp.role!r} at {exp.organization!r}) does not match any verified dossier entry.",
+                )
+            )
+
+    valid_edu_pairs = {(e.institution, e.degree) for e in dossier.education}
+    for idx, edu in enumerate(cv_data.education):
+        if (edu.institution, edu.degree) not in valid_edu_pairs:
+            issues.append(
+                VerificationIssue(
+                    category="entity_lock",
+                    location=f"cv_data.education[{idx}]",
+                    detail=f"Education ({edu.degree!r} at {edu.institution!r}) does not match any verified dossier entry.",
+                )
+            )
+
+    valid_proj_names = {p.name for p in dossier.projects}
+    for idx, proj in enumerate(cv_data.projects):
+        if proj.name not in valid_proj_names:
+            issues.append(
+                VerificationIssue(
+                    category="entity_lock",
+                    location=f"cv_data.projects[{idx}]",
+                    detail=f"Project {proj.name!r} does not match any verified dossier entry.",
+                )
+            )
+
+    valid_pub_titles = {p.title for p in dossier.publications}
+    for idx, pub in enumerate(cv_data.publications):
+        if pub.title not in valid_pub_titles:
+            issues.append(
+                VerificationIssue(
+                    category="entity_lock",
+                    location=f"cv_data.publications[{idx}]",
+                    detail=f"Publication {pub.title!r} does not match any verified dossier entry.",
+                )
+            )
+
+    # 2. Profile summary numeric lock + anti-slop
+    if plan.profile_summary:
+        for tok in sorted(_extract_numeric_tokens(plan.profile_summary) - dossier_numbers):
+            issues.append(
+                VerificationIssue(
+                    category="numeric_lock",
+                    location="cv.profile_summary",
+                    detail=f"Unverified numeric token {tok!r} in profile_summary not found in dossier.",
+                )
+            )
+        _lint_ai_tells(plan.profile_summary, "cv.profile_summary", phrase_patterns, issues)
+
+    # 3. Bullet edits: entity lock, duplicate check, numeric lock, edit-distance guard, anti-slop
+    seen_edit_ids: set[str] = set()
+    for edit in plan.bullet_edits:
+        if edit.bullet_id in seen_edit_ids:
+            issues.append(
+                VerificationIssue(
+                    category="structure",
+                    location=f"cv.bullet[{edit.bullet_id}]",
+                    detail=f"Duplicate bullet edit for bullet_id {edit.bullet_id!r}.",
+                )
+            )
+            continue
+        seen_edit_ids.add(edit.bullet_id)
+
+        entry_pair = bullet_parents.get(edit.bullet_id)
+        if entry_pair is None:
+            issues.append(
+                VerificationIssue(
+                    category="entity_lock",
+                    location=f"cv.bullet[{edit.bullet_id}]",
+                    detail=f"Bullet edit references unknown bullet_id {edit.bullet_id!r}.",
+                )
+            )
+            continue
+
+        source_bullet, parent_entry = entry_pair
+        allowed_nums = _allowed_tokens_for_bullet(source_bullet, parent_entry)
+        invented_nums = sorted(_extract_numeric_tokens(edit.text) - allowed_nums)
+        for tok in invented_nums:
+            issues.append(
+                VerificationIssue(
+                    category="numeric_lock",
+                    location=f"cv.bullet[{edit.bullet_id}]",
+                    detail=f"Invented or altered numeric token {tok!r} not present in source bullet {edit.bullet_id!r}.",
+                )
+            )
+
+        # Edit-distance / token-overlap guard
+        src_words = _content_words(source_bullet.text)
+        edit_words = _content_words(edit.text)
+        if src_words and edit_words:
+            overlap = len(src_words & edit_words)
+            recall = overlap / len(src_words)
+            jaccard = overlap / len(src_words | edit_words)
+            if recall < 0.35 or jaccard < 0.25:
+                issues.append(
+                    VerificationIssue(
+                        category="edit_guard",
+                        location=f"cv.bullet[{edit.bullet_id}]",
+                        detail=(
+                            f"Extreme rewrite of source bullet {edit.bullet_id!r} "
+                            f"(token recall={recall:.2f}, jaccard={jaccard:.2f}); keep edits surgical."
+                        ),
+                        severity="error",
+                    )
+                )
+            elif recall < 0.55 or jaccard < 0.40:
+                issues.append(
+                    VerificationIssue(
+                        category="edit_guard",
+                        location=f"cv.bullet[{edit.bullet_id}]",
+                        detail=(
+                            f"Heavy rewrite of source bullet {edit.bullet_id!r} "
+                            f"(token recall={recall:.2f}, jaccard={jaccard:.2f}); prefer minimal edits."
+                        ),
+                        severity="warning",
+                    )
+                )
+
+        _lint_ai_tells(
+            edit.text,
+            f"cv.bullet[{edit.bullet_id}]",
+            phrase_patterns,
+            issues,
+            check_bold_lead=True,
+        )
+
+    # 4. Skill provenance lock
+    for group in plan.skill_groups:
+        for item in group.items:
+            if _canonical_keyword(item) not in allowed_skills:
+                issues.append(
+                    VerificationIssue(
+                        category="skill_lock",
+                        location=f"cv.skill_groups[{group.category}]",
+                        detail=f"Skill {item!r} is not present in dossier.all_skills() or dossier.alias_map().",
+                    )
+                )
+
+    # 5. CV-wide em-dash overuse check (profile_summary + all rendered bullets)
+    cv_em_dash_text = "\n".join(
+        [
+            cv_data.profile_summary,
+            *(b.text for exp in cv_data.experiences for b in exp.bullets),
+            *(b.text for proj in cv_data.projects for b in proj.bullets),
+        ]
+    )
+    cv_em_dashes = cv_em_dash_text.count("\u2014")
+    if cv_em_dashes > _MAX_EM_DASHES:
+        issues.append(
+            VerificationIssue(
+                category="ai_slop",
+                location="cv",
+                detail=f"Em-dash overuse in CV ({cv_em_dashes} em-dashes; max {_MAX_EM_DASHES}).",
+                severity="error",
+            )
+        )
+
+    # 6. Cover letter verification (numeric lock, structure, anti-slop, em-dash overuse)
+    if cover_letter is not None:
+        if not cover_letter.paragraphs:
+            issues.append(
+                VerificationIssue(
+                    category="structure",
+                    location="cover_letter",
+                    detail="Cover letter must contain at least one non-empty paragraph.",
+                    severity="error",
+                )
+            )
+        else:
+            allowed_letter_nums = set(dossier_numbers) | _SAFE_PROSE_NUMBERS
+            if snapshot is not None:
+                for snap_text in (
+                    snapshot.title,
+                    snapshot.company,
+                    snapshot.description,
+                    snapshot.requirements,
+                    snapshot.compensation or "",
+                    snapshot.deadline or "",
+                ):
+                    if snap_text:
+                        allowed_letter_nums.update(_extract_numeric_tokens(snap_text))
+
+            for idx, para in enumerate(cover_letter.paragraphs):
+                loc = f"cover_letter.paragraphs[{idx}]"
+                for tok in sorted(_extract_numeric_tokens(para) - allowed_letter_nums):
+                    issues.append(
+                        VerificationIssue(
+                            category="numeric_lock",
+                            location=loc,
+                            detail=f"Unverified numeric token {tok!r} in cover letter not found in dossier or posting.",
+                        )
+                    )
+                _lint_ai_tells(
+                    para,
+                    loc,
+                    phrase_patterns,
+                    issues,
+                    check_canned_letter=True,
+                )
+
+            letter_full = "\n".join((cover_letter.salutation, *cover_letter.paragraphs, cover_letter.sign_off))
+            letter_em_dashes = letter_full.count("\u2014")
+            if letter_em_dashes > _MAX_EM_DASHES:
+                issues.append(
+                    VerificationIssue(
+                        category="ai_slop",
+                        location="cover_letter",
+                        detail=f"Em-dash overuse in cover letter ({letter_em_dashes} em-dashes; max {_MAX_EM_DASHES}).",
+                        severity="error",
+                    )
+                )
+
+            word_count = len(re.findall(r"\b\w+\b", " ".join(cover_letter.paragraphs)))
+            if word_count < 120 or word_count > 480:
+                issues.append(
+                    VerificationIssue(
+                        category="structure",
+                        location="cover_letter",
+                        detail=f"Cover letter body word count ({word_count}) is outside the recommended 120-480 word range.",
+                        severity="warning",
+                    )
+                )
+
+    passed = not any(issue.severity == "error" for issue in issues)
+    return VerificationReport(passed=passed, issues=tuple(issues))
+
+
+__all__ = ["verify_tailored_content"]
