@@ -10,11 +10,16 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import typer
 from pydantic import ValidationError
 
 from job_crawler._common import atomic_write_text
+from job_crawler.apply import (
+    AssistedApplyResult, CopyClipboardFn, OpenBrowserFn, RevealFolderFn, run_assisted_apply,
+)
 from job_crawler.cli.app import (
-    CLIContext, CLIServices, DeliverOptions, InitOptions, InitResult, RunOptions, RunResult,
+    ApplyOptions, CLIContext, CLIServices, DeliverOptions, DossierInitOptions, DossierInitResult,
+    InitOptions, InitResult, RunOptions, RunResult, TailorItemResult, TailorOptions,
     _redact_secrets, _sanitize_artifact,
 )
 from job_crawler.cli.components import DoctorCheck, render_job_cards
@@ -27,6 +32,9 @@ from job_crawler.delivery import (
     build_delivery_record, install_httpx_token_redaction,
 )
 from job_crawler.delivery.store import _fsync_directory, _interprocess_lock
+from job_crawler.dossier import (
+    bootstrap_dossier_from_cv, load_dossier, save_dossier, validate_dossier,
+)
 from job_crawler.extraction import run_extraction_pipeline
 from job_crawler.llm import OpenAICompatClient, OpenRouterJevClient
 from job_crawler.llm.openai_client import _resolve_effective_base_url, _validate_and_split_base_url
@@ -35,9 +43,16 @@ from job_crawler.models.job import LedgerRecord
 from job_crawler.models.llm import LLMClient, TriageClient
 from job_crawler.models.profile import CandidateProfile
 from job_crawler.models.source import SourcesConfig
-from job_crawler.onboarding import run_onboarding_wizard
+from job_crawler.onboarding import (
+    DisclosureDeclinedError, build_privacy_disclosure, display_privacy_disclosure,
+    extract_cv, prepare_cv_text_for_llm, run_onboarding_wizard,
+)
 from job_crawler.pipeline import load_ledger, run_pipeline, save_ledger, validate_digest
+from job_crawler.pipeline.postings import list_posting_snapshots, load_posting_snapshot
 from job_crawler.sources import BINDELEDDET_API_URL, FINN_SEARCH_URL, discover_leads, parse_finn_search_html
+from job_crawler.tailor.critic import build_critic_client
+from job_crawler.tailor.pipeline import tailor_application_packet
+from job_crawler.tracker.store import ApplicationStore
 
 LLMClientFactory = Callable[[SecretsConfig], LLMClient]
 TriageClientFactory = Callable[[SecretsConfig, CandidateProfile], TriageClient | None]
@@ -54,11 +69,15 @@ class RuntimeFactories:
     """Injectable runtime factories for LLM, Jev triage, HTTP, Telegram, and clock dependencies."""
     llm_client_factory: LLMClientFactory = lambda secrets: OpenAICompatClient.from_secrets(secrets)
     triage_client_factory: TriageClientFactory = lambda secrets, profile: OpenRouterJevClient.from_secrets(secrets, profile_model=profile.jev.model) if secrets.has_jev else None
+    critic_client_factory: LLMClientFactory = lambda secrets: build_critic_client(secrets)
     discovery_http_client_factory: HTTPClientFactory = lambda: None
     extraction_http_client_factory: HTTPClientFactory = lambda: None
     telegram_channel_factory: TelegramChannelFactory = lambda secrets, store: TelegramDeliveryChannel.from_secrets(secrets, store=store)
     network_http_client_factory: Callable[[], httpx.Client] = lambda: httpx.Client(timeout=10.0, follow_redirects=False)
     jev_probe_transport_factory: Callable[[], httpx.BaseTransport | None] = lambda: None
+    open_browser_fn: OpenBrowserFn | None = None
+    reveal_folder_fn: RevealFolderFn | None = None
+    copy_clipboard_fn: CopyClipboardFn | None = None
     now_fn: NowFactory = lambda: datetime.now(timezone.utc)
 
 
@@ -302,6 +321,7 @@ def _handle_run(cli_ctx: CLIContext, options: RunOptions, factories: RuntimeFact
             pipe_res = run_pipeline(
                 extraction.candidates, attempts, profile, ledger, now=now,
                 strict_coverage=options.strict_coverage, commit_ledger=True, selected_status="pending_delivery",
+                postings_dir=cli_ctx.paths.postings_dir,
             )
             artifact = pipe_res.artifact
             safe_msg = _redact_secrets(artifact.message, cli_ctx.secrets)
@@ -473,6 +493,146 @@ def _handle_doctor_network(
     return checks
 
 
+def _handle_dossier_init(
+    cli_ctx: CLIContext, options: DossierInitOptions, factories: RuntimeFactories,
+) -> DossierInitResult:
+    if cli_ctx.paths.dossier_path.exists() and not options.yes:
+        try:
+            overwrite = typer.confirm(
+                f"{cli_ctx.paths.dossier_path} already exists. Overwrite?",
+                default=False,
+            )
+        except (typer.Abort, EOFError):
+            overwrite = False
+        if not overwrite:
+            raise ValueError(
+                f"Refusing to overwrite existing {cli_ctx.paths.dossier_path}. Pass --yes to overwrite."
+            )
+
+    extracted = extract_cv(options.cv_path)
+    bounded, truncated = prepare_cv_text_for_llm(extracted.text)
+    llm_client = factories.llm_client_factory(cli_ctx.secrets)
+    try:
+        disclosure = build_privacy_disclosure(
+            extracted, llm_client, sent_char_count=len(bounded), truncated=truncated,
+        )
+        display_privacy_disclosure(disclosure, console=cli_ctx.console, plain=cli_ctx.plain)
+        if not options.accept_disclosure:
+            try:
+                confirmed = typer.confirm(
+                    "Send extracted CV text to the configured LLM to build dossier.yaml?",
+                    default=False,
+                )
+            except (typer.Abort, EOFError):
+                confirmed = False
+            if not confirmed:
+                raise DisclosureDeclinedError(
+                    "Pre-LLM privacy disclosure declined. Pass --accept-disclosure to confirm non-interactively."
+                )
+        dossier = bootstrap_dossier_from_cv(options.cv_path, llm_client)
+    finally:
+        _close_if_closable(llm_client)
+
+    saved_path = save_dossier(dossier, cli_ctx.paths.dossier_path)
+    validation = validate_dossier(dossier)
+    return DossierInitResult(dossier=dossier, dossier_path=saved_path, validation=validation)
+
+
+def _read_true_gaps(ats_report_path: Path) -> tuple[str, ...]:
+    if not ats_report_path.is_file():
+        return ()
+    try:
+        payload = json.loads(ats_report_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return ()
+    if not isinstance(payload, dict):
+        return ()
+    match_report = payload.get("match_report")
+    if not isinstance(match_report, dict):
+        return ()
+    raw_gaps = match_report.get("true_gaps")
+    if not isinstance(raw_gaps, list):
+        return ()
+    return tuple(str(g).strip() for g in raw_gaps if isinstance(g, str) and g.strip())
+
+
+def _handle_tailor(
+    cli_ctx: CLIContext, options: TailorOptions, factories: RuntimeFactories,
+) -> list[TailorItemResult]:
+    dossier = load_dossier(cli_ctx.paths.dossier_path)
+    if options.job_id is not None:
+        snap = load_posting_snapshot(options.job_id, cli_ctx.paths.postings_dir)
+        if snap is None:
+            raise ValueError(
+                f"No cached posting snapshot found for job_id {options.job_id!r} in {cli_ctx.paths.postings_dir}."
+            )
+        targets = [snap]
+    else:
+        snapshots = list_posting_snapshots(cli_ctx.paths.postings_dir)
+        if not snapshots:
+            raise ValueError(
+                f"No cached posting snapshots found in {cli_ctx.paths.postings_dir}. Run `job-crawler run` first."
+            )
+        snapshots.sort(
+            key=lambda s: (s.score if s.score is not None else -1, s.saved_at, s.job_id),
+            reverse=True,
+        )
+        limit = options.top if options.top is not None else 1
+        targets = snapshots[:limit]
+
+    now = factories.now_fn()
+    store = ApplicationStore(cli_ctx.paths.applications_path)
+    llm_client = factories.llm_client_factory(cli_ctx.secrets)
+    critic_client = None if options.no_critic else factories.critic_client_factory(cli_ctx.secrets)
+    results: list[TailorItemResult] = []
+    try:
+        for snap in targets:
+            packet = tailor_application_packet(
+                dossier,
+                snap,
+                llm_client,
+                output_root=cli_ctx.paths.packets_dir,
+                critic_client=critic_client,
+                tracker_store=store,
+                max_rounds=options.max_rounds,
+                enable_critic=not options.no_critic,
+                now=now,
+            )
+            results.append(
+                TailorItemResult(
+                    snapshot=snap,
+                    packet=packet,
+                    true_gaps=_read_true_gaps(packet.ats_report_path),
+                )
+            )
+    finally:
+        _close_if_closable(critic_client)
+        _close_if_closable(llm_client)
+    return results
+
+
+def _handle_apply(
+    cli_ctx: CLIContext, options: ApplyOptions, factories: RuntimeFactories,
+) -> AssistedApplyResult:
+    store = ApplicationStore(cli_ctx.paths.applications_path)
+    record = store.get(options.job_id)
+    if record is None:
+        raise KeyError(f"No tracked application found for job_id {options.job_id!r}.")
+    snap = load_posting_snapshot(record.job_id, cli_ctx.paths.postings_dir)
+    effective_url = snap.apply_url if (snap is not None and snap.apply_url) else record.url
+    return run_assisted_apply(
+        record,
+        store=store,
+        apply_url=effective_url,
+        open_browser_fn=factories.open_browser_fn,
+        reveal_folder_fn=factories.reveal_folder_fn,
+        copy_clipboard_fn=factories.copy_clipboard_fn,
+        mark_submitted=options.mark_submitted,
+        dry_run=options.dry_run,
+        now=factories.now_fn(),
+    )
+
+
 def build_default_services(factories: RuntimeFactories | None = None) -> CLIServices:
     """Build the default CLIServices container wired to real Stage 2 modules."""
     resolved = factories or RuntimeFactories()
@@ -481,6 +641,9 @@ def build_default_services(factories: RuntimeFactories | None = None) -> CLIServ
         run_handler=lambda ctx, opts: _handle_run(ctx, opts, resolved),
         deliver_handler=lambda ctx, opts: _handle_deliver(ctx, opts, resolved),
         doctor_network_checker=lambda ctx, prof, srcs: _handle_doctor_network(ctx, prof, srcs, resolved),
+        dossier_init_handler=lambda ctx, opts: _handle_dossier_init(ctx, opts, resolved),
+        tailor_handler=lambda ctx, opts: _handle_tailor(ctx, opts, resolved),
+        apply_handler=lambda ctx, opts: _handle_apply(ctx, opts, resolved),
     )
 
 
