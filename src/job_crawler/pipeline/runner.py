@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal
+
+from pydantic import ValidationError
 
 from job_crawler._common import ensure_utc
 from job_crawler.models.job import DigestArtifact, SelectedJob, VerifiedCandidate
@@ -24,10 +28,20 @@ from job_crawler.pipeline.normalize import (
     legacy_content_hashes,
     normalize_job_country,
 )
+from job_crawler.pipeline.postings import (
+    _DIRECT_ATS_PLATFORMS,
+    _has_routing_info,
+    _platform_for_url,
+    _validate_http_url,
+    reconcile_or_backfill_snapshot,
+    save_posting_snapshot,
+    snapshot_from_candidate,
+)
 from job_crawler.pipeline.render import render_digest, validate_digest
 from job_crawler.pipeline.scoring import score_job
 from job_crawler.pipeline.selection import select_diverse
 
+_LOGGER = logging.getLogger(__name__)
 _VALID_SOURCE_STATUSES = frozenset({"ok", "nothing_new", "blocked", "stale", "error", "skipped"})
 
 
@@ -189,6 +203,146 @@ def _to_source_attempt(source: SourceAttempt | Mapping[str, Any]) -> SourceAttem
     )
 
 
+def _resolved_ledger_score(candidate: Mapping[str, Any], ledger: Mapping[str, Any]) -> int | None:
+    raw_score = candidate.get("score")
+    if isinstance(raw_score, int) and not isinstance(raw_score, bool):
+        return raw_score
+    ledger_jobs = ledger.get("jobs") if isinstance(ledger.get("jobs"), Mapping) else {}
+    raw_url = str(candidate.get("url") or "")
+    for rec in (ledger_jobs.get(raw_url), previous_record(candidate, ledger)):
+        if isinstance(rec, Mapping):
+            prev_score = rec.get("score")
+            if isinstance(prev_score, int) and not isinstance(prev_score, bool):
+                return prev_score
+    return None
+
+
+def _collect_raw_url_hints(
+    candidates: Sequence[VerifiedCandidate | Mapping[str, Any]],
+) -> tuple[dict[str, str], dict[str, tuple[int, int, str]], dict[str, list[str]]]:
+    raw_by_canonical: dict[str, str] = {}
+    explicit_apply_by_url: dict[str, tuple[int, int, str]] = {}
+    observed_urls_by_url: dict[str, list[str]] = {}
+    for item in candidates:
+        if isinstance(item, VerifiedCandidate):
+            urls: list[object] = [item.url, *item.alternate_urls]
+            raw_apply: object = None
+            desc_len = len(item.description)
+        elif isinstance(item, Mapping):
+            # Match coalescer record_urls membership strictly: only list/tuple alternate_urls join groups.
+            alts = item.get("alternate_urls")
+            urls = [item.get("url"), *(alts if isinstance(alts, (list, tuple)) else ())]
+            raw_apply = item.get("apply_url")
+            desc_len = len(clean_text(item.get("description")))
+        else:
+            continue
+
+        item_canonicals: list[str] = []
+        item_validated: list[str] = []
+        for raw in urls:
+            if (validated := _validate_http_url(raw)) and (canonical := canonicalize_url(validated)):
+                item_canonicals.append(canonical)
+                item_validated.append(validated)
+                existing = raw_by_canonical.get(canonical)
+                if existing is None or (not _has_routing_info(existing, canonical) and _has_routing_info(validated, canonical)):
+                    raw_by_canonical[canonical] = validated
+
+        for canonical in item_canonicals:
+            observed_urls_by_url.setdefault(canonical, []).extend(item_validated)
+
+        if validated_apply := _validate_http_url(raw_apply):
+            ats_rank = 1 if _platform_for_url(validated_apply) in _DIRECT_ATS_PLATFORMS else 0
+            cand_entry = (ats_rank, desc_len, validated_apply)
+            for canonical in item_canonicals:
+                prev = explicit_apply_by_url.get(canonical)
+                if prev is None or (cand_entry[0], cand_entry[1]) > (prev[0], prev[1]):
+                    explicit_apply_by_url[canonical] = cand_entry
+    return raw_by_canonical, explicit_apply_by_url, observed_urls_by_url
+
+
+def _restore_raw_candidate(
+    candidate: Mapping[str, Any],
+    raw_by_canonical: Mapping[str, str],
+    explicit_apply_by_url: Mapping[str, tuple[int, int, str]],
+    observed_urls_by_url: Mapping[str, Sequence[str]],
+) -> tuple[dict[str, Any], list[str]]:
+    enriched = dict(candidate)
+    raw_alts = candidate.get("alternate_urls")
+    group_canonicals: list[str] = []
+    if (primary_url := str(candidate.get("url") or "")) and (primary_can := canonicalize_url(primary_url)):
+        group_canonicals.append(primary_can)
+    if isinstance(raw_alts, (list, tuple)):
+        restored_alts: list[object] = []
+        for u in raw_alts:
+            if isinstance(u, str) and (canonical := canonicalize_url(u)):
+                group_canonicals.append(canonical)
+                restored_alts.append(raw_by_canonical.get(canonical, u))
+            else:
+                restored_alts.append(u)
+        enriched["alternate_urls"] = restored_alts
+    if not _validate_http_url(enriched.get("apply_url")) and explicit_apply_by_url:
+        matches = [explicit_apply_by_url[c] for c in group_canonicals if c in explicit_apply_by_url]
+        if matches:
+            best = max(matches, key=lambda entry: (entry[0], entry[1]))
+            enriched["apply_url"] = best[2]
+    current_observed: list[str] = []
+    for canonical in group_canonicals:
+        current_observed.extend(observed_urls_by_url.get(canonical, ()))
+    return enriched, current_observed
+
+
+def _persist_posting_snapshots(
+    eligible: Sequence[Mapping[str, Any]],
+    processed: Sequence[Mapping[str, Any]],
+    ledger: Mapping[str, Any],
+    postings_dir: Path,
+    now: datetime,
+    *,
+    raw_candidates: Sequence[VerifiedCandidate | Mapping[str, Any]] = (),
+) -> None:
+    try:
+        raw_by_canonical, explicit_apply_by_url, observed_urls_by_url = _collect_raw_url_hints(raw_candidates)
+    except Exception as exc:  # pragma: no cover - defensive best-effort guard
+        _LOGGER.warning("failed to collect raw candidate URL hints: %s", exc)
+        raw_by_canonical, explicit_apply_by_url, observed_urls_by_url = {}, {}, {}
+
+    attempted_urls: set[str] = set()
+    for candidate in eligible:
+        raw_url = str(candidate.get("url") or "")
+        if raw_url:
+            attempted_urls.add(raw_url)
+        try:
+            enriched, current_observed = _restore_raw_candidate(
+                candidate, raw_by_canonical, explicit_apply_by_url, observed_urls_by_url
+            )
+            snapshot = snapshot_from_candidate(enriched, now=now, current_alternate_urls=current_observed)
+            save_posting_snapshot(snapshot, postings_dir)
+        except (ValueError, TypeError, OSError, ValidationError) as exc:
+            _LOGGER.warning("failed to persist posting snapshot for %r: %s", candidate.get("url"), exc)
+
+    # Backfill missing snapshots and reconcile new aliases/apply targets for ledger-suppressed candidates.
+    for candidate in processed:
+        if candidate.get("status") not in {"pending_delivery", "reported"}:
+            continue
+        if candidate.get("evidence_verified") is False or candidate.get("open") is False:
+            continue
+        raw_url = str(candidate.get("url") or "")
+        if not raw_url or raw_url in attempted_urls:
+            continue
+        try:
+            enriched, current_observed = _restore_raw_candidate(
+                candidate, raw_by_canonical, explicit_apply_by_url, observed_urls_by_url
+            )
+            if (ledger_score := _resolved_ledger_score(candidate, ledger)) is not None:
+                enriched["score"] = ledger_score
+            reconcile_or_backfill_snapshot(
+                snapshot_from_candidate(enriched, now=now, current_alternate_urls=current_observed),
+                postings_dir,
+            )
+        except (ValueError, TypeError, OSError, ValidationError) as exc:
+            _LOGGER.warning("failed to backfill posting snapshot for %r: %s", candidate.get("url"), exc)
+
+
 def run_pipeline(
     candidates: Sequence[VerifiedCandidate | Mapping[str, Any]],
     sources: Sequence[SourceAttempt | Mapping[str, Any]],
@@ -202,6 +356,7 @@ def run_pipeline(
     commit_ledger: bool = False,
     selected_status: Literal["reported", "pending_delivery"] = "pending_delivery",
     legacy_mode: bool = False,
+    postings_dir: Path | None = None,
 ) -> PipelineRunResult:
     run_now = ensure_utc(now)
     cov_warnings = validate_coverage(sources, profile, mode="error" if strict_coverage else profile.coverage.mode)
@@ -220,6 +375,15 @@ def run_pipeline(
     )
     if commit_ledger:
         update_ledger(ledger, processed, selected, run_now, selected_status=selected_status)
+    if postings_dir is not None:
+        _persist_posting_snapshots(
+            eligible,
+            processed,
+            ledger,
+            Path(postings_dir),
+            run_now,
+            raw_candidates=candidates,
+        )
     return PipelineRunResult(
         artifact=artifact, eligible=tuple(eligible), processed=tuple(processed),
         selected=tuple(selected), coverage_warnings=tuple(cov_warnings),
