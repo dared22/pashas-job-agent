@@ -21,25 +21,38 @@ from xml.sax.saxutils import escape as xml_escape
 
 import typer
 from pydantic import ValidationError
+from rich import box
 from rich.console import Console
+from rich.table import Table
+from rich.text import Text
 from typer.core import TyperCommand, TyperGroup
 from typer.core import _main as typer_core_main
 
 from job_crawler import __version__
+from job_crawler.apply import AssistedApplyResult, run_assisted_apply
 from job_crawler.cli.banner import BannerMetadata, render_banner
 from job_crawler.cli.components import (
     DoctorCheck, render_delivery_result, render_doctor_checks, render_job_cards,
     render_match_summary, render_message_panel, render_snippet, render_source_health,
     render_summary_panel,
 )
-from job_crawler.cli.theme import BRAND_NAME, build_console, should_use_plain
+from job_crawler.cli.theme import (
+    AMBER_WARNING, BRAND_NAME, CORAL_ERROR, CYAN_ACCENT, MINT_SUCCESS, MUTED_GRAY,
+    PINK_PRIMARY, build_console, should_use_plain,
+)
 from job_crawler.config.loader import ConfigError, load_profile, load_sources
 from job_crawler.config.paths import AppPaths, resolve_paths
 from job_crawler.config.secrets import SecretsConfig, candidate_env_files, load_secrets
+from job_crawler.dossier import DossierError, DossierValidationResult, load_dossier, validate_dossier
+from job_crawler.models.application import APPLICATION_STATUSES, ApplicationStatus, PostingSnapshot
 from job_crawler.models.delivery import DeliveryChannelType, DeliveryRecord, DeliveryResult
+from job_crawler.models.dossier import CandidateDossier
 from job_crawler.models.job import DigestArtifact, LedgerRecord
 from job_crawler.models.profile import CandidateProfile, normalize_country_code
 from job_crawler.models.source import SourcesConfig
+from job_crawler.models.tailor import ApplicationPacketResult
+from job_crawler.pipeline.postings import load_posting_snapshot
+from job_crawler.tracker.store import ApplicationStore, ApplicationStoreError
 
 ScheduleFormat = Literal["cron", "launchd"]
 
@@ -52,7 +65,10 @@ _HOSTNAME_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?
 _LAUNCHD_LABEL = "com.pashasjobagent.job-crawler"
 _MAX_LAUNCHD_CALENDAR_ENTRIES = 60
 
-_KNOWN_SUBCOMMANDS: frozenset[str] = frozenset({"init", "run", "deliver", "doctor", "schedule", "tui"})
+_KNOWN_SUBCOMMANDS: frozenset[str] = frozenset({
+    "init", "run", "deliver", "doctor", "schedule", "tui",
+    "dossier", "tailor", "review", "apply", "track",
+})
 _ROOT_VALUE_OPTIONS: frozenset[str] = frozenset({"--config-dir", "--state-dir"})
 _SUBCOMMAND_VALUE_OPTIONS: Mapping[str, frozenset[str]] = {
     "init": _ROOT_VALUE_OPTIONS | {"--cv", "--countries", "--seniority", "--delivery"},
@@ -61,6 +77,11 @@ _SUBCOMMAND_VALUE_OPTIONS: Mapping[str, frozenset[str]] = {
     "doctor": _ROOT_VALUE_OPTIONS,
     "schedule": _ROOT_VALUE_OPTIONS | {"--format", "--cron", "--log-file"},
     "tui": _ROOT_VALUE_OPTIONS,
+    "dossier": _ROOT_VALUE_OPTIONS | {"--from-cv"},
+    "tailor": _ROOT_VALUE_OPTIONS | {"--top", "--max-rounds"},
+    "review": _ROOT_VALUE_OPTIONS,
+    "apply": _ROOT_VALUE_OPTIONS,
+    "track": _ROOT_VALUE_OPTIONS | {"--status", "--note"},
 }
 _PLAIN_HELP_MODE: ContextVar[bool] = ContextVar("job_crawler_plain_help_mode", default=False)
 
@@ -131,6 +152,48 @@ class ScheduleOptions:
     log_file: Path | None = None
 
 
+@dataclass(frozen=True)
+class DossierInitOptions:
+    """Validated CLI options passed to `dossier init`."""
+    cv_path: Path
+    yes: bool = False
+    accept_disclosure: bool = False
+
+
+@dataclass(frozen=True)
+class DossierInitResult:
+    """Result returned by `dossier init`."""
+    dossier: CandidateDossier
+    dossier_path: Path
+    validation: DossierValidationResult
+
+
+@dataclass(frozen=True)
+class TailorOptions:
+    """Validated CLI options passed to `tailor`."""
+    job_id: str | None = None
+    top: int | None = None
+    no_critic: bool = False
+    max_rounds: int = 3
+
+
+@dataclass(frozen=True)
+class TailorItemResult:
+    """Result for a single tailored job application packet."""
+    snapshot: PostingSnapshot
+    packet: ApplicationPacketResult
+    true_gaps: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ApplyOptions:
+    """Validated CLI options passed to `apply`."""
+    job_id: str
+    assisted: bool = True
+    mark_submitted: bool = False
+    dry_run: bool = False
+
+
 InitHandler = Callable[["CLIContext", InitOptions], InitResult]
 RunHandler = Callable[["CLIContext", RunOptions], RunResult]
 DeliverHandler = Callable[["CLIContext", DeliverOptions], DeliveryResult]
@@ -138,6 +201,9 @@ DoctorHandler = Callable[["CLIContext", bool], Sequence[DoctorCheck]]
 DoctorNetworkChecker = Callable[["CLIContext", CandidateProfile | None, SourcesConfig | None], Sequence[DoctorCheck]]
 ScheduleHandler = Callable[["CLIContext", ScheduleOptions], str]
 TUIHandler = Callable[["CLIContext"], None]
+DossierInitHandler = Callable[["CLIContext", DossierInitOptions], DossierInitResult]
+TailorHandler = Callable[["CLIContext", TailorOptions], Sequence[TailorItemResult]]
+ApplyHandler = Callable[["CLIContext", ApplyOptions], AssistedApplyResult]
 
 
 @dataclass(frozen=True)
@@ -150,6 +216,9 @@ class CLIServices:
     doctor_network_checker: DoctorNetworkChecker | None = None
     schedule_handler: ScheduleHandler | None = None
     tui_handler: TUIHandler | None = None
+    dossier_init_handler: DossierInitHandler | None = None
+    tailor_handler: TailorHandler | None = None
+    apply_handler: ApplyHandler | None = None
 
 
 @dataclass(frozen=True)
@@ -242,12 +311,15 @@ def _redact_secrets(text: str, secrets: SecretsConfig, *, whole_url: bool = Fals
     sensitive = [
         raw for raw in (
             secrets.get_openai_api_key(), secrets.get_openrouter_api_key(),
-            secrets.get_brave_api_key(), secrets.get_telegram_bot_token(), secrets.telegram_chat_id,
+            secrets.get_critic_api_key(), secrets.get_brave_api_key(),
+            secrets.get_telegram_bot_token(), secrets.telegram_chat_id,
         )
         if raw
     ]
-    if secrets.openai_base_url:
-        raw_url = secrets.openai_base_url.strip()
+    for raw_base_url in (secrets.openai_base_url, secrets.critic_base_url):
+        if not raw_base_url:
+            continue
+        raw_url = raw_base_url.strip()
         try:
             parsed = urlsplit(raw_url)
             _ = parsed.port
@@ -837,6 +909,108 @@ def _make_plain_aware_typer_classes(*, env: Mapping[str, str] | None, is_tty: bo
     return _PlainAwareTyperGroup, _PlainAwareTyperCommand
 
 
+def _read_json_file_quietly(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+
+def _extract_pdf_preview(pdf_path: Path | None, *, max_chars: int = 1200) -> str | None:
+    if pdf_path is None or not pdf_path.is_file():
+        return None
+    try:
+        from pypdf import PdfReader
+        reader = PdfReader(str(pdf_path))
+        text = "\n".join((page.extract_text() or "").strip() for page in reader.pages).strip()
+    except Exception:
+        return None
+    if not text:
+        return None
+    return text if len(text) <= max_chars else text[:max_chars].rstrip() + "\n..."
+
+
+def _format_pct(value: float | None) -> str:
+    return f"{value:.1f}%" if value is not None else "n/a"
+
+
+def _validate_application_status(raw_status: str) -> ApplicationStatus:
+    cleaned = raw_status.strip().lower()
+    if cleaned not in APPLICATION_STATUSES:
+        valid_str = ", ".join(APPLICATION_STATUSES)
+        raise ValueError(f"Unsupported status {raw_status!r}. Choose one of: {valid_str}.")
+    return cast(ApplicationStatus, cleaned)
+
+
+def _render_applications_table(cli_ctx: CLIContext, records: Sequence[Any], *, title: str) -> None:
+    if not records:
+        render_message_panel(cli_ctx.console, title, "No tracked applications found.", level="info", plain=cli_ctx.plain)
+        return
+    if cli_ctx.plain:
+        lines = [f"=== {title} ==="]
+        for rec in records:
+            ats_str = (
+                f"{_format_pct(rec.ats_score_before)}->{_format_pct(rec.ats_score_after)}"
+                if rec.ats_score_after is not None
+                else "n/a"
+            )
+            critic_str = f"{rec.critic_score:.1f}/10" if rec.critic_score is not None else "n/a"
+            score_str = str(rec.match_score) if rec.match_score is not None else "n/a"
+            lines.append(
+                f"{rec.job_id} | {rec.status} | {rec.company or '-'} | {rec.title} | "
+                f"score={score_str} | ats={ats_str} | critic={critic_str}"
+            )
+        cli_ctx.console.print("\n".join(lines), markup=False, highlight=False, emoji=False)
+        return
+
+    table = Table(
+        title=Text(title, style=f"bold {PINK_PRIMARY}"),
+        box=box.ROUNDED,
+        border_style=PINK_PRIMARY,
+        header_style=f"bold {CYAN_ACCENT}",
+        expand=True,
+    )
+    table.add_column("Job ID", style="bold", no_wrap=True)
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Company", ratio=1)
+    table.add_column("Title", ratio=2)
+    table.add_column("Score", justify="right", no_wrap=True)
+    table.add_column("ATS", justify="right", no_wrap=True)
+    table.add_column("Critic", justify="right", no_wrap=True)
+    status_styles = {
+        "submitted": f"bold {MINT_SUCCESS}",
+        "approved": f"bold {MINT_SUCCESS}",
+        "offer": f"bold {MINT_SUCCESS}",
+        "interviewing": f"bold {CYAN_ACCENT}",
+        "packet_ready": CYAN_ACCENT,
+        "needs_manual_submit": f"bold {AMBER_WARNING}",
+        "rejected": CORAL_ERROR,
+        "withdrawn": MUTED_GRAY,
+        "queued": MUTED_GRAY,
+    }
+    for rec in records:
+        ats_str = (
+            f"{_format_pct(rec.ats_score_before)} -> {_format_pct(rec.ats_score_after)}"
+            if rec.ats_score_after is not None
+            else "-"
+        )
+        critic_str = f"{rec.critic_score:.1f}/10" if rec.critic_score is not None else "-"
+        score_str = str(rec.match_score) if rec.match_score is not None else "-"
+        table.add_row(
+            Text(rec.job_id),
+            Text(rec.status, style=status_styles.get(rec.status, "")),
+            Text(rec.company or "-"),
+            Text(rec.title),
+            Text(score_str),
+            Text(ats_str),
+            Text(critic_str),
+        )
+    cli_ctx.console.print(table)
+
+
 _OptCfg = Annotated[Path | None, typer.Option("--config-dir", readable=False, rich_help_panel="Global Options", help="Override config directory.")]
 _OptState = Annotated[Path | None, typer.Option("--state-dir", readable=False, rich_help_panel="Global Options", help="Override state directory.")]
 _OptPlain = Annotated[bool, typer.Option("--plain", rich_help_panel="Global Options", help="Disable banners and ANSI styling.")]
@@ -1099,6 +1273,403 @@ def create_app(
         )
         render_snippet(cli_ctx.console, title=f"Schedule Snippet ({fmt})", content=snippet, note=note, plain=cli_ctx.plain)
 
+    dossier_app = typer.Typer(
+        name="dossier",
+        help="Manage the Master Candidate Dossier (dossier.yaml).",
+        no_args_is_help=True,
+        pretty_exceptions_enable=False,
+        cls=group_cls,
+    )
+
+    @dossier_app.command("init", cls=command_cls)
+    def dossier_init_cmd(
+        ctx: typer.Context,
+        from_cv: Path = typer.Option(..., "--from-cv", help="Path to CV file (.pdf, .md, or .txt)."),
+        yes: bool = typer.Option(False, "--yes", "-y", help="Accept prompts automatically."),
+        accept_disclosure: bool = typer.Option(False, "--accept-disclosure", help="Confirm pre-LLM CV privacy disclosure without prompting."),
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
+    ) -> None:
+        """Bootstrap dossier.yaml from an existing CV file."""
+        cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)
+        _banner(cli_ctx)
+        if not from_cv.is_file():
+            _fail(cli_ctx, "Invalid CV Path", f"CV file not found: {from_cv}")
+        if cli_ctx.services.dossier_init_handler is None:
+            _fail(cli_ctx, "Service Not Wired", "The dossier init service is not wired into this CLI instance.")
+
+        opts = DossierInitOptions(cv_path=from_cv, yes=yes, accept_disclosure=accept_disclosure)
+        try:
+            result = cli_ctx.services.dossier_init_handler(cli_ctx, opts)
+        except Exception as exc:
+            _fail(cli_ctx, "Dossier Init Failed", _redact_secrets(str(exc), cli_ctx.secrets), code=1, exc=exc)
+
+        d = result.dossier
+        render_summary_panel(cli_ctx.console, "Dossier Initialized", [
+            ("Dossier", str(result.dossier_path)),
+            ("Name", d.identity.name or "(unset)"),
+            ("Email", d.identity.email or "(unset)"),
+            ("Experiences", str(len(d.experiences))),
+            ("Education", str(len(d.education))),
+            ("Projects", str(len(d.projects))),
+            ("Publications", str(len(d.publications))),
+            ("Skills", str(len(d.all_skills()))),
+            ("Voice samples", str(len(d.style.voice_samples))),
+            ("Validation", "VALID" if result.validation.valid else f"INVALID ({len(result.validation.errors)} error(s))"),
+        ], plain=cli_ctx.plain)
+        for warn in result.validation.warnings:
+            render_message_panel(cli_ctx.console, "Validation Warning", warn, level="warning", plain=cli_ctx.plain)
+        for err in result.validation.errors:
+            render_message_panel(cli_ctx.err_console, "Validation Error", err, level="error", plain=cli_ctx.plain)
+        if not result.validation.valid:
+            raise typer.Exit(code=1)
+
+    @dossier_app.command("validate", cls=command_cls)
+    def dossier_validate_cmd(
+        ctx: typer.Context,
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
+    ) -> None:
+        """Validate dossier.yaml schema, URLs, and bullet quality."""
+        cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)
+        _banner(cli_ctx)
+        try:
+            dossier = load_dossier(cli_ctx.paths.dossier_path)
+        except DossierError as exc:
+            _fail(cli_ctx, "Dossier Load Failed", _redact_secrets(str(exc), cli_ctx.secrets), code=1, exc=exc)
+
+        result = validate_dossier(dossier)
+        render_summary_panel(cli_ctx.console, "Dossier Validation", [
+            ("Path", str(cli_ctx.paths.dossier_path)),
+            ("Status", "VALID" if result.valid else "INVALID"),
+            ("Errors", str(len(result.errors))),
+            ("Warnings", str(len(result.warnings))),
+        ], plain=cli_ctx.plain)
+        for warn in result.warnings:
+            render_message_panel(cli_ctx.console, "Warning", warn, level="warning", plain=cli_ctx.plain)
+        for err in result.errors:
+            render_message_panel(cli_ctx.err_console, "Error", err, level="error", plain=cli_ctx.plain)
+        if not result.valid:
+            raise typer.Exit(code=1)
+
+    @dossier_app.command("show", cls=command_cls)
+    def dossier_show_cmd(
+        ctx: typer.Context,
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
+    ) -> None:
+        """Display a summary of the configured Master Candidate Dossier."""
+        cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)
+        _banner(cli_ctx)
+        try:
+            d = load_dossier(cli_ctx.paths.dossier_path)
+        except DossierError as exc:
+            _fail(cli_ctx, "Dossier Load Failed", _redact_secrets(str(exc), cli_ctx.secrets), code=1, exc=exc)
+
+        links = [u for u in (d.identity.linkedin, d.identity.github, d.identity.website) if u]
+        render_summary_panel(cli_ctx.console, "Master Candidate Dossier", [
+            ("Path", str(cli_ctx.paths.dossier_path)),
+            ("Name", d.identity.name or "(unset)"),
+            ("Email", d.identity.email or "(unset)"),
+            ("Location", d.identity.location or "(unset)"),
+            ("Links", ", ".join(links) or "none"),
+            ("Summary", d.profile_summary or "(empty)"),
+            ("Experiences", ", ".join(f"{e.role} @ {e.organization} ({len(e.bullets)} bullets)" for e in d.experiences) or "none"),
+            ("Education", ", ".join(f"{e.degree} — {e.institution}" for e in d.education) or "none"),
+            ("Projects", ", ".join(f"{p.name} ({len(p.bullets)} bullets)" for p in d.projects) or "none"),
+            ("Publications", str(len(d.publications))),
+            ("Skills", ", ".join(f"{g.category}: {len(g.items)}" for g in d.skills) or "none"),
+            ("Style", f"max_pages={d.style.max_pages}, locale={d.style.locale}, voice_samples={len(d.style.voice_samples)}"),
+        ], plain=cli_ctx.plain)
+
+    cli.add_typer(dossier_app, name="dossier")
+
+    @cli.command("tailor", cls=command_cls)
+    def tailor_cmd(
+        ctx: typer.Context,
+        job_id: str | None = typer.Argument(None, help="Cached posting job_id to tailor."),
+        top: int | None = typer.Option(None, "--top", min=1, help="Tailor the top N cached postings by match score."),
+        no_critic: bool = typer.Option(False, "--no-critic", help="Disable the adversarial critic LLM pass."),
+        max_rounds: int = typer.Option(3, "--max-rounds", min=1, max=10, help="Maximum Generator -> Verifier -> Critic rounds."),
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
+    ) -> None:
+        """Tailor a fact-locked CV, cover letter, and Q&A packet for one or more cached postings."""
+        cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)
+        _banner(cli_ctx)
+        if job_id is not None and top is not None:
+            _fail(cli_ctx, "Invalid Options", "Specify either JOB_ID or --top N, not both.")
+        if cli_ctx.services.tailor_handler is None:
+            _fail(cli_ctx, "Service Not Wired", "The tailoring service is not wired into this CLI instance.")
+
+        opts = TailorOptions(job_id=job_id, top=top, no_critic=no_critic, max_rounds=max_rounds)
+        try:
+            results = cli_ctx.services.tailor_handler(cli_ctx, opts)
+        except Exception as exc:
+            _fail(cli_ctx, "Tailoring Failed", _redact_secrets(str(exc), cli_ctx.secrets), code=1, exc=exc)
+
+        for item in results:
+            pkt = item.packet
+            critic_text = (
+                f"{pkt.critique.overall_score:.1f}/10 ({pkt.critique.verdict})"
+                if pkt.critique is not None
+                else "disabled"
+            )
+            render_summary_panel(cli_ctx.console, f"Tailored Packet — {item.snapshot.title}", [
+                ("Job ID", pkt.job_id),
+                ("Company", item.snapshot.company or "(unknown)"),
+                ("ATS Coverage", f"{pkt.ats_before.weighted_score:.1f}% -> {pkt.ats_after.weighted_score:.1f}%"),
+                ("Critic Score", critic_text),
+                ("Rounds", f"best={pkt.best_round} / total={len(pkt.rounds)}"),
+                ("Packet Dir", str(pkt.packet_dir)),
+                ("CV PDF", str(pkt.cv_pdf_path)),
+                ("Cover Letter", str(pkt.cover_letter_pdf_path)),
+                ("Q&A Answers", str(pkt.qa_answers_path)),
+            ], plain=cli_ctx.plain)
+            if item.true_gaps:
+                render_message_panel(
+                    cli_ctx.console,
+                    "True Gaps (Not Fabricated)",
+                    ", ".join(item.true_gaps),
+                    level="warning",
+                    plain=cli_ctx.plain,
+                )
+
+    @cli.command("review", cls=command_cls)
+    def review_cmd(
+        ctx: typer.Context,
+        job_id: str | None = typer.Argument(None, help="Application job_id to review (defaults to most recent packet_ready)."),
+        no_prompt: bool = typer.Option(False, "--no-prompt", help="Display packet review without interactive Approve/Skip/Quit prompt."),
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
+    ) -> None:
+        """Review a tailored application packet and optionally approve or withdraw it."""
+        cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)
+        _banner(cli_ctx)
+        store = ApplicationStore(cli_ctx.paths.applications_path)
+        try:
+            if job_id is not None:
+                record = store.get(job_id)
+                if record is None:
+                    _fail(cli_ctx, "Application Not Found", f"No tracked application found for job_id {job_id!r}.", code=1)
+            else:
+                ready = store.list_records(status="packet_ready")
+                candidates = ready or [r for r in store.list_records() if r.packet_dir]
+                if not candidates:
+                    _fail(cli_ctx, "No Packets To Review", "No applications with generated packets found. Run `job-crawler tailor` first.", code=1)
+                record = candidates[0]
+        except ApplicationStoreError as exc:
+            _fail(cli_ctx, "Application Store Error", str(exc), code=1, exc=exc)
+
+        assert record is not None
+        packet_dir = Path(record.packet_dir) if record.packet_dir else (cli_ctx.paths.packets_dir / record.job_id)
+        if not packet_dir.is_dir():
+            _fail(cli_ctx, "Packet Directory Missing", f"Packet directory not found: {packet_dir}", code=1)
+
+        ats_data = _read_json_file_quietly(packet_dir / "ats_report.json") or {}
+        critic_data = _read_json_file_quietly(packet_dir / "critic_report.json") or {}
+        qa_data = _read_json_file_quietly(packet_dir / "qa_answers.json") or {}
+        cv_diff_path = packet_dir / "cv_diff.txt"
+        cv_diff_text = cv_diff_path.read_text(encoding="utf-8").strip() if cv_diff_path.is_file() else ""
+
+        ats_before_score = (ats_data.get("ats_before") or {}).get("weighted_score") if isinstance(ats_data.get("ats_before"), dict) else record.ats_score_before
+        ats_after_score = (ats_data.get("ats_after") or {}).get("weighted_score") if isinstance(ats_data.get("ats_after"), dict) else record.ats_score_after
+        true_gaps = (ats_data.get("match_report") or {}).get("true_gaps") if isinstance(ats_data.get("match_report"), dict) else ()
+        critique_obj = critic_data.get("critique") if isinstance(critic_data.get("critique"), dict) else None
+
+        critic_summary = "disabled / not run"
+        if critique_obj is not None:
+            critic_summary = (
+                f"{critique_obj.get('overall_score', '?')}/10 ({critique_obj.get('verdict', '?')}) — "
+                f"authenticity={critique_obj.get('human_authenticity', '?')}, "
+                f"plausibility={critique_obj.get('claim_plausibility', '?')}, "
+                f"specificity={critique_obj.get('specificity', '?')}"
+            )
+
+        render_summary_panel(cli_ctx.console, f"Application Review — {record.title}", [
+            ("Job ID", record.job_id),
+            ("Company", record.company or "(unknown)"),
+            ("Status", record.status),
+            ("URL", record.url),
+            ("Packet Dir", str(packet_dir)),
+            ("ATS Coverage", f"{_format_pct(ats_before_score)} -> {_format_pct(ats_after_score)}"),
+            ("Critic", critic_summary),
+            ("True Gaps", ", ".join(str(g) for g in true_gaps) if true_gaps else "none"),
+        ], plain=cli_ctx.plain)
+
+        if critique_obj and critique_obj.get("summary"):
+            render_message_panel(cli_ctx.console, "Critic Summary", str(critique_obj["summary"]), level="info", plain=cli_ctx.plain)
+
+        if cv_diff_text:
+            render_snippet(cli_ctx.console, title="CV Diff (cv_diff.txt)", content=cv_diff_text, plain=cli_ctx.plain)
+
+        cl_path = Path(record.cover_letter_pdf_path) if record.cover_letter_pdf_path else None
+        if cl_path is None:
+            pdf_matches = sorted(packet_dir.glob("*_CoverLetter.pdf"))
+            cl_path = pdf_matches[0] if pdf_matches else None
+        if preview := _extract_pdf_preview(cl_path):
+            render_snippet(cli_ctx.console, title="Cover Letter Preview", content=preview, plain=cli_ctx.plain)
+        elif cl_path is not None and cl_path.is_file():
+            render_message_panel(cli_ctx.console, "Cover Letter", str(cl_path), level="info", plain=cli_ctx.plain)
+
+        answers = qa_data.get("answers") if isinstance(qa_data.get("answers"), list) else []
+        if answers:
+            qa_lines = []
+            for item in answers:
+                if not isinstance(item, dict):
+                    continue
+                flag = " [NEEDS INPUT]" if item.get("needs_user_input") else ""
+                qa_lines.append(f"Q: {item.get('question', '')}\nA ({item.get('source', '?')}{flag}): {item.get('answer', '') or '(empty)'}")
+            if qa_lines:
+                render_snippet(cli_ctx.console, title="Screening Q&A (qa_answers.json)", content="\n\n".join(qa_lines), plain=cli_ctx.plain)
+
+        if not no_prompt:
+            try:
+                choice = typer.prompt("Decision [a]pprove / [s]kip / [q]uit", default="q").strip().lower()
+            except (typer.Abort, EOFError):
+                choice = "q"
+            if choice in {"a", "approve"}:
+                updated = store.transition(record.job_id, "approved", note="approved via CLI review")
+                render_message_panel(cli_ctx.console, "Approved", f"{updated.job_id} marked as '{updated.status}'.", level="success", plain=cli_ctx.plain)
+            elif choice in {"s", "skip", "w", "withdraw"}:
+                updated = store.transition(record.job_id, "withdrawn", note="skipped via CLI review")
+                render_message_panel(cli_ctx.console, "Skipped", f"{updated.job_id} marked as '{updated.status}'.", level="warning", plain=cli_ctx.plain)
+            else:
+                render_message_panel(cli_ctx.console, "Review Closed", f"{record.job_id} remains '{record.status}'.", level="info", plain=cli_ctx.plain)
+
+    @cli.command("apply", cls=command_cls)
+    def apply_cmd(
+        ctx: typer.Context,
+        job_id: str = typer.Argument(..., help="Tracked application job_id to apply to."),
+        assisted: bool = typer.Option(True, "--assisted/--no-assisted", help="Run human-in-the-loop assisted handoff."),
+        mark_submitted: bool = typer.Option(False, "--mark-submitted", help="Mark application as submitted and write receipt.json."),
+        dry_run: bool = typer.Option(False, "--dry-run", help="Preview handoff without opening browser, Finder, clipboard, or modifying state."),
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
+    ) -> None:
+        """Open the job posting, reveal the packet folder, and copy Q&A answers for submission."""
+        cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)
+        _banner(cli_ctx)
+        if not assisted:
+            _fail(cli_ctx, "Unsupported Apply Mode", "Only --assisted handoff mode is supported.")
+
+        opts = ApplyOptions(job_id=job_id, assisted=assisted, mark_submitted=mark_submitted, dry_run=dry_run)
+        try:
+            if cli_ctx.services.apply_handler is not None:
+                result = cli_ctx.services.apply_handler(cli_ctx, opts)
+            else:
+                store = ApplicationStore(cli_ctx.paths.applications_path)
+                record = store.get(job_id)
+                if record is None:
+                    raise KeyError(f"No tracked application found for job_id {job_id!r}.")
+                snap = load_posting_snapshot(record.job_id, cli_ctx.paths.postings_dir)
+                eff_url = snap.apply_url if (snap is not None and snap.apply_url) else record.url
+                result = run_assisted_apply(
+                    record, store=store, apply_url=eff_url, mark_submitted=mark_submitted, dry_run=dry_run,
+                )
+        except Exception as exc:
+            _fail(cli_ctx, "Apply Failed", _redact_secrets(str(exc), cli_ctx.secrets), code=1, exc=exc)
+
+        if dry_run:
+            render_message_panel(cli_ctx.console, "Dry Run", "No browser, file manager, clipboard, or tracker changes were executed.", level="info", plain=cli_ctx.plain)
+        render_summary_panel(cli_ctx.console, "Assisted Apply Handoff", [
+            ("Job ID", result.job_id),
+            ("Apply URL", result.apply_url),
+            ("Packet Dir", str(result.packet_dir) if result.packet_dir is not None else "none"),
+            ("Browser Opened", "yes" if result.opened_browser else "no"),
+            ("Folder Revealed", "yes" if result.revealed_folder else "no"),
+            ("Q&A Copied", "yes" if result.copied_qa else "no"),
+            ("Marked Submitted", "yes" if result.marked_submitted else "no"),
+            ("Receipt", str(result.receipt_path) if result.receipt_path is not None else "none"),
+        ], plain=cli_ctx.plain)
+
+    track_app = typer.Typer(
+        name="track",
+        help="Inspect and update tracked job application statuses.",
+        no_args_is_help=True,
+        pretty_exceptions_enable=False,
+        cls=group_cls,
+    )
+
+    @track_app.command("list", cls=command_cls)
+    def track_list_cmd(
+        ctx: typer.Context,
+        status: str | None = typer.Option(None, "--status", help="Filter tracked applications by status."),
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
+    ) -> None:
+        """List tracked job applications."""
+        cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)
+        _banner(cli_ctx)
+        parsed_status: ApplicationStatus | None = None
+        if status is not None:
+            try:
+                parsed_status = _validate_application_status(status)
+            except ValueError as exc:
+                _fail(cli_ctx, "Invalid Status", str(exc), exc=exc)
+        store = ApplicationStore(cli_ctx.paths.applications_path)
+        try:
+            records = store.list_records(status=parsed_status)
+        except ApplicationStoreError as exc:
+            _fail(cli_ctx, "Application Store Error", str(exc), code=1, exc=exc)
+        title = f"Tracked Applications ({parsed_status})" if parsed_status else "Tracked Applications"
+        _render_applications_table(cli_ctx, records, title=title)
+
+    @track_app.command("set", cls=command_cls)
+    def track_set_cmd(
+        ctx: typer.Context,
+        job_id: str = typer.Argument(..., help="Tracked application job_id."),
+        status: str = typer.Argument(..., help="Target lifecycle status."),
+        note: str | None = typer.Option(None, "--note", help="Optional note attached to the status change."),
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
+    ) -> None:
+        """Update the lifecycle status of a tracked application."""
+        cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)
+        _banner(cli_ctx)
+        try:
+            parsed_status = _validate_application_status(status)
+        except ValueError as exc:
+            _fail(cli_ctx, "Invalid Status", str(exc), exc=exc)
+        store = ApplicationStore(cli_ctx.paths.applications_path)
+        cleaned_note = note.strip() if note else ""
+        try:
+            updated = store.transition(job_id, parsed_status, note=cleaned_note)
+            if cleaned_note:
+                updated = store.add_note(updated.job_id, cleaned_note)
+        except (KeyError, ApplicationStoreError, ValueError) as exc:
+            _fail(cli_ctx, "Status Update Failed", str(exc), code=1, exc=exc)
+
+        items = [
+            ("Job ID", updated.job_id),
+            ("Title", updated.title),
+            ("Company", updated.company or "(unknown)"),
+            ("Status", updated.status),
+        ]
+        if cleaned_note:
+            items.append(("Note", cleaned_note))
+        render_summary_panel(cli_ctx.console, "Application Status Updated", items, plain=cli_ctx.plain)
+
+    @track_app.command("stats", cls=command_cls)
+    def track_stats_cmd(
+        ctx: typer.Context,
+        config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
+    ) -> None:
+        """Show aggregate statistics across all tracked applications."""
+        cli_ctx = _resolve_context(ctx, config_dir=config_dir, state_dir=state_dir, plain=plain, no_color=no_color)
+        _banner(cli_ctx)
+        store = ApplicationStore(cli_ctx.paths.applications_path)
+        try:
+            records = store.list_records()
+            counts = store.summary_counts()
+        except ApplicationStoreError as exc:
+            _fail(cli_ctx, "Application Store Error", str(exc), code=1, exc=exc)
+
+        ats_scores = [r.ats_score_after for r in records if r.ats_score_after is not None]
+        critic_scores = [r.critic_score for r in records if r.critic_score is not None]
+        items: list[tuple[str, str]] = [("Total Tracked", str(len(records)))]
+        for st, cnt in counts.items():
+            items.append((st, str(cnt)))
+        if ats_scores:
+            items.append(("Avg ATS After", f"{sum(ats_scores) / len(ats_scores):.1f}%"))
+        if critic_scores:
+            items.append(("Avg Critic", f"{sum(critic_scores) / len(critic_scores):.1f}/10"))
+        render_summary_panel(cli_ctx.console, "Application Tracker Stats", items, plain=cli_ctx.plain)
+
+    cli.add_typer(track_app, name="track")
+
     return cli
 
 
@@ -1120,9 +1691,11 @@ if __name__ == "__main__":
     main()
 
 __all__ = [
-    "CLIContext", "CLIServices", "DeliverHandler", "DeliverOptions", "DoctorHandler",
-    "DoctorNetworkChecker", "InitHandler", "InitOptions", "InitResult", "RunHandler",
-    "RunOptions", "RunResult", "ScheduleFormat", "ScheduleHandler", "ScheduleOptions",
-    "TUIHandler", "app", "build_default_schedule_snippet", "configure_services", "create_app",
-    "get_default_services", "main", "run_builtin_doctor_checks",
+    "ApplyHandler", "ApplyOptions", "CLIContext", "CLIServices", "DeliverHandler", "DeliverOptions",
+    "DoctorHandler", "DoctorNetworkChecker", "DossierInitHandler", "DossierInitOptions",
+    "DossierInitResult", "InitHandler", "InitOptions", "InitResult", "RunHandler", "RunOptions",
+    "RunResult", "ScheduleFormat", "ScheduleHandler", "ScheduleOptions", "TUIHandler",
+    "TailorHandler", "TailorItemResult", "TailorOptions", "app", "build_default_schedule_snippet",
+    "configure_services", "create_app", "get_default_services", "main",
+    "run_builtin_doctor_checks",
 ]
