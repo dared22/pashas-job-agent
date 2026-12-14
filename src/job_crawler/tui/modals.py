@@ -13,6 +13,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, DirectoryTree, Input, Select, Static, Switch
 from textual.worker import Worker, WorkerState
 
+from job_crawler.models.application import APPLICATION_STATUSES, ApplicationRecord, ApplicationStatus
 from job_crawler.models.delivery import DeliveryChannelType
 from job_crawler.models.profile import TrackConfig, normalize_country_code
 from job_crawler.models.source import BoardTarget
@@ -583,6 +584,81 @@ class TelegramSetupModal(_CancelModal[bool]):
             status.update(f"[#FB7185]Saved .env, but test send failed: {worker.error}[/]")
 
 
+class StatusUpdateModal(_CancelModal[tuple[ApplicationStatus, str] | None]):
+    """Modal dialog to update an application's tracker status with an optional note."""
+    _focus_id = "#status-note"
+
+    def __init__(self, record: ApplicationRecord) -> None:
+        super().__init__()
+        self.record = record
+
+    def compose(self) -> ComposeResult:
+        opts = [(st.replace("_", " ").title(), st) for st in APPLICATION_STATUSES]
+        with Vertical(classes="modal-dialog-compact"):
+            yield Static("Update Application Status", classes="modal-title")
+            yield Static(
+                f"[bold {FG_PRIMARY}]{self.record.title}[/]  [{FG_DIM}]@[/]  [{CYAN_ACCENT}]{self.record.company or 'Unknown'}[/]  "
+                f"[{FG_DIM}]· current:[/] [{PINK_PRIMARY}]{self.record.status.replace('_', ' ')}[/]",
+                classes="modal-subtitle",
+            )
+            yield _field_row("New status", Select(opts, value=self.record.status, allow_blank=False, id="status-select"))
+            yield _field_row("Note (optional)", Input(placeholder="e.g. Submitted via Greenhouse, recruiter replied…", id="status-note", classes="field-input"))
+            yield Static("", id="status-error", classes="modal-status")
+            yield Horizontal(Button("Cancel", id="status-cancel"), Button("Save Status", id="status-save", variant="primary"), classes="modal-actions")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "status-cancel":
+            self.dismiss(None)
+        elif event.button.id == "status-save":
+            self._submit()
+
+    def on_input_submitted(self, _event: Input.Submitted) -> None:
+        self._submit()
+
+    def _submit(self) -> None:
+        val = self.query_one("#status-select", Select).value
+        if val not in APPLICATION_STATUSES:
+            self.query_one("#status-error", Static).update(f"[{CORAL_ERROR}]Choose a valid status.[/]")
+            return
+        self.dismiss((cast(ApplicationStatus, val), self._in("#status-note")))
+
+
+class NoteModal(_CancelModal[str | None]):
+    """Modal dialog to append a note to a tracked application."""
+    _focus_id = "#note-input"
+
+    def __init__(self, record: ApplicationRecord) -> None:
+        super().__init__()
+        self.record = record
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-dialog-compact"):
+            yield Static("Add Application Note", classes="modal-title")
+            yield Static(
+                f"[bold {FG_PRIMARY}]{self.record.title}[/]  [{FG_DIM}]@[/]  [{CYAN_ACCENT}]{self.record.company or 'Unknown'}[/]",
+                classes="modal-subtitle",
+            )
+            yield _field_row("Note *", Input(placeholder="e.g. Technical interview scheduled for Tuesday 14:00", id="note-input", classes="field-input"))
+            yield Static("", id="note-error", classes="modal-status")
+            yield Horizontal(Button("Cancel", id="note-cancel"), Button("Add Note", id="note-save", variant="primary"), classes="modal-actions")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "note-cancel":
+            self.dismiss(None)
+        elif event.button.id == "note-save":
+            self._submit()
+
+    def on_input_submitted(self, _event: Input.Submitted) -> None:
+        self._submit()
+
+    def _submit(self) -> None:
+        note = self._in("#note-input")
+        if not note:
+            self.query_one("#note-error", Static).update(f"[{CORAL_ERROR}]Note cannot be empty.[/]")
+            return
+        self.dismiss(note)
+
+
 class HelpModal(ModalScreen[None]):
     """Quick keyboard shortcuts & navigation overlay."""
     BINDINGS = [("escape", "close", "Close"), ("q", "close", "Close"), ("?", "close", "Close")]
@@ -591,12 +667,14 @@ class HelpModal(ModalScreen[None]):
         keys = (
             ("Drop a CV", "Drag any .pdf, .md, or .txt CV from Finder into the Home box & press Enter"),
             ("Click / Tab", "Click any tab or button, or press Tab to move to the next page"),
-            ("1-7", "Jump straight to Home (1), Jobs (2), Job Boards (3), Profile (4), Alerts (5), Settings (6), Auto-Run (7)"),
+            ("1-9", "Jump to Home(1), Jobs(2), Boards(3), Profile(4), Alerts(5), Settings(6), Auto(7), Apply(8), Track(9)"),
             ("Esc", "Clear search or return to Home"),
             ("Ctrl+P", "Open Spotlight-style command menu from anywhere"),
             ("/", "Jump back to the Home search & CV box"),
             ("m / t / r", "Quick shortcuts: AI Model (m), Telegram Alerts (t), Find Jobs (r)"),
             ("o", "Open the selected job listing in your browser (Jobs page)"),
+            ("g / p / a / x", "Apply Studio: Generate (g), Preview PDFs (p), Approve & Handoff (a), Skip (x)"),
+            ("u / n", "Application Tracker: Update Status (u), Add Note (n)"),
             ("? / Ctrl+Q", "Toggle this guide (?) or quit cleanly (Ctrl+Q)"),
         )
         body = (

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from rich.markup import escape as _esc
 from rich.text import Text
 from textual import events, on
 from textual.app import App, ComposeResult
@@ -22,33 +23,57 @@ from job_crawler import __version__
 from job_crawler.cli.app import CLIServices, DeliverOptions, RunOptions, RunResult, ScheduleFormat
 from job_crawler.cli.components import DoctorCheck
 from job_crawler.config.paths import AppPaths
+from job_crawler.models.application import APPLICATION_STATUSES, ApplicationRecord, ApplicationStatus
 from job_crawler.models.delivery import DeliveryChannelType, DeliveryRecord, DeliveryResult
 from job_crawler.models.profile import CandidateProfile, DeliveryConfig, TrackConfig, normalize_country_code
 from job_crawler.models.source import (
     ATSBoardsConfig, BindeleddetSourceConfig, BoardTarget, BraveSearchConfig,
     FinnSourceConfig, LinkedInStagingConfig, SourcesConfig,
 )
+from job_crawler.models.tailor import ApplicationPacketResult
 from job_crawler.tui.backend import (
-    JobEntry, SetupStatus, TUIBackend, TUIStateSnapshot, compute_setup_status, copy_text_to_system_clipboard,
-    detect_pasted_api_key, inspect_path_input, open_url_in_browser, selected_job_to_entry, split_csv as _split_csv,
+    ApplyQueueItem, JobEntry, PacketView, SetupStatus, TUIBackend, TUIStateSnapshot, compute_setup_status,
+    copy_text_to_system_clipboard, detect_pasted_api_key, inspect_path_input, open_url_in_browser,
+    selected_job_to_entry, split_csv as _split_csv,
 )
 from job_crawler.tui.modals import (
-    BoardModal, CVFileBrowserModal, CVOnboardingModal, HelpModal, ModelPickerModal, TelegramSetupModal, TrackModal, _field_row,
+    BoardModal, CVFileBrowserModal, CVOnboardingModal, HelpModal, ModelPickerModal, NoteModal,
+    StatusUpdateModal, TelegramSetupModal, TrackModal, _field_row,
 )
 from job_crawler.tui.theme import (
     AMBER_WARNING, APP_CSS, CORAL_ERROR, CYAN_ACCENT, FG_DIM, FG_MUTED, FG_PRIMARY,
     FG_SECONDARY, MINT_SUCCESS, ORCHID_ACCENT, PASHAS_THEME, PINK_PRIMARY, render_brand_logo,
 )
 
-ViewId = Literal["home", "discover", "sources", "profile", "deliveries", "doctor", "schedule"]
-VIEW_ORDER: tuple[ViewId, ...] = ("home", "discover", "sources", "profile", "deliveries", "doctor", "schedule")
+ViewId = Literal["home", "discover", "sources", "profile", "deliveries", "doctor", "schedule", "apply", "tracker"]
+ApplyTabId = Literal["ats", "critic", "diff", "letter", "qa"]
+VIEW_ORDER: tuple[ViewId, ...] = ("home", "discover", "sources", "profile", "deliveries", "doctor", "schedule", "apply", "tracker")
 VIEW_LABELS: dict[ViewId, str] = {
     "home": "Home", "discover": "Jobs", "sources": "Boards", "profile": "Profile",
-    "deliveries": "Alerts", "doctor": "Settings", "schedule": "Auto",
+    "deliveries": "Alerts", "doctor": "Settings", "schedule": "Auto", "apply": "Apply", "tracker": "Track",
 }
 _COMPACT_LABELS: dict[ViewId, str] = {
     "home": "Home", "discover": "Jobs", "sources": "Brd", "profile": "Prof",
-    "deliveries": "Alrt", "doctor": "Cfg", "schedule": "Auto",
+    "deliveries": "Alrt", "doctor": "Cfg", "schedule": "Auto", "apply": "Aply", "tracker": "Trk",
+}
+_APPLY_TABS: tuple[tuple[ApplyTabId, str, str], ...] = (
+    ("ats", "ATS", "btn-tab-ats"),
+    ("critic", "Critic", "btn-tab-critic"),
+    ("diff", "CV Diff", "btn-tab-diff"),
+    ("letter", "Cover Letter", "btn-tab-letter"),
+    ("qa", "Q&A", "btn-tab-qa"),
+)
+_STATUS_COLORS: dict[str, str] = {
+    "cached": FG_MUTED,
+    "queued": FG_SECONDARY,
+    "packet_ready": CYAN_ACCENT,
+    "approved": PINK_PRIMARY,
+    "submitted": MINT_SUCCESS,
+    "needs_manual_submit": AMBER_WARNING,
+    "interviewing": ORCHID_ACCENT,
+    "offer": MINT_SUCCESS,
+    "rejected": CORAL_ERROR,
+    "withdrawn": FG_DIM,
 }
 
 
@@ -75,11 +100,14 @@ _BASE_HOME_ACTIONS: tuple[_HomeSuggestion, ...] = (
     _HomeSuggestion("action", "deliveries", "Alerts & digest history", "View sent digests and retry unsent alerts", "deliveries alerts telegram digest retry history outbox"),
     _HomeSuggestion("action", "doctor", "Settings & health check", "Test connections and manage API keys (.env)", "doctor settings health network env keys config token openai telegram"),
     _HomeSuggestion("action", "schedule", "Auto-run schedule", "Run automatically with macOS launchd or cron", "schedule auto cron launchd automation timer background"),
+    _HomeSuggestion("action", "apply", "Open Apply Studio", "Review tailored CV packets, ATS & Critic scores", "apply studio packet tailor cv cover letter ats critic diff review"),
+    _HomeSuggestion("action", "tracker", "Open Application Tracker", "Track pipeline stages, notes & ghost warnings", "tracker track pipeline applications status submitted interviewing offer"),
 )
 _ACTION_BY_KEY: dict[str, _HomeSuggestion] = {item.key: item for item in _BASE_HOME_ACTIONS}
 
 _ENV_FIELDS: tuple[tuple[str, str, str, bool], ...] = (
     ("AI model", "env-openai-model", "gpt-4o-mini or deepseek/deepseek-v4.1-flash", False),
+    ("Critic model", "env-critic-model", "Optional e.g. anthropic/claude-sonnet-5.5", False),
     ("Custom API URL", "env-openai-base", "Leave blank for OpenAI / auto OpenRouter", False),
     ("OpenAI key", "env-openai-key", "Leave blank to keep existing key", True),
     ("OpenRouter key", "env-openrouter-key", "sk-or-v1-... (DeepSeek, Qwen, Claude, GPT)", True),
@@ -117,6 +145,8 @@ _VIEW_PALETTE_HELP: tuple[tuple[ViewId, str, str], ...] = (
     ("deliveries", "Go to Alerts & History", "View sent job digests and retry unsent Telegram alerts"),
     ("doctor", "Go to Settings & Health", "Run health checks, pick AI model & edit API keys"),
     ("schedule", "Go to Auto-Run Schedule", "Set up automatic background runs (macOS launchd / cron)"),
+    ("apply", "Open Apply Studio", "Review tailored CVs, ATS & Critic scores, diffs, and approve packets"),
+    ("tracker", "Open Application Tracker", "Track application pipeline stages, ghost warnings, and notes"),
 )
 
 
@@ -169,6 +199,12 @@ class PashasJobAgentApp(App[None]):
         Binding("t", "hotkey('telegram')", "Telegram", show=False),
         Binding("d", "hotkey('doctor')", "Doctor", show=False),
         Binding("o", "open_selected_job", "Open URL", show=False),
+        Binding("g", "apply_generate", "Generate Packet", show=False),
+        Binding("p", "apply_preview", "Preview PDFs", show=False),
+        Binding("a", "apply_approve", "Approve & Handoff", show=False),
+        Binding("x", "apply_skip", "Skip", show=False),
+        Binding("u", "tracker_update_status", "Update Status", show=False),
+        Binding("n", "tracker_add_note", "Add Note", show=False),
         Binding("escape", "handle_escape", "Back", show=False),
     ]
 
@@ -190,6 +226,12 @@ class PashasJobAgentApp(App[None]):
         self._schedule_format: ScheduleFormat = "cron"
         self._doctor_checks: list[DoctorCheck] = []
         self._is_running_crawl = self._digest_view_mode = False
+        self._is_generating_packet = False
+        self._apply_items: list[ApplyQueueItem] = []
+        self._selected_apply_id: str | None = None
+        self._apply_tab: ApplyTabId = "ats"
+        self._tracker_records: list[ApplicationRecord] = []
+        self._selected_tracker_id: str | None = None
 
     def _in(self, wid: str) -> str:
         return self.query_one(wid, Input).value.strip()
@@ -213,9 +255,11 @@ class PashasJobAgentApp(App[None]):
             yield from self._compose_deliveries_view()
             yield from self._compose_doctor_view()
             yield from self._compose_schedule_view()
+            yield from self._compose_apply_view()
+            yield from self._compose_tracker_view()
 
         hints = "  ".join(f"[bold {FG_PRIMARY}]{k}[/] [{FG_MUTED}]{d}[/]" for k, d in (
-            ("Enter", "select"), ("Esc", "home"), ("Tab", "next"), ("1-7", "pages"),
+            ("Enter", "select"), ("Esc", "home"), ("Tab", "next"), ("1-9", "pages"),
             ("Ctrl+P", "menu"), ("?", "help"), ("Ctrl+Q", "quit"),
         ))
         yield Static(f"[bold {PINK_PRIMARY}]PashasJobAgent[/] [{FG_DIM}]v{__version__}[/]  [{FG_DIM}]|[/]  {hints}", id="bottom-bar")
@@ -416,6 +460,77 @@ class PashasJobAgentApp(App[None]):
             id="view-schedule", classes="view-container",
         )
 
+    def _compose_apply_view(self) -> ComposeResult:
+        yield Vertical(
+            _view_header(
+                "Apply Studio",
+                Button("Generate (g)", id="btn-apply-generate", variant="primary"),
+                Button("Preview PDFs (p)", id="btn-apply-preview"),
+                Button("Approve & Handoff (a)", id="btn-apply-approve"),
+                Button("Skip (x)", id="btn-apply-skip"),
+                Button("Refresh", id="btn-apply-refresh"),
+            ),
+            Static("", id="apply-subtitle", classes="view-subtitle"),
+            Horizontal(
+                Vertical(DataTable(id="apply-table", cursor_type="row"), classes="split-left"),
+                Vertical(
+                    Horizontal(
+                        *(
+                            Button(
+                                label,
+                                id=bid,
+                                variant="primary" if tab_id == "ats" else "default",
+                                classes="seg-btn",
+                            )
+                            for tab_id, label, bid in _APPLY_TABS
+                        ),
+                        classes="apply-tabs",
+                    ),
+                    VerticalScroll(
+                        Static(
+                            f"[{FG_MUTED}]Select a posting on the left, then press [bold {PINK_PRIMARY}]g[/] to generate a tailored packet.[/]",
+                            id="apply-inspector",
+                        ),
+                        classes="detail-scroll",
+                    ),
+                    classes="split-right",
+                ),
+                classes="split-horizontal",
+            ),
+            id="view-apply", classes="view-container",
+        )
+
+    def _compose_tracker_view(self) -> ComposeResult:
+        status_opts = [("All statuses", "all"), *((st.replace("_", " ").title(), st) for st in APPLICATION_STATUSES)]
+        yield Vertical(
+            _view_header(
+                "Application Tracker",
+                Button("Update Status (u)", id="btn-tracker-status", variant="primary"),
+                Button("Add Note (n)", id="btn-tracker-note"),
+                Button("Open in Apply", id="btn-tracker-open-apply"),
+                Button("Refresh", id="btn-tracker-refresh"),
+            ),
+            Static("", id="tracker-summary", classes="tracker-summary-bar"),
+            Horizontal(
+                Input(placeholder="Filter by company, role, country, status, or note…", id="tracker-filter", classes="field-input"),
+                Static("Status", classes="field-sub-label"),
+                Select(status_opts, value="all", allow_blank=False, id="tracker-status-filter"),
+                classes="field-row",
+            ),
+            Horizontal(
+                Vertical(DataTable(id="tracker-table", cursor_type="row"), classes="split-left"),
+                VerticalScroll(
+                    Static(
+                        f"[{FG_MUTED}]No tracked applications yet. Generate or approve a packet in Apply Studio.[/]",
+                        id="tracker-detail",
+                    ),
+                    classes="split-right detail-scroll",
+                ),
+                classes="split-horizontal",
+            ),
+            id="view-tracker", classes="view-container",
+        )
+
     # -- Lifecycle & State Refresh --
 
     def on_mount(self) -> None:
@@ -428,6 +543,8 @@ class PashasJobAgentApp(App[None]):
             ("#prof-tracks-table", ("ID", "Track", "Pts", "Title Keywords", "Queries", "Priority")),
             ("#deliveries-table", ("Delivery ID", "Channel", "Status", "Chunks", "Created")),
             ("#doctor-table", ("Check", "Status", "Details")),
+            ("#apply-table", ("Company", "Role", "Match", "ATS", "Critic", "Status")),
+            ("#tracker-table", ("Company", "Role", "Status", "Match", "ATS", "Critic", "Updated")),
         ):
             self.query_one(tid, DataTable).add_columns(*cols)
         self._refresh_all_views()
@@ -559,6 +676,8 @@ class PashasJobAgentApp(App[None]):
         self._populate_env_form()
         self._run_local_doctor_sync()
         self._refresh_schedule_preview()
+        self._populate_apply_view()
+        self._populate_tracker_view()
 
     # -- Navigation & Key Handling --
 
@@ -575,6 +694,12 @@ class PashasJobAgentApp(App[None]):
             self._populate_deliveries_view()
         elif view_id == "doctor":
             self._run_local_doctor_sync()
+        elif view_id == "apply":
+            self._populate_apply_view()
+            self.query_one("#apply-table", DataTable).focus()
+        elif view_id == "tracker":
+            self._populate_tracker_view()
+            self.query_one("#tracker-table", DataTable).focus()
 
     def _is_typing_in_input(self) -> bool:
         return isinstance(self.focused, Input)
@@ -633,6 +758,30 @@ class PashasJobAgentApp(App[None]):
         if not self._is_typing_in_input() and self.current_view == "discover" and self._selected_job is not None:
             self._open_job_url(self._selected_job.url)
 
+    def action_apply_generate(self) -> None:
+        if not self._is_typing_in_input() and self.current_view == "apply":
+            self._start_packet_generation()
+
+    def action_apply_preview(self) -> None:
+        if not self._is_typing_in_input() and self.current_view == "apply":
+            self._preview_selected_packet_pdfs()
+
+    def action_apply_approve(self) -> None:
+        if not self._is_typing_in_input() and self.current_view == "apply":
+            self._approve_selected_packet()
+
+    def action_apply_skip(self) -> None:
+        if not self._is_typing_in_input() and self.current_view == "apply":
+            self._skip_selected_apply_item()
+
+    def action_tracker_update_status(self) -> None:
+        if not self._is_typing_in_input() and self.current_view == "tracker":
+            self._open_tracker_status_modal()
+
+    def action_tracker_add_note(self) -> None:
+        if not self._is_typing_in_input() and self.current_view == "tracker":
+            self._open_tracker_note_modal()
+
     # -- Home Universal Spotlight & CV Drop Bar --
 
     def _default_home_suggestions(self) -> list[_HomeSuggestion]:
@@ -642,7 +791,7 @@ class PashasJobAgentApp(App[None]):
         elif not st.has_profile:
             order = ("cv", "run", "telegram", "sources")
         else:
-            order = ("run", "dry", "cv", "model", "telegram", "sources")
+            order = ("run", "apply", "tracker", "cv", "model", "sources")
         return [_ACTION_BY_KEY[k] for k in order]
 
     def _rebuild_home_suggestions(self, query: str) -> None:
@@ -865,6 +1014,20 @@ class PashasJobAgentApp(App[None]):
             "btn-sched-weekly": lambda: self._apply_schedule_preset("0 8 * * 1"),
             "btn-sched-generate": self._refresh_schedule_preview,
             "btn-sched-copy": self._copy_schedule_snippet,
+            "btn-apply-generate": self._start_packet_generation,
+            "btn-apply-preview": self._preview_selected_packet_pdfs,
+            "btn-apply-approve": self._approve_selected_packet,
+            "btn-apply-skip": self._skip_selected_apply_item,
+            "btn-apply-refresh": lambda: (self._refresh_all_views(), self.notify("Refreshed Apply Studio")),
+            "btn-tab-ats": lambda: self._set_apply_tab("ats"),
+            "btn-tab-critic": lambda: self._set_apply_tab("critic"),
+            "btn-tab-diff": lambda: self._set_apply_tab("diff"),
+            "btn-tab-letter": lambda: self._set_apply_tab("letter"),
+            "btn-tab-qa": lambda: self._set_apply_tab("qa"),
+            "btn-tracker-status": self._open_tracker_status_modal,
+            "btn-tracker-note": self._open_tracker_note_modal,
+            "btn-tracker-open-apply": self._open_selected_tracker_in_apply,
+            "btn-tracker-refresh": lambda: (self._refresh_all_views(), self.notify("Refreshed Tracker")),
         }
         if fn := dispatch.get(bid):
             fn()
@@ -1188,7 +1351,12 @@ class PashasJobAgentApp(App[None]):
     def _populate_env_form(self) -> None:
         sec = self.snapshot.secrets
         self.query_one("#env-path-label", Static).update(f"[{FG_MUTED}]File: {self.snapshot.paths.config_env_path}[/]")
-        for wid, val in (("#env-openai-model", sec.openai_model or ""), ("#env-openai-base", sec.openai_base_url or ""), ("#env-tg-chat", sec.telegram_chat_id or "")):
+        for wid, val in (
+            ("#env-openai-model", sec.openai_model or ""),
+            ("#env-critic-model", sec.critic_model or ""),
+            ("#env-openai-base", sec.openai_base_url or ""),
+            ("#env-tg-chat", sec.telegram_chat_id or ""),
+        ):
             self.query_one(wid, Input).value = val
         for wid, is_set, fallback in (
             ("#env-openai-key", sec.has_openai, "sk-..."),
@@ -1219,7 +1387,9 @@ class PashasJobAgentApp(App[None]):
 
     def _save_env_from_form(self) -> None:
         updates: dict[str, str | None] = {
-            "OPENAI_MODEL": self._in("#env-openai-model"), "OPENAI_BASE_URL": self._in("#env-openai-base"),
+            "OPENAI_MODEL": self._in("#env-openai-model"),
+            "CRITIC_MODEL": self._in("#env-critic-model"),
+            "OPENAI_BASE_URL": self._in("#env-openai-base"),
             "TELEGRAM_CHAT_ID": self._in("#env-tg-chat"),
         }
         for env_key, wid in (("OPENAI_API_KEY", "#env-openai-key"), ("OPENROUTER_API_KEY", "#env-openrouter-key"), ("TELEGRAM_BOT_TOKEN", "#env-tg-token"), ("BRAVE_API_KEY", "#env-brave-key")):
@@ -1265,10 +1435,514 @@ class PashasJobAgentApp(App[None]):
         self.copy_to_clipboard(snippet)
         self.notify("Copied schedule snippet to clipboard!" if copied else "Sent snippet to terminal clipboard.")
 
+    # -- Apply Review Studio --
+
+    @staticmethod
+    def _fmt_ats_pair(before: float | None, after: float | None) -> str:
+        if before is not None and after is not None:
+            return f"{before:.0f}->{after:.0f}%"
+        if after is not None:
+            return f"{after:.0f}%"
+        return "-"
+
+    @staticmethod
+    def _fmt_critic(score: float | None) -> str:
+        return f"{score:.1f}/10" if score is not None else "-"
+
+    def _selected_apply_item(self) -> ApplyQueueItem | None:
+        if not self._apply_items:
+            return None
+        if self._selected_apply_id:
+            for item in self._apply_items:
+                if item.job_id == self._selected_apply_id:
+                    return item
+        return self._apply_items[0]
+
+    def _populate_apply_view(self) -> None:
+        sec = self.snapshot.secrets
+        dossier_badge = (
+            f"[{MINT_SUCCESS}]dossier.yaml ready[/]"
+            if self.snapshot.has_dossier
+            else f"[{AMBER_WARNING}]dossier.yaml missing (run `job-crawler dossier init`)[/]"
+        )
+        critic_model = sec.effective_critic_model()
+        critic_note = f"{critic_model} (dedicated)" if sec.has_dedicated_critic else f"{critic_model} (same as generator)"
+        self.query_one("#apply-subtitle", Static).update(
+            f"{dossier_badge}  [{FG_DIM}]·[/]  [{FG_MUTED}]Generator:[/] [{CYAN_ACCENT}]{_esc(sec.openai_model)}[/]  "
+            f"[{FG_DIM}]·[/]  [{FG_MUTED}]Critic:[/] [{PINK_PRIMARY}]{_esc(critic_note)}[/]"
+        )
+
+        self._apply_items = self.backend.list_apply_queue(self.snapshot)
+        table = self.query_one("#apply-table", DataTable)
+        table.clear()
+        for idx, item in enumerate(self._apply_items):
+            match_cell = (
+                Text(f"{item.match_score:>3}", style=f"bold {PINK_PRIMARY if item.match_score >= 85 else (MINT_SUCCESS if item.match_score >= 70 else FG_SECONDARY)}")
+                if item.match_score is not None
+                else Text("  -", style=FG_DIM)
+            )
+            ats_txt = self._fmt_ats_pair(item.ats_score_before, item.ats_score_after)
+            critic_txt = self._fmt_critic(item.critic_score)
+            st_col = _STATUS_COLORS.get(item.status, FG_MUTED)
+            table.add_row(
+                (item.company or "-")[:14],
+                item.title[:22],
+                match_cell,
+                Text(ats_txt, style=MINT_SUCCESS if item.ats_score_after is not None else FG_DIM),
+                Text(critic_txt, style=PINK_PRIMARY if (item.critic_score or 0) >= 8.0 else (AMBER_WARNING if item.critic_score is not None else FG_DIM)),
+                Text(item.status.replace("_", " ")[:12], style=st_col),
+                key=str(idx),
+            )
+
+        if self._apply_items:
+            if not self._selected_apply_id or all(i.job_id != self._selected_apply_id for i in self._apply_items):
+                self._selected_apply_id = self._apply_items[0].job_id
+            sel_idx = next((idx for idx, it in enumerate(self._apply_items) if it.job_id == self._selected_apply_id), 0)
+            table.move_cursor(row=sel_idx)
+        else:
+            self._selected_apply_id = None
+        self._render_apply_inspector()
+
+    @on(DataTable.RowHighlighted, "#apply-table")
+    def _on_apply_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.cursor_row is not None and 0 <= event.cursor_row < len(self._apply_items):
+            self._selected_apply_id = self._apply_items[event.cursor_row].job_id
+            self._render_apply_inspector()
+
+    def _set_apply_tab(self, tab_id: ApplyTabId) -> None:
+        self._apply_tab = tab_id
+        for tid, _, bid in _APPLY_TABS:
+            self.query_one(f"#{bid}", Button).variant = "primary" if tid == tab_id else "default"
+        self._render_apply_inspector()
+
+    def _render_apply_inspector(self) -> None:
+        inspector = self.query_one("#apply-inspector", Static)
+        item = self._selected_apply_item()
+        if item is None:
+            inspector.update(
+                f"[{FG_MUTED}]No cached job postings or packets found yet.\n\n"
+                f"Run a discovery crawl first to populate cached postings in [bold {FG_PRIMARY}]state/postings/[/].[/]"
+            )
+            return
+
+        packet = self.backend.load_packet_view(item.job_id)
+        header = (
+            f"[bold {FG_PRIMARY}]{_esc(item.title)}[/]\n"
+            f"[{FG_SECONDARY}]{_esc(item.company or 'Unknown company')}[/]  [{FG_DIM}]·[/]  "
+            f"[{CYAN_ACCENT}]{_esc(item.location or item.country)}[/]  [{FG_DIM}]·[/]  "
+            f"[{_STATUS_COLORS.get(item.status, FG_MUTED)}]{_esc(item.status.replace('_', ' '))}[/]\n"
+        )
+        if not packet.exists:
+            inspector.update(
+                header
+                + f"\n[{AMBER_WARNING}]No tailored packet generated yet for this posting.[/]\n\n"
+                + f"[{FG_SECONDARY}]Press [bold {PINK_PRIMARY}]g[/] or click [bold {PINK_PRIMARY}]Generate (g)[/] to run the fact-locked Tailor + Critic pipeline.[/]\n"
+                + (f"\n[{FG_DIM}]URL: {_esc(item.apply_url or item.url)}[/]" if (item.apply_url or item.url) else "")
+            )
+            return
+
+        if self._apply_tab == "ats":
+            body = self._format_ats_tab(packet)
+        elif self._apply_tab == "critic":
+            body = self._format_critic_tab(packet)
+        elif self._apply_tab == "diff":
+            body = self._format_diff_tab(packet)
+        elif self._apply_tab == "letter":
+            body = self._format_letter_tab(packet)
+        else:
+            body = self._format_qa_tab(packet)
+        inspector.update(header + "\n" + body)
+
+    def _format_ats_tab(self, packet: PacketView) -> str:
+        rep = packet.ats_report
+        if not rep:
+            return f"[{FG_MUTED}]No ATS report available in this packet.[/]"
+        before = rep.get("ats_before") if isinstance(rep.get("ats_before"), dict) else {}
+        after = rep.get("ats_after") if isinstance(rep.get("ats_after"), dict) else {}
+        parse = rep.get("ats_parse") if isinstance(rep.get("ats_parse"), dict) else {}
+        ver = rep.get("verification") if isinstance(rep.get("verification"), dict) else {}
+
+        b_score = before.get("weighted_score")
+        a_score = after.get("weighted_score")
+        b_must = before.get("must_have_coverage")
+        a_must = after.get("must_have_coverage")
+        lines = [
+            f"[bold {PINK_PRIMARY}]ATS Keyword Coverage[/]",
+            *_kv_lines((
+                ("Weighted", f"[bold {MINT_SUCCESS}]{b_score:.1f}% -> {a_score:.1f}%[/]" if isinstance(b_score, (int, float)) and isinstance(a_score, (int, float)) else "-"),
+                ("Must-have", f"[{CYAN_ACCENT}]{b_must:.1f}% -> {a_must:.1f}%[/]" if isinstance(b_must, (int, float)) and isinstance(a_must, (int, float)) else "-"),
+                ("Best round", f"[{FG_PRIMARY}]#{rep.get('best_round', 1)}[/]"),
+            )),
+        ]
+        matched = after.get("covered_must_have") or after.get("matched_must_have") or []
+        missing = after.get("missing_must_have") or []
+        if matched:
+            lines.append(f"[{FG_MUTED}]Matched    [/] [{MINT_SUCCESS}]{_esc(', '.join(str(x) for x in matched))}[/]")
+        if missing:
+            lines.append(f"[{FG_MUTED}]Gaps       [/] [{AMBER_WARNING}]{_esc(', '.join(str(x) for x in missing))}[/]")
+
+        parse_ok = bool(parse.get("passed"))
+        ver_ok = bool(ver.get("passed"))
+        lines.extend([
+            "",
+            f"[bold {PINK_PRIMARY}]PDF Parseability & Fact Verification[/]",
+            *_kv_lines((
+                ("ATS Parse", f"[{MINT_SUCCESS}]PASS[/]" if parse_ok else f"[{CORAL_ERROR}]FAIL[/]"),
+                ("Pages", f"[{FG_PRIMARY}]{parse.get('page_count', '-')}[/]"),
+                ("Verifier", f"[{MINT_SUCCESS}]PASS[/]" if ver_ok else f"[{CORAL_ERROR}]FAIL[/]"),
+            )),
+        ])
+        for issue in (parse.get("issues") or ()):
+            lines.append(f"  [{AMBER_WARNING}]• {_esc(str(issue))}[/]")
+        for issue in (ver.get("issues") or ()):
+            if isinstance(issue, dict):
+                sev = str(issue.get("severity") or "warning")
+                col = CORAL_ERROR if sev == "error" else AMBER_WARNING
+                lines.append(f"  [{col}]• \\[{_esc(str(issue.get('category') or ''))}] {_esc(str(issue.get('detail') or ''))}[/]")
+        if packet.cv_pdf_path:
+            lines.extend(["", f"[{FG_DIM}]CV PDF: {_esc(str(packet.cv_pdf_path))}[/]"])
+        return "\n".join(lines)
+
+    def _format_critic_tab(self, packet: PacketView) -> str:
+        rep = packet.critic_report
+        if not rep:
+            return f"[{FG_MUTED}]No Critic report available in this packet.[/]"
+        crit = rep.get("critique") if isinstance(rep.get("critique"), dict) else None
+        if not crit:
+            return f"[{FG_MUTED}]Adversarial Critic was skipped or did not run for this packet.[/]"
+        verdict = str(crit.get("verdict") or "revise")
+        v_col = MINT_SUCCESS if verdict == "pass" else AMBER_WARNING
+        overall = crit.get("overall_score")
+        overall_str = f"{overall:.1f}/10" if isinstance(overall, (int, float)) else "-"
+        lines = [
+            f"[bold {PINK_PRIMARY}]Adversarial Critic Verdict[/]",
+            *_kv_lines((
+                ("Verdict", f"[bold {v_col}]{verdict.upper()}[/]  ([{FG_PRIMARY}]{overall_str}[/])"),
+                ("Human", f"[{FG_PRIMARY}]{crit.get('human_authenticity', '-')}/10[/]"),
+                ("Voice", f"[{FG_PRIMARY}]{crit.get('voice_match', '-')}/10[/]"),
+                ("Keywords", f"[{FG_PRIMARY}]{crit.get('keyword_naturalness', '-')}/10[/]"),
+                ("Plausible", f"[{FG_PRIMARY}]{crit.get('claim_plausibility', '-')}/10[/]"),
+                ("Specific", f"[{FG_PRIMARY}]{crit.get('specificity', '-')}/10[/]"),
+            )),
+        ]
+        if summary := str(crit.get("summary") or "").strip():
+            lines.extend(["", f"[bold {CYAN_ACCENT}]Summary[/]", f"[{FG_SECONDARY}]{_esc(summary)}[/]"])
+        spans = crit.get("flagged_spans") or []
+        if spans:
+            lines.extend(["", f"[bold {AMBER_WARNING}]Flagged Spans ({len(spans)})[/]"])
+            for sp in spans:
+                if isinstance(sp, dict):
+                    doc = _esc(str(sp.get("document") or "cv"))
+                    cat = _esc(str(sp.get("tell_category") or "tell"))
+                    quote = _esc(str(sp.get("quoted_text") or ""))
+                    fix = _esc(str(sp.get("fix_instruction") or ""))
+                    lines.append(f"  [{CORAL_ERROR}]• \\[{doc}/{cat}][/] \"{quote}\"\n    [{FG_MUTED}]Fix: {fix}[/]")
+        rounds = rep.get("rounds") or []
+        if rounds:
+            lines.extend(["", f"[bold {PINK_PRIMARY}]GAN Rounds ({len(rounds)})[/]"])
+            for r in rounds:
+                if isinstance(r, dict):
+                    rc = r.get("critique") if isinstance(r.get("critique"), dict) else None
+                    c_str = f"{rc.get('overall_score', '-')}/10 ({rc.get('verdict', '-')})" if rc else "skipped"
+                    kw = r.get("keyword_weighted_score")
+                    kw_str = f"{kw:.1f}%" if isinstance(kw, (int, float)) else "-"
+                    lines.append(f"  [{CYAN_ACCENT}]Round #{r.get('round_number', '?')}[/]  ATS={kw_str}  Critic={_esc(c_str)}")
+        return "\n".join(lines)
+
+    def _format_diff_tab(self, packet: PacketView) -> str:
+        if not packet.cv_diff.strip():
+            return f"[{FG_MUTED}]No CV diff recorded for this packet.[/]"
+        lines = [f"[bold {PINK_PRIMARY}]Tailored CV Diff vs Master Dossier[/]", ""]
+        for raw_line in packet.cv_diff.splitlines():
+            escaped = _esc(raw_line)
+            if raw_line.startswith(("+++", "---")):
+                lines.append(f"[bold {PINK_PRIMARY}]{escaped}[/]")
+            elif raw_line.startswith("@@"):
+                lines.append(f"[{CYAN_ACCENT}]{escaped}[/]")
+            elif raw_line.startswith("+"):
+                lines.append(f"[{MINT_SUCCESS}]{escaped}[/]")
+            elif raw_line.startswith("-"):
+                lines.append(f"[{CORAL_ERROR}]{escaped}[/]")
+            else:
+                lines.append(f"[{FG_SECONDARY}]{escaped}[/]")
+        return "\n".join(lines)
+
+    def _format_letter_tab(self, packet: PacketView) -> str:
+        lines = [f"[bold {PINK_PRIMARY}]Cover Letter[/]", ""]
+        if packet.cover_letter_text:
+            lines.append(f"[{FG_SECONDARY}]{_esc(packet.cover_letter_text)}[/]")
+        elif packet.cover_letter_pdf_path is not None:
+            lines.append(f"[{AMBER_WARNING}]Cover letter PDF exists, but plain text preview could not be extracted.[/]")
+        else:
+            lines.append(f"[{FG_MUTED}]No cover letter found in this packet.[/]")
+        if packet.cover_letter_pdf_path is not None:
+            lines.extend(["", f"[{FG_DIM}]PDF: {_esc(str(packet.cover_letter_pdf_path))}[/]"])
+        return "\n".join(lines)
+
+    def _format_qa_tab(self, packet: PacketView) -> str:
+        if not packet.qa_answers:
+            return f"[{FG_MUTED}]No screening Q&A answers in this packet.[/]"
+        lines = [f"[bold {PINK_PRIMARY}]Screening Q&A ({len(packet.qa_answers)})[/]", ""]
+        for idx, qa in enumerate(packet.qa_answers, start=1):
+            q = _esc(str(qa.get("question") or ""))
+            a = _esc(str(qa.get("answer") or ""))
+            src = str(qa.get("source") or "generated")
+            needs = bool(qa.get("needs_user_input")) or src == "needs_user_input"
+            badge_col = AMBER_WARNING if needs else (MINT_SUCCESS if src == "qa_bank" else CYAN_ACCENT)
+            lines.append(f"[bold {FG_PRIMARY}]{idx}. {q}[/]  [{badge_col}]\\[{_esc(src)}][/]")
+            lines.append(f"   [{AMBER_WARNING if needs else FG_SECONDARY}]{a or '(Needs your manual answer)'}[/]\n")
+        return "\n".join(lines)
+
+    def _start_packet_generation(self) -> None:
+        if self._is_generating_packet:
+            self.notify("Packet generation is already running.", severity="warning")
+            return
+        item = self._selected_apply_item()
+        if item is None:
+            self.notify("Select a job posting first.", severity="warning")
+            return
+        self._is_generating_packet = True
+        self.query_one("#btn-apply-generate", Button).disabled = True
+        self.set_status_pill(f"Tailoring {item.company or item.job_id[:8]}…", level="running")
+        self.notify(f"Generating tailored packet for {item.title}…")
+        target_id = item.job_id
+        self.run_worker(
+            lambda: self.backend.generate_packet(target_id, enable_critic=True),
+            thread=True,
+            exclusive=True,
+            exit_on_error=False,
+            name="apply-generate",
+        )
+
+    def _preview_selected_packet_pdfs(self) -> None:
+        item = self._selected_apply_item()
+        if item is None:
+            self.notify("Select a job posting first.", severity="warning")
+            return
+        packet = self.backend.load_packet_view(item.job_id)
+        opened: list[str] = []
+        for label, pdf_path in (("CV", packet.cv_pdf_path), ("Cover Letter", packet.cover_letter_pdf_path)):
+            if pdf_path is not None and self.backend.open_path_in_os(pdf_path):
+                opened.append(label)
+        if opened:
+            self.notify(f"Opened {' & '.join(opened)} PDF in OS viewer.")
+        else:
+            self.notify("No PDFs found to preview. Generate a packet first (press 'g').", severity="warning")
+
+    def _approve_selected_packet(self) -> None:
+        item = self._selected_apply_item()
+        if item is None:
+            self.notify("Select a job posting first.", severity="warning")
+            return
+        res = self.backend.assisted_handoff(item.job_id)
+        if res.qa_text:
+            self.copy_to_clipboard(res.qa_text)
+        parts: list[str] = ["Approved"]
+        if res.url_opened:
+            parts.append("opened apply URL")
+        if res.folder_opened:
+            parts.append("revealed packet folder")
+        if res.qa_copied or res.qa_text:
+            parts.append("copied Q&A")
+        self._ok_refresh("Approved & handed off", " · ".join(parts))
+
+    def _skip_selected_apply_item(self) -> None:
+        item = self._selected_apply_item()
+        if item is None:
+            self.notify("Select a job posting first.", severity="warning")
+            return
+        try:
+            self.backend.update_application_status(item.job_id, "withdrawn", note="Skipped in Apply Studio")
+        except Exception as exc:
+            self._fail_status("Skip failed", f"Could not skip application: {exc}")
+            return
+        self._ok_refresh("Marked withdrawn", f"Skipped {item.title}")
+
+    # -- Application Tracker Board --
+
+    def _selected_tracker_record(self) -> ApplicationRecord | None:
+        if not self._tracker_records:
+            return None
+        if self._selected_tracker_id:
+            for rec in self._tracker_records:
+                if rec.job_id == self._selected_tracker_id:
+                    return rec
+        return self._tracker_records[0]
+
+    def _populate_tracker_view(self) -> None:
+        counts = self.backend.application_summary_counts()
+        summary_stages = (
+            ("Packet Ready", "packet_ready", CYAN_ACCENT),
+            ("Approved", "approved", PINK_PRIMARY),
+            ("Submitted", "submitted", MINT_SUCCESS),
+            ("Interviewing", "interviewing", ORCHID_ACCENT),
+            ("Offer", "offer", MINT_SUCCESS),
+            ("Rejected", "rejected", CORAL_ERROR),
+        )
+        pills = [
+            f"[{FG_MUTED}]{label}[/] [bold {col}]{counts.get(key, 0)}[/]"
+            for label, key, col in summary_stages
+        ]
+        total = len(self.snapshot.applications)
+        self.query_one("#tracker-summary", Static).update(
+            f"[bold {FG_PRIMARY}]Total {total}[/]  [{FG_DIM}]|[/]  " + f"  [{FG_DIM}]·[/]  ".join(pills)
+        )
+
+        query_tokens = self.query_one("#tracker-filter", Input).value.strip().lower().split()
+        status_sel = self.query_one("#tracker-status-filter", Select).value
+        status_filter = str(status_sel) if status_sel in APPLICATION_STATUSES else "all"
+
+        filtered = [
+            rec
+            for rec in self.snapshot.applications
+            if (status_filter == "all" or rec.status == status_filter)
+            and (
+                not query_tokens
+                or all(
+                    t in f"{rec.company} {rec.title} {rec.country} {rec.status} {rec.ats_platform} {' '.join(rec.notes)}".lower()
+                    for t in query_tokens
+                )
+            )
+        ]
+        self._tracker_records = filtered
+        table = self.query_one("#tracker-table", DataTable)
+        table.clear()
+        for idx, rec in enumerate(filtered):
+            st_col = _STATUS_COLORS.get(rec.status, FG_MUTED)
+            table.add_row(
+                (rec.company or "-")[:14],
+                rec.title[:22],
+                Text(rec.status.replace("_", " ")[:14], style=f"bold {st_col}"),
+                str(rec.match_score) if rec.match_score is not None else "-",
+                self._fmt_ats_pair(rec.ats_score_before, rec.ats_score_after),
+                self._fmt_critic(rec.critic_score),
+                rec.updated_at.replace("T", " ")[:10],
+                key=str(idx),
+            )
+        if filtered:
+            if not self._selected_tracker_id or all(r.job_id != self._selected_tracker_id for r in filtered):
+                self._selected_tracker_id = filtered[0].job_id
+            sel_idx = next((idx for idx, r in enumerate(filtered) if r.job_id == self._selected_tracker_id), 0)
+            table.move_cursor(row=sel_idx)
+        else:
+            self._selected_tracker_id = None
+        self._render_tracker_detail()
+
+    @on(Input.Changed, "#tracker-filter")
+    def _on_tracker_filter_changed(self, _event: Input.Changed) -> None:
+        self._populate_tracker_view()
+
+    @on(Select.Changed, "#tracker-status-filter")
+    def _on_tracker_status_filter_changed(self, _event: Select.Changed) -> None:
+        self._populate_tracker_view()
+
+    @on(DataTable.RowHighlighted, "#tracker-table")
+    def _on_tracker_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.cursor_row is not None and 0 <= event.cursor_row < len(self._tracker_records):
+            self._selected_tracker_id = self._tracker_records[event.cursor_row].job_id
+            self._render_tracker_detail()
+
+    def _render_tracker_detail(self) -> None:
+        detail = self.query_one("#tracker-detail", Static)
+        rec = self._selected_tracker_record()
+        if rec is None:
+            detail.update(
+                f"[{FG_MUTED}]No matching tracked applications.\n\n"
+                f"Generate or approve a packet in [bold {PINK_PRIMARY}]Apply Studio (8)[/] to start tracking.[/]"
+            )
+            return
+        st_col = _STATUS_COLORS.get(rec.status, FG_MUTED)
+        lines = [
+            f"[bold {FG_PRIMARY}]{_esc(rec.title)}[/]",
+            f"[{FG_SECONDARY}]{_esc(rec.company or 'Unknown company')}[/]  [{FG_DIM}]·[/]  "
+            f"[{CYAN_ACCENT}]{_esc(rec.country)}[/]  [{FG_DIM}]·[/]  [{FG_MUTED}]{_esc(rec.ats_platform)}[/]",
+            "",
+            *_kv_lines((
+                ("Status", f"[bold {st_col}]{_esc(rec.status.replace('_', ' '))}[/]"),
+                ("Match", f"[bold {PINK_PRIMARY}]{rec.match_score}[/]" if rec.match_score is not None else "-"),
+                ("ATS Score", f"[{MINT_SUCCESS}]{self._fmt_ats_pair(rec.ats_score_before, rec.ats_score_after)}[/]"),
+                ("Critic", f"[{PINK_PRIMARY}]{self._fmt_critic(rec.critic_score)}[/]"),
+                ("Updated", f"[{FG_PRIMARY}]{_esc(rec.updated_at.replace('T', ' ')[:19])}[/]"),
+                ("Submitted", f"[{MINT_SUCCESS}]{_esc(rec.submitted_at.replace('T', ' ')[:19])}[/]" if rec.submitted_at else f"[{FG_DIM}]Not yet[/]"),
+            )),
+            "",
+            f"[bold {FG_PRIMARY}]URL[/]",
+            f"[underline {CYAN_ACCENT}]{_esc(rec.url)}[/]",
+        ]
+        if rec.ghost_warnings:
+            lines.extend(["", f"[bold {AMBER_WARNING}]Ghost Job Warnings ({len(rec.ghost_warnings)})[/]"])
+            for w in rec.ghost_warnings:
+                lines.append(f"  [{AMBER_WARNING}]! {_esc(w)}[/]")
+        if rec.notes:
+            lines.extend(["", f"[bold {PINK_PRIMARY}]Notes ({len(rec.notes)})[/]"])
+            for note in rec.notes:
+                lines.append(f"  [{FG_SECONDARY}]• {_esc(note)}[/]")
+        if rec.history:
+            lines.extend(["", f"[bold {CYAN_ACCENT}]Status History[/]"])
+            for tr in reversed(rec.history[-8:]):
+                frm = f"{tr.from_status} -> " if tr.from_status else ""
+                note_sfx = f"  [{FG_MUTED}]({_esc(tr.note)})[/]" if tr.note else ""
+                lines.append(
+                    f"  [{FG_DIM}]{_esc(tr.at.replace('T', ' ')[:16])}[/]  "
+                    f"[{FG_SECONDARY}]{_esc(frm)}{_esc(tr.to_status)}[/]{note_sfx}"
+                )
+        lines.extend(["", f"[{FG_DIM}]Press 'u' to update status or 'n' to add a note.[/]"])
+        detail.update("\n".join(lines))
+
+    def _open_tracker_status_modal(self) -> None:
+        rec = self._selected_tracker_record()
+        if rec is None:
+            self.notify("Select a tracked application first.", severity="warning")
+            return
+
+        def _on_close(result: tuple[ApplicationStatus, str] | None) -> None:
+            if result is None:
+                return
+            new_status, note = result
+            try:
+                self.backend.update_application_status(rec.job_id, new_status, note=note)
+            except Exception as exc:
+                self._fail_status("Status update failed", f"Could not update status: {exc}")
+                return
+            self._ok_refresh(f"Status: {new_status}", f"Updated {rec.title} -> {new_status.replace('_', ' ')}")
+
+        self.push_screen(StatusUpdateModal(rec), _on_close)
+
+    def _open_tracker_note_modal(self) -> None:
+        rec = self._selected_tracker_record()
+        if rec is None:
+            self.notify("Select a tracked application first.", severity="warning")
+            return
+
+        def _on_close(note: str | None) -> None:
+            if not note:
+                return
+            try:
+                self.backend.add_application_note(rec.job_id, note)
+            except Exception as exc:
+                self._fail_status("Note failed", f"Could not add note: {exc}")
+                return
+            self._ok_refresh("Note added", f"Added note to {rec.title}")
+
+        self.push_screen(NoteModal(rec), _on_close)
+
+    def _open_selected_tracker_in_apply(self) -> None:
+        rec = self._selected_tracker_record()
+        if rec is None:
+            self.notify("Select a tracked application first.", severity="warning")
+            return
+        self._selected_apply_id = rec.job_id
+        self.switch_view("apply")
+
     # -- Background Worker Callbacks --
 
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
-        handlers = {"crawl-run": self._handle_crawl_worker, "doctor-network": self._handle_doctor_worker, "deliver-op": self._handle_deliver_worker}
+        handlers = {
+            "crawl-run": self._handle_crawl_worker,
+            "doctor-network": self._handle_doctor_worker,
+            "deliver-op": self._handle_deliver_worker,
+            "apply-generate": self._handle_apply_generate_worker,
+        }
         if fn := handlers.get(event.worker.name or ""):
             fn(event.worker)
 
@@ -1318,6 +1992,19 @@ class PashasJobAgentApp(App[None]):
                 self.notify("Some delivery chunks failed. Check the Deliveries view.", severity="warning")
         elif worker.state == WorkerState.ERROR:
             self._fail_status("Delivery failed", f"Delivery error: {worker.error}")
+
+    def _handle_apply_generate_worker(self, worker: Worker[Any]) -> None:
+        self._is_generating_packet = False
+        self.query_one("#btn-apply-generate", Button).disabled = False
+        if worker.state == WorkerState.SUCCESS:
+            res = cast(ApplicationPacketResult, worker.result)
+            self._selected_apply_id = res.job_id
+            self._ok_refresh(
+                f"Packet ready · ATS {res.ats_after.weighted_score:.0f}%",
+                f"Generated packet for {res.job_id} (round {res.best_round})",
+            )
+        elif worker.state == WorkerState.ERROR:
+            self._fail_status("Packet failed", f"Packet generation failed: {worker.error}")
 
 
 def launch_tui(

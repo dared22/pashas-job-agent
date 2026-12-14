@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import subprocess
@@ -32,15 +33,25 @@ from job_crawler.delivery.store import DeliveryStore
 from job_crawler.delivery.telegram import (
     DEFAULT_TELEGRAM_API_BASE_URL, _redact_bot_paths_str, install_httpx_token_redaction,
 )
+from job_crawler.documents.ats_check import extract_pdf_text
+from job_crawler.dossier.store import load_dossier
 from job_crawler.llm import OpenAICompatClient
+from job_crawler.models.application import (
+    ApplicationRecord, ApplicationStatus, PostingSnapshot, SAFE_JOB_ID_RE,
+)
 from job_crawler.models.delivery import DeliveryChannelType, DeliveryRecord, DeliveryResult
 from job_crawler.models.job import SelectedJob
 from job_crawler.models.profile import CandidateProfile, DeliveryConfig
 from job_crawler.models.source import SourcesConfig
+from job_crawler.models.tailor import ApplicationPacketResult
 from job_crawler.onboarding.cv_extract import SUPPORTED_CV_EXTENSIONS, extract_cv_text
 from job_crawler.onboarding.prompts import MAX_CV_PROMPT_CHARS
 from job_crawler.onboarding.wizard import PrivacyDisclosure, run_onboarding_wizard
 from job_crawler.pipeline.ledger import load_ledger
+from job_crawler.pipeline.postings import list_posting_snapshots, load_posting_snapshot
+from job_crawler.tailor.critic import build_critic_client
+from job_crawler.tailor.pipeline import tailor_application_packet
+from job_crawler.tracker.store import ApplicationStore
 
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SAFE_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
@@ -243,13 +254,66 @@ class JobEntry:
 
 
 @dataclass(frozen=True)
+class ApplyQueueItem:
+    """Unified posting & application packet row displayed in the Apply Studio."""
+    job_id: str
+    title: str
+    company: str
+    location: str
+    country: str
+    url: str
+    apply_url: str | None
+    ats_platform: str
+    match_score: int | None
+    ats_score_before: float | None
+    ats_score_after: float | None
+    critic_score: float | None
+    status: str
+    has_packet: bool
+    snapshot: PostingSnapshot | None = None
+    record: ApplicationRecord | None = None
+
+
+@dataclass(frozen=True)
+class PacketView:
+    """Loaded contents of a generated application packet for the Apply Studio inspector."""
+    job_id: str
+    packet_dir: Path
+    exists: bool
+    ats_report: dict[str, Any] | None = None
+    critic_report: dict[str, Any] | None = None
+    cv_diff: str = ""
+    qa_answers: tuple[dict[str, Any], ...] = ()
+    cover_letter_text: str = ""
+    cv_pdf_path: Path | None = None
+    cover_letter_pdf_path: Path | None = None
+    manifest: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class AssistedHandoffResult:
+    """Outcome of approving an application packet and launching assisted handoff."""
+    job_id: str
+    apply_url: str
+    url_opened: bool
+    packet_dir: Path | None
+    folder_opened: bool
+    qa_text: str
+    qa_copied: bool
+    record: ApplicationRecord | None = None
+
+
+@dataclass(frozen=True)
 class TUIStateSnapshot:
-    """Point-in-time snapshot of config, secrets, jobs, deliveries, and digest."""
+    """Point-in-time snapshot of config, secrets, jobs, deliveries, digest, postings, and tracker."""
     paths: AppPaths; secrets: SecretsConfig
     profile: CandidateProfile | None; profile_error: str | None
     sources: SourcesConfig | None; sources_error: str | None
     ledger_jobs: tuple[JobEntry, ...]; deliveries: tuple[DeliveryRecord, ...]
     last_digest: str; enabled_source_names: tuple[str, ...]
+    has_dossier: bool = False
+    postings: tuple[PostingSnapshot, ...] = ()
+    applications: tuple[ApplicationRecord, ...] = ()
 
 
 def split_csv(text: str) -> tuple[str, ...]:
@@ -369,9 +433,298 @@ class TUIBackend:
             last_digest = self.paths.last_digest_path.read_text(encoding="utf-8") if self.paths.last_digest_path.exists() else ""
         except OSError:
             last_digest = ""
+        has_dossier = self.paths.dossier_path.exists()
+        postings = tuple(self.load_cached_postings())
+        applications = tuple(self.load_applications())
         return TUIStateSnapshot(
             self.paths, secrets, profile, profile_err, sources, sources_err,
             tuple(ledger_entries), tuple(deliveries), last_digest, summarize_enabled_sources(sources),
+            has_dossier=has_dossier, postings=postings, applications=applications,
+        )
+
+    def has_dossier(self) -> bool:
+        """Return True if dossier.yaml exists in the configured config directory."""
+        return self.paths.dossier_path.exists()
+
+    def load_cached_postings(self) -> list[PostingSnapshot]:
+        """Load all cached PostingSnapshot records safely."""
+        try:
+            return list_posting_snapshots(self.paths.postings_dir)
+        except Exception:
+            return []
+
+    def load_applications(self, status: ApplicationStatus | None = None) -> list[ApplicationRecord]:
+        """Load tracked ApplicationRecord entries safely."""
+        try:
+            return ApplicationStore(self.paths.applications_path).list_records(status=status)
+        except Exception:
+            return []
+
+    def application_summary_counts(self) -> dict[str, int]:
+        """Return status counts across tracked applications."""
+        try:
+            return ApplicationStore(self.paths.applications_path).summary_counts()
+        except Exception:
+            return {}
+
+    def list_apply_queue(self, snapshot: TUIStateSnapshot | None = None) -> list[ApplyQueueItem]:
+        """Merge cached posting snapshots and tracked applications into rows for Apply Studio."""
+        snap = snapshot if snapshot is not None else self.load_snapshot()
+        postings_by_id = {p.job_id: p for p in snap.postings}
+        apps_by_id = {a.job_id: a for a in snap.applications}
+        all_ids = list(dict.fromkeys([*apps_by_id.keys(), *postings_by_id.keys()]))
+        items: list[ApplyQueueItem] = []
+        for jid in all_ids:
+            posting = postings_by_id.get(jid)
+            rec = apps_by_id.get(jid)
+            packet_dir = self.paths.packets_dir / jid
+            has_packet = (
+                (packet_dir.is_dir() and any(packet_dir.iterdir()))
+                if packet_dir.is_dir()
+                else bool(rec and (rec.packet_dir or rec.cv_pdf_path or rec.cover_letter_pdf_path))
+            )
+            items.append(
+                ApplyQueueItem(
+                    job_id=jid,
+                    title=(rec.title if rec else (posting.title if posting else jid)),
+                    company=(rec.company if rec and rec.company else (posting.company if posting else "")),
+                    location=(posting.location if posting else ""),
+                    country=(rec.country if rec else (posting.country if posting else "EU")),
+                    url=(rec.url if rec else (posting.url if posting else "")),
+                    apply_url=(posting.apply_url if posting else None),
+                    ats_platform=(rec.ats_platform if rec else (posting.ats_platform if posting else "custom")),
+                    match_score=(rec.match_score if rec and rec.match_score is not None else (posting.score if posting else None)),
+                    ats_score_before=rec.ats_score_before if rec else None,
+                    ats_score_after=rec.ats_score_after if rec else None,
+                    critic_score=rec.critic_score if rec else None,
+                    status=(rec.status if rec else ("packet_ready" if has_packet else "cached")),
+                    has_packet=has_packet,
+                    snapshot=posting,
+                    record=rec,
+                )
+            )
+        items.sort(
+            key=lambda it: (
+                it.has_packet,
+                it.match_score if it.match_score is not None else -1,
+                it.company.lower(),
+                it.title.lower(),
+            ),
+            reverse=True,
+        )
+        return items
+
+    def load_packet_view(self, job_id: str) -> PacketView:
+        """Safely load ATS report, Critic report, CV diff, Q&A, cover letter text, and PDF paths."""
+        cleaned = job_id.strip() if isinstance(job_id, str) else ""
+        if not SAFE_JOB_ID_RE.fullmatch(cleaned):
+            return PacketView(job_id=cleaned, packet_dir=self.paths.packets_dir, exists=False)
+
+        packet_dir = self.paths.packets_dir / cleaned
+        if not packet_dir.is_dir():
+            try:
+                rec = ApplicationStore(self.paths.applications_path).get(cleaned)
+                if rec and rec.packet_dir:
+                    candidate = Path(rec.packet_dir)
+                    if candidate.is_dir():
+                        packet_dir = candidate
+            except Exception:
+                pass
+        if not packet_dir.is_dir():
+            return PacketView(job_id=cleaned, packet_dir=packet_dir, exists=False)
+
+        resolved_dir = packet_dir.resolve()
+
+        def _safe_child(rel_name: str | None) -> Path | None:
+            if not rel_name or not isinstance(rel_name, str):
+                return None
+            cand = (resolved_dir / rel_name).resolve()
+            try:
+                cand.relative_to(resolved_dir)
+            except ValueError:
+                return None
+            return cand if cand.is_file() else None
+
+        def _read_json(path: Path) -> dict[str, Any] | None:
+            try:
+                if not path.is_file():
+                    return None
+                data = json.loads(path.read_text(encoding="utf-8"))
+                return data if isinstance(data, dict) else None
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                return None
+
+        manifest = _read_json(packet_dir / "manifest.json")
+        ats_report = _read_json(packet_dir / "ats_report.json")
+        critic_report = _read_json(packet_dir / "critic_report.json")
+
+        cv_diff = ""
+        diff_path = packet_dir / "cv_diff.txt"
+        if diff_path.is_file():
+            try:
+                cv_diff = diff_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                cv_diff = ""
+
+        qa_answers: list[dict[str, Any]] = []
+        qa_raw = _read_json(packet_dir / "qa_answers.json")
+        if qa_raw is not None:
+            raw_list = qa_raw.get("answers", [])
+            if isinstance(raw_list, list):
+                qa_answers = [item for item in raw_list if isinstance(item, dict)]
+
+        files_map = manifest.get("files") if isinstance(manifest, dict) and isinstance(manifest.get("files"), dict) else {}
+        cv_pdf_path = _safe_child(files_map.get("cv_pdf"))
+        if cv_pdf_path is None:
+            cv_matches = sorted(packet_dir.glob("*_CV.pdf"))
+            cv_pdf_path = cv_matches[0] if cv_matches else None
+
+        cover_pdf_path = _safe_child(files_map.get("cover_letter_pdf"))
+        if cover_pdf_path is None:
+            cl_matches = sorted(packet_dir.glob("*_CoverLetter.pdf"))
+            cover_pdf_path = cl_matches[0] if cl_matches else None
+
+        cover_letter_text = ""
+        cl_txt_path = packet_dir / "cover_letter.txt"
+        if cl_txt_path.is_file():
+            try:
+                cover_letter_text = cl_txt_path.read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeDecodeError):
+                cover_letter_text = ""
+        if not cover_letter_text and cover_pdf_path is not None:
+            try:
+                extracted, _ = extract_pdf_text(cover_pdf_path)
+                cover_letter_text = extracted.strip()
+            except Exception:
+                cover_letter_text = ""
+
+        has_any = any(
+            x is not None
+            for x in (manifest, ats_report, critic_report, cv_pdf_path, cover_pdf_path)
+        ) or bool(cv_diff or qa_answers or cover_letter_text)
+
+        return PacketView(
+            job_id=cleaned,
+            packet_dir=packet_dir,
+            exists=has_any,
+            ats_report=ats_report,
+            critic_report=critic_report,
+            cv_diff=cv_diff,
+            qa_answers=tuple(qa_answers),
+            cover_letter_text=cover_letter_text,
+            cv_pdf_path=cv_pdf_path,
+            cover_letter_pdf_path=cover_pdf_path,
+            manifest=manifest,
+        )
+
+    def generate_packet(self, job_id: str, *, enable_critic: bool = True) -> ApplicationPacketResult:
+        """Run the full fact-locked tailoring + Critic GAN pipeline for a cached posting."""
+        secrets = self._load_secrets()
+        if not secrets.has_llm:
+            raise RuntimeError(
+                "An LLM API key (OPENAI_API_KEY or OPENROUTER_API_KEY) is required to generate packets. "
+                "Configure it in Settings first."
+            )
+        if not self.paths.dossier_path.exists():
+            raise RuntimeError(
+                f"Master dossier not found at {self.paths.dossier_path}. "
+                "Run `job-crawler dossier init` first."
+            )
+        dossier = load_dossier(self.paths.dossier_path)
+        snapshot = load_posting_snapshot(job_id, self.paths.postings_dir)
+        if snapshot is None:
+            raise RuntimeError(f"Cached job posting snapshot not found for job_id={job_id!r}.")
+
+        llm_client = OpenAICompatClient.from_secrets(secrets)
+        critic_client: OpenAICompatClient | None = None
+        if enable_critic and secrets.has_dedicated_critic and secrets.effective_critic_api_key():
+            critic_client = build_critic_client(secrets)
+        tracker_store = ApplicationStore(self.paths.applications_path)
+        try:
+            return tailor_application_packet(
+                dossier,
+                snapshot,
+                llm_client,
+                output_root=self.paths.packets_dir,
+                critic_client=critic_client,
+                tracker_store=tracker_store,
+                enable_critic=enable_critic,
+            )
+        finally:
+            if callable(close_llm := getattr(llm_client, "close", None)):
+                close_llm()
+            if critic_client is not None and callable(close_critic := getattr(critic_client, "close", None)):
+                close_critic()
+
+    def update_application_status(
+        self,
+        job_id: str,
+        status: ApplicationStatus,
+        note: str = "",
+    ) -> ApplicationRecord:
+        """Transition an application's tracker status (upserting from cached snapshot if needed)."""
+        store = ApplicationStore(self.paths.applications_path)
+        if store.get(job_id) is None:
+            if (snap := load_posting_snapshot(job_id, self.paths.postings_dir)) is not None:
+                store.upsert_from_snapshot(snap)
+        return store.transition(job_id, status, note=note)
+
+    def add_application_note(self, job_id: str, note: str) -> ApplicationRecord:
+        """Append a note to an application record (upserting from cached snapshot if needed)."""
+        store = ApplicationStore(self.paths.applications_path)
+        if store.get(job_id) is None:
+            if (snap := load_posting_snapshot(job_id, self.paths.postings_dir)) is not None:
+                store.upsert_from_snapshot(snap)
+        return store.add_note(job_id, note)
+
+    def open_path_in_os(self, path: Path | str) -> bool:
+        """Open a file or folder with the OS default application (Preview/Finder on macOS)."""
+        return open_path_in_os(path)
+
+    def assisted_handoff(self, job_id: str) -> AssistedHandoffResult:
+        """Approve a packet and launch assisted handoff (browser URL, packet folder, Q&A clipboard)."""
+        cleaned = job_id.strip() if isinstance(job_id, str) else ""
+        snapshot = load_posting_snapshot(cleaned, self.paths.postings_dir)
+        store = ApplicationStore(self.paths.applications_path)
+        existing = store.get(cleaned)
+
+        apply_url = ""
+        if snapshot is not None:
+            apply_url = (snapshot.apply_url or snapshot.url or "").strip()
+        elif existing is not None:
+            apply_url = (existing.url or "").strip()
+
+        url_opened = open_url_in_browser(apply_url) if apply_url else False
+        packet = self.load_packet_view(cleaned)
+        folder_opened = self.open_path_in_os(packet.packet_dir) if packet.exists else False
+
+        qa_blocks: list[str] = []
+        for item in packet.qa_answers:
+            question = str(item.get("question") or "").strip()
+            answer = str(item.get("answer") or "").strip()
+            if question:
+                qa_blocks.append(f"Q: {question}\nA: {answer or '[Needs user input]'}")
+        qa_text = "\n\n".join(qa_blocks)
+        qa_copied = copy_text_to_system_clipboard(qa_text) if qa_text else False
+
+        updated_record = existing
+        if existing is not None or snapshot is not None:
+            if existing is None or existing.status not in {"submitted", "interviewing", "offer"}:
+                updated_record = self.update_application_status(
+                    cleaned,
+                    "approved",
+                    note="Approved for assisted handoff",
+                )
+
+        return AssistedHandoffResult(
+            job_id=cleaned,
+            apply_url=apply_url,
+            url_opened=url_opened,
+            packet_dir=packet.packet_dir if packet.exists else None,
+            folder_opened=folder_opened,
+            qa_text=qa_text,
+            qa_copied=qa_copied,
+            record=updated_record,
         )
 
     def ensure_editable_profile(self, snapshot: TUIStateSnapshot) -> CandidateProfile:
@@ -611,6 +964,40 @@ def open_url_in_browser(url: str) -> bool:
         return False
     try:
         return bool(webbrowser.open(cleaned, new=2))
+    except Exception:
+        return False
+
+
+def open_path_in_os(path: Path | str) -> bool:
+    """Safely open a local file or directory using the platform's default launcher."""
+    target = Path(path)
+    if not target.exists():
+        return False
+    try:
+        if sys.platform == "darwin":
+            res = subprocess.run(
+                ["open", str(target)],
+                check=False,
+                timeout=5,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return res.returncode == 0
+        if sys.platform.startswith("linux"):
+            res = subprocess.run(
+                ["xdg-open", str(target)],
+                check=False,
+                timeout=5,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return res.returncode == 0
+        if sys.platform == "win32":
+            startfile = getattr(os, "startfile", None)
+            if callable(startfile):
+                startfile(str(target))
+                return True
+        return False
     except Exception:
         return False
 

@@ -215,4 +215,9 @@ CollapsibleTitle:hover {{ color: {PINK_PRIMARY}; background: {BG_HOVER}; }}
 #model-picker-table {{ height: 8; margin-bottom: 1; }}
 #cv-disclosure-box {{ width: 100%; height: auto; margin-bottom: 1; }}
 .modal-actions {{ width: 100%; height: 3; align: right middle; margin-top: 1; }}
+
+.apply-tabs {{ width: 100%; height: 3; background: {BG_SURFACE}; border: solid {BORDER_STRONG}; padding: 0; align: left middle; margin-bottom: 1; }}
+.apply-tabs .seg-btn {{ min-width: 6; padding: 0 1; }}
+.tracker-summary-bar {{ width: 100%; height: auto; min-height: 1; background: {BG_SURFACE}; border: solid {BORDER_SUBTLE}; border-left: heavy {CYAN_ACCENT}; padding: 0 2; margin-bottom: 1; color: {FG_SECONDARY}; }}
+#tracker-status-filter {{ width: 24; }}
 """
