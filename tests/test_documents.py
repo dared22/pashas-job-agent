@@ -1,0 +1,1150 @@
+"""Tests for Typst CV/cover letter rendering, ATS parseability, and keyword coverage."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pydantic
+import pytest
+
+from job_crawler.documents import (
+    ATSParseCheck,
+    DocumentRenderError,
+    KeywordCoverageReport,
+    RenderBullet,
+    RenderCoverLetterData,
+    RenderCVData,
+    RenderEducation,
+    RenderExperience,
+    RenderProject,
+    RenderPublication,
+    RenderSkillGroup,
+    check_pdf_ats_parseability,
+    compute_keyword_coverage,
+    extract_pdf_text,
+    render_cover_letter_pdf,
+    render_cv_pdf,
+)
+
+
+def _sample_cv() -> RenderCVData:
+    return RenderCVData(
+        name="Ada Lindholm",
+        location="Oslo, Norway",
+        phone="+47 900 00 123",
+        email="ada.lindholm@example.org",
+        linkedin="linkedin.com/in/ada-lindholm",
+        github="github.com/adalindholm",
+        website="adalindholm.example.org",
+        profile_summary=(
+            "MSc Quantitative Finance & Machine Learning candidate with experience building "
+            "low-latency forecasting pipelines, statistical models, and production Python services."
+        ),
+        experiences=(
+            RenderExperience(
+                role="Quantitative Research Intern",
+                organization="Nordic Alpha Capital",
+                location="Oslo",
+                dates="Jun 2026 - Sep 2026",
+                bullets=(
+                    RenderBullet(
+                        id="exp-nac-1",
+                        text="Built a PyTorch forecasting pipeline benchmarking regime-switching models on intraday equities.",
+                        priority=1,
+                    ),
+                    RenderBullet(
+                        id="exp-nac-2",
+                        text="Engineered a PostgreSQL and Docker feature store serving 12M daily tick records.",
+                        priority=2,
+                    ),
+                ),
+            ),
+            RenderExperience(
+                role="Teaching Assistant, Stochastic Calculus",
+                organization="University of Oslo",
+                dates="Aug 2025 - Dec 2025",
+                bullets=(
+                    RenderBullet(
+                        id="exp-uio-1",
+                        text="Led weekly problem sessions on Ito calculus and Monte Carlo variance reduction for 35 students.",
+                        priority=1,
+                    ),
+                ),
+            ),
+        ),
+        publications=(
+            RenderPublication(
+                authors="A. Lindholm, M. Solberg, K. Berg, et al.",
+                highlight_author="A. Lindholm",
+                title="Calibrating Rough Volatility Models with Neural SDEs",
+                venue="ICML Workshop on ML for Finance",
+                date="July 2026",
+                status="Accepted",
+            ),
+        ),
+        education=(
+            RenderEducation(
+                degree="MSc Applied Mathematics",
+                institution="University of Oslo",
+                dates="2024 - 2026",
+                highlights=(
+                    "Specialization in stochastic analysis and statistical learning.",
+                    "Thesis: Neural stochastic differential equations for limit order book dynamics.",
+                ),
+            ),
+        ),
+        projects=(
+            RenderProject(
+                name="QuantLab",
+                tagline="Open-source backtesting toolkit",
+                dates="2025 - present",
+                bullets=(
+                    RenderBullet(
+                        id="proj-ql-1",
+                        text="Implemented vectorized order-book simulation in Python and C++ with CI/CD benchmarks.",
+                        priority=1,
+                    ),
+                ),
+            ),
+        ),
+        skills=(
+            RenderSkillGroup(category="Languages", items=("Python", "C++", "SQL", "R")),
+            RenderSkillGroup(category="ML & Data", items=("PyTorch", "scikit-learn", "Hugging Face", "PostgreSQL")),
+            RenderSkillGroup(category="Infrastructure", items=("Docker", "Kubernetes", "CI/CD")),
+        ),
+        additional="Board member, Nordic Student Quant Society (2024-2026). References available on request.",
+    )
+
+
+def _sample_cover_letter() -> RenderCoverLetterData:
+    return RenderCoverLetterData(
+        name="Ada Lindholm",
+        location="Oslo, Norway",
+        phone="+47 900 00 123",
+        email="ada.lindholm@example.org",
+        linkedin="linkedin.com/in/ada-lindholm",
+        github="github.com/adalindholm",
+        date_str="10 December 2026",
+        recipient_company="Fjord Quant Partners",
+        recipient_role="Junior Quantitative Researcher",
+        salutation="Dear Hiring Team,",
+        paragraphs=(
+            "I am writing to apply for the Junior Quantitative Researcher position at Fjord Quant Partners. "
+            "During my MSc in Applied Mathematics and research internship at Nordic Alpha Capital, I developed "
+            "production forecasting pipelines in Python and C++.",
+            "My work combines rigorous stochastic modeling with practical engineering, including building "
+            "low-latency PostgreSQL feature stores and publishing neural SDE research accepted at an ICML workshop.",
+            "I would welcome the opportunity to discuss how my quantitative modeling and software engineering "
+            "background can contribute to your systematic strategies team.",
+        ),
+        sign_off="Sincerely,",
+        signature_name="Ada Lindholm",
+    )
+
+
+def test_models_are_frozen_and_self_contained() -> None:
+    cv = _sample_cv()
+    with pytest.raises(pydantic.ValidationError):
+        cv.name = "Mutated Name"  # type: ignore[misc]
+
+    bullet = RenderBullet(id="b1", text="Original", priority=2)
+    with pytest.raises(pydantic.ValidationError):
+        bullet.priority = 1  # type: ignore[misc]
+
+
+def test_render_cv_pdf_one_page_and_ats_roundtrip(tmp_path: Path) -> None:
+    out_pdf = tmp_path / "out" / "cv.pdf"
+    cv = _sample_cv()
+
+    result = render_cv_pdf(cv, out_pdf)
+
+    assert result.pdf_path == out_pdf
+    assert out_pdf.is_file()
+    assert result.page_count == 1
+    assert result.compacted is False
+    assert result.compaction_steps == ()
+    assert "Ada Lindholm" in result.extracted_text
+    assert "A. Lindholm" in result.extracted_text
+    assert "Accepted." in result.extracted_text
+
+    ats = check_pdf_ats_parseability(
+        out_pdf,
+        expected_name="Ada Lindholm",
+        expected_email="ada.lindholm@example.org",
+        expected_sections=(
+            "Profile",
+            "Experience",
+            "Publications",
+            "Education",
+            "Projects",
+            "Skills",
+            "Additional",
+        ),
+        max_pages=1,
+    )
+    assert isinstance(ats, ATSParseCheck)
+    assert ats.passed is True
+    assert ats.page_count == 1
+    assert ats.found_name is True
+    assert ats.found_email is True
+    assert ats.missing_sections == ()
+    assert ats.has_soft_hyphens is False
+    assert ats.has_replacement_chars is False
+    assert ats.issues == ()
+
+
+def test_render_cv_omits_empty_sections(tmp_path: Path) -> None:
+    minimal_cv = RenderCVData(
+        name="Soren Bakke",
+        email="soren.bakke@example.org",
+        experiences=(
+            RenderExperience(
+                role="Software Engineer",
+                organization="Fjord Systems",
+                dates="2025 - 2026",
+                bullets=(RenderBullet(id="b1", text="Built backend APIs in Python."),),
+            ),
+        ),
+        skills=(RenderSkillGroup(category="Empty", items=()),),
+    )
+    out_pdf = tmp_path / "minimal.pdf"
+
+    result = render_cv_pdf(minimal_cv, out_pdf)
+
+    assert result.page_count == 1
+    assert "Experience" in result.extracted_text
+    for omitted in ("Profile", "Publications", "Education", "Projects", "Skills", "Additional"):
+        assert omitted not in result.extracted_text
+
+    # Prose mentioning "experience" must not satisfy an omitted "Experience" heading.
+    prose_only_cv = RenderCVData(
+        name="Soren Bakke",
+        email="soren.bakke@example.org",
+        profile_summary="Engineer with experience building backend APIs.",
+    )
+    prose_pdf = tmp_path / "prose_only.pdf"
+    render_cv_pdf(prose_only_cv, prose_pdf)
+    ats = check_pdf_ats_parseability(
+        prose_pdf,
+        expected_name="Soren Bakke",
+        expected_email="soren.bakke@example.org",
+        expected_sections=("Profile", "Experience"),
+    )
+    assert ats.passed is False
+    assert ats.found_sections == ("Profile",)
+    assert ats.missing_sections == ("Experience",)
+
+
+def test_special_characters_and_typst_injection_safety(tmp_path: Path) -> None:
+    tricky_text = (
+        r"Migrated C++ / C# & .NET services saving $1.2M/yr (45% latency cut) "
+        r"using #tags, @mentions, *stars*, <brackets>, and C:\builds\v2 in Tromsø, Bærum, Ålesund (æøåÆØÅ)."
+    )
+    cv = RenderCVData(
+        name="Åse Ødegård-Bær",
+        location="Tromsø, Norway",
+        email="ase@example.org",
+        profile_summary=tricky_text,
+        experiences=(
+            RenderExperience(
+                role="Systems Engineer #1 ($100k+)",
+                organization="Skjærgård C++ & C# Labs",
+                dates="2025 - 2026",
+                bullets=(
+                    RenderBullet(id="b-special", text=tricky_text, priority=1),
+                ),
+            ),
+        ),
+        publications=(
+            RenderPublication(
+                authors="Å. Ødegård, B. *Test* <Author>",
+                highlight_author="Å. Ødegård",
+                title="Safe Parsing of #markup $math$ @ref \\slash",
+                venue="Nordic Conf",
+                date="2026",
+                status="Under Review",
+            ),
+        ),
+        skills=(
+            RenderSkillGroup(category="Core #1", items=("C++", "C#", ".NET", "A/B testing", "CI/CD")),
+        ),
+    )
+
+    out_pdf = tmp_path / "special_cv.pdf"
+    result = render_cv_pdf(cv, out_pdf)
+
+    assert result.page_count == 1
+    text = result.extracted_text
+    for token in ("Åse Ødegård-Bær", "C++", "C#", ".NET", "$1.2M", "#tags", "@mentions", "*stars*", "<brackets>", "æøåÆØÅ"):
+        assert token in text
+
+    ats = check_pdf_ats_parseability(
+        out_pdf,
+        expected_name="Åse Ødegård-Bær",
+        expected_email="ase@example.org",
+        expected_sections=("Profile", "Experience", "Publications", "Skills"),
+    )
+    assert ats.passed is True
+    assert ats.has_soft_hyphens is False
+    assert ats.has_replacement_chars is False
+
+
+def test_overflow_auto_compaction_from_two_pages_to_one_page(tmp_path: Path) -> None:
+    # Build a genuinely heavy 2-page CV that still overflows at compact_level=2 and
+    # requires both layout compaction (levels 1 & 2) and priority-based bullet dropping.
+    long_bullet = (
+        "Designed and deployed distributed real-time streaming analytics pipelines across "
+        "multi-region cloud clusters with automated schema validation, anomaly detection, "
+        "and end-to-end observability dashboards reducing incident resolution times substantially."
+    )
+    experiences = tuple(
+        RenderExperience(
+            role=f"Machine Learning Engineer {i}",
+            organization=f"Nordic Analytics Corp {i}",
+            location="Oslo",
+            dates=f"202{i} - 202{i + 1}",
+            bullets=(
+                RenderBullet(id=f"exp-{i}-high", text=f"Core role {i} achievement: {long_bullet}", priority=1),
+                RenderBullet(id=f"exp-{i}-mid", text=f"Secondary role {i} work: {long_bullet}", priority=2),
+                RenderBullet(id=f"exp-{i}-low", text=f"Optional role {i} detail: {long_bullet}", priority=3),
+                RenderBullet(id=f"exp-{i}-extra", text=f"Extra role {i} note: {long_bullet}", priority=4),
+            ),
+        )
+        for i in range(1, 6)
+    )
+    projects = (
+        RenderProject(
+            name="ForecastEngine",
+            tagline="High-throughput time-series library",
+            dates="2025 - 2026",
+            bullets=(
+                RenderBullet(id="proj-1-high", text=f"Primary project milestone: {long_bullet}", priority=1),
+                RenderBullet(id="proj-1-lowest", text=f"Extra benchmark note: {long_bullet}", priority=5),
+            ),
+        ),
+    )
+    dense_cv = RenderCVData(
+        name="Henrik Solheim",
+        location="Oslo, Norway",
+        phone="+47 900 11 222",
+        email="henrik.solheim@example.org",
+        linkedin="linkedin.com/in/henrik-solheim",
+        github="github.com/hsolheim",
+        profile_summary=long_bullet,
+        experiences=experiences,
+        education=(
+            RenderEducation(
+                degree="MSc Computer Science",
+                institution="NTNU",
+                location="Trondheim",
+                dates="2021 - 2026",
+                highlights=(long_bullet,),
+            ),
+        ),
+        projects=projects,
+        skills=(
+            RenderSkillGroup(category="Languages", items=("Python", "C++", "SQL", "Rust", "TypeScript")),
+            RenderSkillGroup(category="Systems", items=("Kubernetes", "Docker", "PostgreSQL", "PyTorch", "CI/CD")),
+        ),
+        additional="Open-source maintainer and competitive programmer.",
+    )
+
+    # First prove that without compaction (max_pages=3), this CV actually exceeds 1 page.
+    uncompacted_pdf = tmp_path / "uncompacted.pdf"
+    uncompacted = render_cv_pdf(dense_cv, uncompacted_pdf, max_pages=3)
+    assert uncompacted.page_count >= 2
+    assert uncompacted.compacted is False
+
+    # Now render with max_pages=1 and verify compaction sequence and priority order.
+    compacted_pdf = tmp_path / "compacted.pdf"
+    compacted = render_cv_pdf(dense_cv, compacted_pdf, max_pages=1)
+
+    assert compacted.page_count == 1
+    assert compacted.compacted is True
+    assert compacted.compaction_steps[0] == "compact_level=1"
+    assert compacted.compaction_steps[1] == "compact_level=2"
+    drop_steps = [s for s in compacted.compaction_steps if s.startswith("drop_bullet:")]
+    assert len(drop_steps) >= 1
+    # Priority 5 bullet must be dropped first before any priority 4 or lower bullets.
+    assert drop_steps[0] == "drop_bullet:proj-1-lowest"
+    # Every entry must retain at least its priority-1 bullet.
+    for i in range(1, 6):
+        assert f"drop_bullet:exp-{i}-high" not in drop_steps
+        assert f"Core role {i} achievement" in compacted.extracted_text
+    assert "Primary project milestone" in compacted.extracted_text
+    assert "Extra benchmark note" not in compacted.extracted_text
+
+
+def test_render_cover_letter_pdf_and_compaction(tmp_path: Path) -> None:
+    cl = _sample_cover_letter()
+    out_pdf = tmp_path / "cover_letter.pdf"
+
+    result = render_cover_letter_pdf(cl, out_pdf)
+
+    assert result.page_count == 1
+    assert result.compacted is False
+    assert "Fjord Quant Partners" in result.extracted_text
+    assert "Junior Quantitative Researcher" in result.extracted_text
+    assert "Dear Hiring Team," in result.extracted_text
+
+    ats = check_pdf_ats_parseability(
+        out_pdf,
+        expected_name="Ada Lindholm",
+        expected_email="ada.lindholm@example.org",
+        max_pages=1,
+    )
+    assert ats.passed is True
+
+    # Test signature fallback to candidate name when signature_name is empty and special chars.
+    cl_fallback = RenderCoverLetterData(
+        name="Maja Østergård",
+        email="maja@example.org",
+        recipient_company="C++ & C# Research AS",
+        recipient_role="Quant Dev ($120k)",
+        paragraphs=("Excited to apply for #1 role in Tromsø using .NET & Python.",),
+        signature_name="",
+    )
+    fallback_pdf = tmp_path / "cover_letter_fallback.pdf"
+    res2 = render_cover_letter_pdf(cl_fallback, fallback_pdf)
+    assert res2.page_count == 1
+    assert "Maja Østergård" in res2.extracted_text
+    assert "C++ & C# Research AS" in res2.extracted_text
+
+    # Test mild overflow compaction on cover letter.
+    para = (
+        "Throughout my graduate research and software engineering internships, I have built "
+        "end-to-end machine learning systems, statistical evaluation harnesses, and scalable data "
+        "infrastructure in Python, SQL, and C++ for demanding production environments."
+    )
+    long_cl = RenderCoverLetterData(
+        name="Ada Lindholm",
+        location="Oslo, Norway",
+        phone="+47 900 00 123",
+        email="ada.lindholm@example.org",
+        date_str="10 December 2026",
+        recipient_company="Fjord Quant Partners",
+        recipient_role="Quantitative Researcher",
+        paragraphs=tuple(f"Paragraph {idx}: {para} {para}" for idx in range(1, 9)),
+    )
+    uncompacted_cl = render_cover_letter_pdf(long_cl, tmp_path / "cl_wide.pdf", max_pages=3)
+    assert uncompacted_cl.page_count == 2
+    compacted_cl = render_cover_letter_pdf(long_cl, tmp_path / "cl_fit.pdf", max_pages=1)
+    assert compacted_cl.compacted is True
+    assert compacted_cl.compaction_steps[0] == "compact_level=1"
+    assert compacted_cl.page_count == 1
+
+
+def test_renderer_error_handling_and_validation(tmp_path: Path) -> None:
+    cv = _sample_cv()
+
+    with pytest.raises(ValueError, match="max_pages"):
+        render_cv_pdf(cv, tmp_path / "bad.pdf", max_pages=0)
+
+    with pytest.raises(ValueError, match="max_pages"):
+        render_cover_letter_pdf(_sample_cover_letter(), tmp_path / "bad_cl.pdf", max_pages=True)  # type: ignore[arg-type]
+
+    with pytest.raises(DocumentRenderError, match="template not found"):
+        render_cv_pdf(cv, tmp_path / "missing_tpl.pdf", template_path=tmp_path / "nope.typ")
+
+    broken_tpl = tmp_path / "broken.typ"
+    broken_tpl.write_text("#let x = (\n", encoding="utf-8")
+    target = tmp_path / "should_not_exist.pdf"
+    with pytest.raises(DocumentRenderError, match="Typst compilation failed"):
+        render_cv_pdf(cv, target, template_path=broken_tpl)
+    assert not target.exists()
+
+
+def test_ats_check_detects_failures_and_artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out_pdf = tmp_path / "cv.pdf"
+    render_cv_pdf(_sample_cv(), out_pdf)
+
+    bad = check_pdf_ats_parseability(
+        out_pdf,
+        expected_name="Wrong Person",
+        expected_email="wrong@example.org",
+        expected_sections=("Experience", "Awards"),
+        max_pages=1,
+    )
+    assert bad.passed is False
+    assert bad.found_name is False
+    assert bad.found_email is False
+    assert bad.found_sections == ("Experience",)
+    assert bad.missing_sections == ("Awards",)
+    assert len(bad.issues) == 3
+
+    # Verify soft hyphen and replacement char detection.
+    monkeypatch.setattr(
+        "job_crawler.documents.ats_check.extract_pdf_text",
+        lambda _p: ("Ada Lindholm\nada.lindholm@example.org\nExperi\u00adence\nBroken\ufffdChar", 2),
+    )
+    flagged = check_pdf_ats_parseability(
+        out_pdf,
+        expected_name="Ada Lindholm",
+        expected_email="ada.lindholm@example.org",
+        expected_sections=("Experience",),
+        max_pages=1,
+    )
+    assert flagged.passed is False
+    assert flagged.page_count == 2
+    assert flagged.has_soft_hyphens is True
+    assert flagged.has_replacement_chars is True
+    assert any("soft-hyphen" in issue for issue in flagged.issues)
+    assert any("replacement" in issue for issue in flagged.issues)
+    assert any("exceeding max_pages=1" in issue for issue in flagged.issues)
+
+    with pytest.raises(FileNotFoundError):
+        extract_pdf_text(tmp_path / "does_not_exist.pdf")
+
+    bad_pdf = tmp_path / "not_a_pdf.pdf"
+    bad_pdf.write_bytes(b"not a pdf at all")
+    with pytest.raises(ValueError, match="valid PDF"):
+        extract_pdf_text(bad_pdf)
+
+
+def test_keyword_coverage_tech_symbols_aliases_and_weighting() -> None:
+    cv_text = (
+        "Experienced in C++, C#, .NET, Python, R, scikit-learn, and CI/CD pipelines. "
+        "Trained Torch models with HF tokenizers, ran A/B testing experiments, "
+        "and deployed services backed by Postgres on K8s. Portfolio at myblog.net. "
+        "Also worked with JavaScript and PostgreSQL."
+    )
+
+    report = compute_keyword_coverage(
+        cv_text,
+        must_have=(
+            "C++",
+            "C#",
+            ".NET",
+            "scikit-learn",
+            "CI/CD",
+            "A/B testing",
+            "PyTorch",       # matched via Torch alias
+            "PostgreSQL",    # matched directly & via Postgres
+            "Kubernetes",    # matched via K8s alias
+            "Hugging Face",  # matched via HF alias
+            "Rust",          # missing, in dossier -> reframeable
+            "CUDA",          # missing, not in dossier -> true gap
+        ),
+        nice_to_have=(
+            "R",
+            "C",             # must NOT falsely match C++ or C#
+            "Java",          # must NOT falsely match JavaScript
+            "FastAPI",       # missing, in dossier -> reframeable
+            "Scala",         # missing, not in dossier -> true gap
+        ),
+        dossier_skills=("Rust", "Fast API", "Go"),
+        alias_map={"FastAPI": ("Fast API",)},
+    )
+
+    assert isinstance(report, KeywordCoverageReport)
+    assert report.must_have_total == 12
+    assert report.nice_to_have_total == 5
+    assert set(report.covered_must_have) == {
+        "C++", "C#", ".NET", "scikit-learn", "CI/CD", "A/B testing",
+        "PyTorch", "PostgreSQL", "Kubernetes", "Hugging Face",
+    }
+    assert report.missing_must_have == ("Rust", "CUDA")
+    assert report.covered_nice_to_have == ("R",)
+    assert report.missing_nice_to_have == ("C", "Java", "FastAPI", "Scala")
+    assert report.reframeable_in_dossier == ("Rust", "FastAPI")
+    assert report.true_gaps == ("CUDA", "C", "Java", "Scala")
+
+    expected_must = round((10 / 12) * 100.0, 2)
+    expected_weighted = round((0.65 * (10 / 12) + 0.35 * (1 / 5)) * 100.0, 2)
+    assert report.must_have_coverage == expected_must
+    assert report.weighted_score == expected_weighted
+
+
+def test_keyword_coverage_boundary_and_edge_cases() -> None:
+    # ".NET" must NOT match domain names like "example.net".
+    url_only = compute_keyword_coverage(
+        "Visit my portfolio at https://example.net and read about JavaScript and NoSQL.",
+        must_have=(".NET", "Java", "SQL"),
+    )
+    assert url_only.covered_must_have == ()
+    assert url_only.missing_must_have == (".NET", "Java", "SQL")
+    assert url_only.weighted_score == 0.0
+    assert url_only.must_have_coverage == 0.0
+
+    # Both empty -> 100.0.
+    empty = compute_keyword_coverage("Some CV text", must_have=(), nice_to_have=())
+    assert empty.weighted_score == 100.0
+    assert empty.must_have_coverage == 100.0
+
+    # Only must_have -> 100% weight on must_have.
+    must_only = compute_keyword_coverage("Python and PyTorch", must_have=("Python", "Rust"))
+    assert must_only.weighted_score == 50.0
+    assert must_only.must_have_coverage == 50.0
+
+    # Only nice_to_have -> 100% weight on nice_to_have.
+    nice_only = compute_keyword_coverage("Built with K8s", must_have=(), nice_to_have=("Kubernetes", "Terraform"))
+    assert nice_only.weighted_score == 50.0
+    assert nice_only.must_have_coverage == 100.0
+
+    # Bidirectional alias in dossier reframing: CV misses "Kubernetes", dossier has "K8s".
+    reframe = compute_keyword_coverage(
+        "Built Python APIs",
+        must_have=("Python", "Kubernetes"),
+        dossier_skills=("K8s",),
+    )
+    assert reframe.missing_must_have == ("Kubernetes",)
+    assert reframe.reframeable_in_dossier == ("Kubernetes",)
+    assert reframe.true_gaps == ()
+
+    # Multi-word keyword split across a PDF line break still matches.
+    multiline = compute_keyword_coverage(
+        "Experience with Hugging\nFace and A/B\ntesting.",
+        must_have=("Hugging Face", "A/B testing"),
+    )
+    assert multiline.covered_must_have == ("Hugging Face", "A/B testing")
+    assert multiline.weighted_score == 100.0
+
+    # Adjacent dossier skill items must not concatenate to form a false multi-word match.
+    no_cross_skill = compute_keyword_coverage(
+        "General software background.",
+        must_have=("Learning Python",),
+        dossier_skills=("Machine Learning", "Python"),
+    )
+    assert no_cross_skill.reframeable_in_dossier == ()
+    assert no_cross_skill.true_gaps == ("Learning Python",)
+
+
+def test_renderers_refuse_to_publish_over_limit_and_preserve_existing_output(tmp_path: Path) -> None:
+    filler = "Long-form quantitative research narrative covering models, data, and evaluation. " * 30
+    huge_cv = RenderCVData(
+        name="Ada Lindholm",
+        email="ada.lindholm@example.org",
+        profile_summary=filler * 4,
+        experiences=(
+            RenderExperience(
+                role="Analyst",
+                organization="Fjord Systems",
+                bullets=(RenderBullet(id="only", text="Single visible bullet."),),
+            ),
+        ),
+    )
+    cv_target = tmp_path / "existing_cv.pdf"
+    cv_target.write_bytes(b"previous-cv")
+    with pytest.raises(DocumentRenderError, match="exceeding max_pages=1"):
+        render_cv_pdf(huge_cv, cv_target, max_pages=1)
+    assert cv_target.read_bytes() == b"previous-cv"
+
+    huge_cl = RenderCoverLetterData(
+        name="Ada Lindholm",
+        email="ada.lindholm@example.org",
+        paragraphs=tuple(filler for _ in range(6)),
+    )
+    cl_target = tmp_path / "existing_cl.pdf"
+    cl_target.write_bytes(b"previous-cl")
+    with pytest.raises(DocumentRenderError, match="exceeding max_pages=1"):
+        render_cover_letter_pdf(huge_cl, cl_target, max_pages=1)
+    assert cl_target.read_bytes() == b"previous-cl"
+
+
+def test_compaction_ignores_whitespace_only_bullets() -> None:
+    from job_crawler.documents.renderer import _drop_lowest_priority_tail_bullet
+
+    cv = RenderCVData(
+        name="Ada Lindholm",
+        experiences=(
+            RenderExperience(
+                role="Analyst",
+                organization="Fjord Systems",
+                bullets=(
+                    RenderBullet(id="visible", text="Shipped a pricing engine.", priority=1),
+                    RenderBullet(id="blank", text="   ", priority=9),
+                ),
+            ),
+        ),
+    )
+    assert _drop_lowest_priority_tail_bullet(cv) is None
+
+    cv_two_visible = cv.model_copy(
+        update={
+            "experiences": (
+                cv.experiences[0].model_copy(
+                    update={"bullets": (*cv.experiences[0].bullets, RenderBullet(id="second", text="Cut latency.", priority=3))}
+                ),
+            )
+        }
+    )
+    dropped = _drop_lowest_priority_tail_bullet(cv_two_visible)
+    assert dropped is not None
+    updated, step = dropped
+    assert step == "drop_bullet:second"
+    assert [b.id for b in updated.experiences[0].bullets] == ["visible", "blank"]
+
+
+def test_ats_name_and_email_require_exact_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = tmp_path / "placeholder.pdf"
+    monkeypatch.setattr(
+        "job_crawler.documents.ats_check.extract_pdf_text",
+        lambda _p: ("Ada Lindholmer\nContact: old-ada.lindholm@example.org.invalid\nExperience", 1),
+    )
+    check = check_pdf_ats_parseability(pdf, expected_name="Ada Lindholm", expected_email="ada.lindholm@example.org")
+    assert check.found_name is False
+    assert check.found_email is False
+    assert check.passed is False
+
+    monkeypatch.setattr(
+        "job_crawler.documents.ats_check.extract_pdf_text",
+        lambda _p: ("Ada\nLindholm\nOslo | ADA.Lindholm@example.org.\nExperience", 1),
+    )
+    ok = check_pdf_ats_parseability(pdf, expected_name="Ada Lindholm", expected_email="ada.lindholm@example.org")
+    assert ok.found_name is True
+    assert ok.found_email is True
+    assert ok.passed is True
+
+
+def test_keyword_coverage_unicode_boundaries_and_alias_dedup() -> None:
+    unicode_report = compute_keyword_coverage(
+        "Erfaring med Rør og ventilasjon i Tromsø.",
+        must_have=("R",),
+        dossier_skills=("Rørlegger",),
+    )
+    assert unicode_report.covered_must_have == ()
+    assert unicode_report.true_gaps == ("R",)
+    assert unicode_report.reframeable_in_dossier == ()
+
+    # Default alias duplicates across tiers count once, with must-have precedence.
+    torch_report = compute_keyword_coverage(
+        "Trained Torch models.",
+        must_have=("PyTorch", "CUDA"),
+        nice_to_have=("Torch",),
+    )
+    assert torch_report.must_have_total == 2
+    assert torch_report.nice_to_have_total == 0
+    assert torch_report.weighted_score == 50.0
+
+    # Default alias duplicates within one tier count once (first spelling kept).
+    within_tier = compute_keyword_coverage("Ran on K8s.", must_have=("Kubernetes", "k8s", "Docker"))
+    assert within_tier.must_have_total == 2
+    assert within_tier.covered_must_have == ("Kubernetes",)
+    assert within_tier.missing_must_have == ("Docker",)
+
+    # Custom alias duplicates also collapse.
+    custom = compute_keyword_coverage(
+        "Built services with Fast API.",
+        must_have=("FastAPI",),
+        nice_to_have=("Fast API", "Redis"),
+        alias_map={"FastAPI": ("Fast API",)},
+    )
+    assert custom.must_have_total == 1
+    assert custom.covered_must_have == ("FastAPI",)
+    assert custom.nice_to_have_total == 1
+    assert custom.missing_nice_to_have == ("Redis",)
+
+
+def test_ats_identity_hyphen_apostrophe_and_combining_mark_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = tmp_path / "placeholder.pdf"
+
+    def _check(text: str, name: str, email: str) -> ATSParseCheck:
+        monkeypatch.setattr("job_crawler.documents.ats_check.extract_pdf_text", lambda _p: (text, 1))
+        return check_pdf_ats_parseability(pdf, expected_name=name, expected_email=email)
+
+    impostor = _check("Ada Lindholm-Sørensen\nO'ada@example.org", "Ada Lindholm", "ada@example.org")
+    assert impostor.found_name is False
+    assert impostor.found_email is False
+
+    prefixed = _check("O'Ada Lindholm\nada@example.org", "Ada Lindholm", "ada@example.org")
+    assert prefixed.found_name is False
+    assert prefixed.found_email is True
+
+    apostrophe = _check(
+        "Ada O'Neill-Berg\nOslo | 'ada.o'neill@example.org'", "Ada O'Neill-Berg", "ada.o'neill@example.org"
+    )
+    assert apostrophe.found_name is True
+    assert apostrophe.found_email is True
+    assert apostrophe.passed is True
+
+    # Combining marks (e.g. Devanagari vowel signs) are part of the word in CV text and dossier entries.
+    devanagari = compute_keyword_coverage("\u0915\u093e", must_have=("\u0915",), dossier_skills=("\u0915\u093e",))
+    assert devanagari.covered_must_have == ()
+    assert devanagari.true_gaps == ("\u0915",)
+    decomposed = compute_keyword_coverage("Ro\u0308r", must_have=("Ro",))
+    assert decomposed.covered_must_have == ()
+
+    # Unquoted leading apostrophe in email local part is preserved (neither stripped to match another
+    # address nor broken when matching itself).
+    leading_ap_mismatch = _check("Ada Lindholm\n'ada@example.org", "Ada Lindholm", "ada@example.org")
+    assert leading_ap_mismatch.found_email is False
+    leading_ap_exact = _check("Ada Lindholm\n'ada@example.org", "Ada Lindholm", "'ada@example.org")
+    assert leading_ap_exact.found_email is True
+    assert leading_ap_exact.passed is True
+
+    # Underscore-delimited fragments (e.g. inside an email handle) must not satisfy expected_name.
+    underscore_only = _check("ada_lindholm@example.org", "Ada", "ada_lindholm@example.org")
+    assert underscore_only.found_name is False
+    assert underscore_only.found_email is True
+    assert underscore_only.passed is False
+
+    # Dotted email fragments must not satisfy expected_name, an email between name tokens cannot bridge a
+    # name match, pipes inside email local parts are preserved, and hyphen-wrapped names still match.
+    dotted_email_only = _check("ada.lindholm@example.org", "Ada", "ada.lindholm@example.org")
+    assert dotted_email_only.found_name is False
+    assert dotted_email_only.found_email is True
+    bridged = _check("Ada ada@example.org Lindholm", "Ada Lindholm", "ada@example.org")
+    assert bridged.found_name is False
+    assert bridged.passed is False
+    pipe_email = _check("Ada Lindholm\nOslo  |  ada|jobs@example.org", "Ada Lindholm", "ada|jobs@example.org")
+    assert pipe_email.found_name is True
+    assert pipe_email.found_email is True
+    assert pipe_email.passed is True
+    wrapped_name = _check("Ada Nord-\nHansen\nada@example.org", "Ada Nord-Hansen", "ada@example.org")
+    assert wrapped_name.found_name is True
+    assert wrapped_name.passed is True
+
+    # Bracketed IP email literals require a clean token boundary and accept paired curly quotes.
+    bracket_tail = _check("Ada Lindholm\nada@[192.0.2.1]draft", "Ada Lindholm", "ada@[192.0.2.1]")
+    assert bracket_tail.found_email is False
+    bracket_quoted = _check("Ada Lindholm\n\u201cada@[192.0.2.1]\u201d", "Ada Lindholm", "ada@[192.0.2.1]")
+    assert bracket_quoted.found_email is True
+    assert bracket_quoted.passed is True
+
+    # Nonbreaking hyphen in both expected and extracted candidate names must match verbatim.
+    nb_hyphen_name = _check("Ada Lindholm\u2011Berg\nada@example.org", "Ada Lindholm\u2011Berg", "ada@example.org")
+    assert nb_hyphen_name.found_name is True
+    assert nb_hyphen_name.passed is True
+
+
+def test_keyword_compound_fragments_and_multichar_casefold() -> None:
+    # Punctuated compounds (including nonbreaking hyphens) and filenames must not falsely credit standalone skills.
+    compounds = compute_keyword_coverage(
+        "Built Objective-C and Objective\u2011C apps for R&D teams, go-to-market planning, and config.js files.",
+        must_have=("C", "R", "JavaScript", "Go"),
+        dossier_skills=("Objective-C", "Objective\u2011C", "R&D", "go-to-market planning", "config.js"),
+    )
+    assert compounds.covered_must_have == ()
+    assert compounds.reframeable_in_dossier == ()
+    assert compounds.true_gaps == ("C", "R", "JavaScript", "Go")
+
+    # Explicit skills (including single-char R) with descriptive suffixes match in both CV text and dossier entries.
+    descriptive = compute_keyword_coverage(
+        "Built R-based analysis, Python-based pipelines, and a C++-powered simulator.",
+        must_have=("R", "Python", "C++", "Docker"),
+        dossier_skills=("Docker-native deployments", "R-based econometrics"),
+    )
+    assert descriptive.covered_must_have == ("R", "Python", "C++")
+    assert descriptive.reframeable_in_dossier == ("Docker",)
+
+    # Standalone skills before sentence punctuation still match cleanly.
+    standalone = compute_keyword_coverage(
+        "Proficient in C, R. Also wrote JS.",
+        must_have=("C", "R", "JavaScript"),
+    )
+    assert standalone.covered_must_have == ("C", "R", "JavaScript")
+    assert standalone.weighted_score == 100.0
+
+    # Multi-character Unicode case folding (ß <-> ss) works consistently with and without aliases.
+    fold_direct = compute_keyword_coverage("Worked on Straße analytics.", must_have=("Strasse",))
+    assert fold_direct.covered_must_have == ("Strasse",)
+    fold_alias = compute_keyword_coverage(
+        "Worked on Straße analytics.",
+        must_have=("StreetNet",),
+        alias_map={"StreetNet": ("Straße",)},
+    )
+    assert fold_alias.covered_must_have == ("StreetNet",)
+
+    # PDF line wraps after visible hyphens (including tech symbols like C++-\nbased) preserve full
+    # hyphenated keywords and block fragment false positives.
+    wrapped_kw = compute_keyword_coverage(
+        "Built low-\nlatency pipelines, Objective-\nC apps, and C++-\nbased engines.",
+        must_have=("low-latency", "Objective-C", "C++-based", "C", "based"),
+    )
+    assert wrapped_kw.covered_must_have == ("low-latency", "Objective-C", "C++-based")
+    assert wrapped_kw.missing_must_have == ("C", "based")
+
+    # Dotted numeric version continuations match their version family while rejecting different versions,
+    # numeric filenames (report3.1.csv, report3.1-backup.csv, report3.1..csv), and alphanumeric tails (OAuth 2.0draft).
+    versions = compute_keyword_coverage(
+        "Developed with Python 3.12 and OAuth 2.0, edited config.js, report3.1.csv, report3.1-backup.csv, and report3.1..csv.",
+        must_have=("Python 3", "OAuth 2", "Python 2", "JavaScript", "report3"),
+        dossier_skills=("Python 3.11", "OAuth 2.0draft", "report3.1.csv", "report3.1-backup.csv", "report3.1..csv"),
+    )
+    assert versions.covered_must_have == ("Python 3", "OAuth 2")
+    assert versions.missing_must_have == ("Python 2", "JavaScript", "report3")
+    assert versions.reframeable_in_dossier == ()
+    assert versions.true_gaps == ("Python 2", "JavaScript", "report3")
+
+    draft_only = compute_keyword_coverage(
+        "Draft spec for OAuth 2.0draft.",
+        must_have=("OAuth 2",),
+        dossier_skills=("OAuth 2.0draft",),
+    )
+    assert draft_only.covered_must_have == ()
+    assert draft_only.reframeable_in_dossier == ()
+    assert draft_only.true_gaps == ("OAuth 2",)
+
+    # Email addresses (including bracketed IP domains) and hyphenated filenames yield no skill credit,
+    # while pipe-delimited skills after an email and "SQL-based reporting" still match.
+    email_and_file = compute_keyword_coverage(
+        "Contact python@example.org or python@[192.0.2.1]. Maintained sql-based.csv, sql-based_export.csv, and sql-based..csv.",
+        must_have=("Python", "SQL"),
+        dossier_skills=("python@example.org", "python@[192.0.2.1]", "sql-based.csv", "sql-based_export.csv", "sql-based..csv"),
+    )
+    assert email_and_file.covered_must_have == ()
+    assert email_and_file.reframeable_in_dossier == ()
+    assert email_and_file.true_gaps == ("Python", "SQL")
+
+    sql_and_pipe = compute_keyword_coverage(
+        "ada@example.org|Python. Built SQL-based reporting.",
+        must_have=("Python", "SQL"),
+    )
+    assert sql_and_pipe.covered_must_have == ("Python", "SQL")
+
+    pipe_dossier = compute_keyword_coverage(
+        "General background.",
+        must_have=("Python",),
+        dossier_skills=("ada@example.org|Python",),
+    )
+    assert pipe_dossier.reframeable_in_dossier == ("Python",)
+
+    # Sentence-ending ASCII ellipsis after a descriptive suffix still credits the skill in CV and dossier.
+    ellipsis_cv = compute_keyword_coverage("Is it SQL-based...", must_have=("SQL",))
+    assert ellipsis_cv.covered_must_have == ("SQL",)
+    ellipsis_dossier = compute_keyword_coverage(
+        "General background.",
+        must_have=("SQL",),
+        dossier_skills=("Is it SQL-based...",),
+    )
+    assert ellipsis_dossier.reframeable_in_dossier == ("SQL",)
+
+    # Unicode hyphen variants (e.g. nonbreaking hyphen \u2011) normalize consistently across CV, aliases, and dossier.
+    unicode_hyphen = compute_keyword_coverage(
+        "Built scikit\u2011learn models with CI\u2011CD pipelines.",
+        must_have=("scikit-learn", "scikit\u2011learn", "CI/CD", "time-series"),
+        dossier_skills=("time\u2011series forecasting",),
+    )
+    assert unicode_hyphen.must_have_total == 3  # scikit-learn and scikit\u2011learn deduplicated
+    assert unicode_hyphen.covered_must_have == ("scikit-learn", "CI/CD")
+    assert unicode_hyphen.reframeable_in_dossier == ("time-series",)
+    assert unicode_hyphen.true_gaps == ()
+
+
+def test_public_apis_reject_bare_string_sequences(tmp_path: Path) -> None:
+    cv_pdf = tmp_path / "cv.pdf"
+    render_cv_pdf(_sample_cv(), cv_pdf)
+
+    with pytest.raises(TypeError, match="expected_sections"):
+        check_pdf_ats_parseability(
+            cv_pdf,
+            expected_name="Ada Lindholm",
+            expected_email="ada.lindholm@example.org",
+            expected_sections="Experience",
+        )
+
+    with pytest.raises(TypeError, match="must_have"):
+        compute_keyword_coverage("Python", must_have="Python")
+
+    with pytest.raises(TypeError, match="nice_to_have"):
+        compute_keyword_coverage("Python", must_have=(), nice_to_have="Python")
+
+    with pytest.raises(TypeError, match="dossier_skills"):
+        compute_keyword_coverage("Python", must_have=("Rust",), dossier_skills="Rust")
+
+    with pytest.raises(TypeError, match="alias_map"):
+        compute_keyword_coverage("C", must_have=("Python",), alias_map={"Python": "CPython"})
+
+    version_dossier = compute_keyword_coverage(
+        "General backend engineering.",
+        must_have=("Python 3", "OAuth 2"),
+        dossier_skills=("Python 3.12", "OAuth 2.0"),
+    )
+    assert version_dossier.reframeable_in_dossier == ("Python 3", "OAuth 2")
+    assert version_dossier.true_gaps == ()
+
+
+def _svg_max_glyph_bounds(svg_text: str) -> tuple[float, float]:
+    """Compute the maximum glyph (x, y) coordinates in page coordinates across SVG transforms and <use>."""
+    import re
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(svg_text)
+    max_x = 0.0
+    max_y = 0.0
+
+    def _walk(elem: ET.Element, ox: float, oy: float, sx: float, sy: float) -> None:
+        nonlocal max_x, max_y
+        transform = elem.attrib.get("transform", "")
+        cx, cy, csx, csy = ox, oy, sx, sy
+        for fn, args_str in re.findall(r"(translate|scale|matrix)\(([^)]+)\)", transform):
+            nums = [float(n) for n in re.findall(r"[-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?", args_str)]
+            if fn == "translate" and nums:
+                cx += csx * nums[0]
+                if len(nums) >= 2:
+                    cy += csy * nums[1]
+            elif fn == "scale" and nums:
+                csx *= nums[0]
+                csy *= nums[1] if len(nums) >= 2 else nums[0]
+            elif fn == "matrix" and len(nums) >= 6:
+                cx += csx * nums[4]
+                cy += csy * nums[5]
+                csx *= nums[0]
+                csy *= nums[3]
+        tag = elem.tag.rsplit("}", 1)[-1]
+        if tag == "use":
+            gx = cx + csx * float(elem.attrib.get("x", "0"))
+            gy = cy + csy * float(elem.attrib.get("y", "0"))
+            if gx > max_x:
+                max_x = gx
+            if gy > max_y:
+                max_y = gy
+        for child in elem:
+            _walk(child, cx, cy, csx, csy)
+
+    _walk(root, 0.0, 0.0, 1.0, 1.0)
+    return max_x, max_y
+
+
+def _svg_max_glyph_x(svg_text: str) -> float:
+    return _svg_max_glyph_bounds(svg_text)[0]
+
+
+def test_long_unbroken_tokens_wrap_within_page_bounds_and_keep_email_intact(tmp_path: Path) -> None:
+    import json
+    import typst
+
+    from job_crawler.documents import DEFAULT_COVER_LETTER_TEMPLATE, DEFAULT_CV_TEMPLATE
+
+    unbroken = "W" * 200
+    wide_short_name = "W" * 35  # wide at 18.5pt bold even though <= 35 chars
+    long_date = "2020-2026 " * 10
+    long_email = "a" * 200 + "@example.org"
+    cv = RenderCVData(
+        name=wide_short_name,
+        location="Oslo, Norway (Greater Metropolitan Area)",
+        phone="+47 900 00 123",
+        email=long_email,
+        website=unbroken,
+        profile_summary=unbroken,
+        experiences=(
+            RenderExperience(
+                role="Senior Quantitative Research Engineer " * 2,
+                organization="Nordic Quantitative Systems AS",
+                dates=long_date.strip(),
+                bullets=(RenderBullet(id="b1", text="Delivered low-latency pricing models."),),
+            ),
+        ),
+        skills=(RenderSkillGroup(category="Systems", items=(unbroken,)),),
+    )
+    cv_pdf = tmp_path / "long_token_cv.pdf"
+    cv_res = render_cv_pdf(cv, cv_pdf)
+    assert cv_res.page_count == 1
+    assert "\u200b" not in cv_res.extracted_text
+    assert "\u00ad" not in cv_res.extracted_text
+    cv_ats = check_pdf_ats_parseability(cv_pdf, expected_name=wide_short_name, expected_email=long_email)
+    assert cv_ats.found_name is True
+    assert cv_ats.found_email is True
+    assert cv_ats.passed is True
+
+    cv_svg = typst.compile(
+        str(DEFAULT_CV_TEMPLATE),
+        root=str(DEFAULT_CV_TEMPLATE.parent),
+        format="svg",
+        sys_inputs={"data": json.dumps(cv.model_dump(mode="json")), "compact_level": "0"},
+    ).decode()
+    assert 0.0 < _svg_max_glyph_x(cv_svg) < 595.0
+    # Oversized date moved to its own line below the title rather than overlapping it on the same row.
+    title_lines = [idx for idx, ln in enumerate(cv_res.extracted_text.splitlines()) if "Senior Quantitative Research" in ln]
+    date_lines = [idx for idx, ln in enumerate(cv_res.extracted_text.splitlines()) if "2020-2026" in ln]
+    assert title_lines and date_lines and min(date_lines) > max(title_lines)
+
+    cl = RenderCoverLetterData(
+        name=wide_short_name,
+        location="Oslo, Norway (Greater Metropolitan Area)",
+        phone="+47 900 00 123",
+        email=long_email,
+        recipient_company=unbroken,
+        recipient_role=unbroken,
+        paragraphs=(unbroken,),
+        signature_name="A. L.",
+    )
+    cl_pdf = tmp_path / "long_token_cl.pdf"
+    cl_res = render_cover_letter_pdf(cl, cl_pdf)
+    assert cl_res.page_count == 1
+    assert "\u200b" not in cl_res.extracted_text
+    assert "\u00ad" not in cl_res.extracted_text
+    cl_ats = check_pdf_ats_parseability(cl_pdf, expected_name=wide_short_name, expected_email=long_email)
+    assert cl_ats.found_name is True
+    assert cl_ats.found_email is True
+    assert cl_ats.passed is True
+
+    cl_svg = typst.compile(
+        str(DEFAULT_COVER_LETTER_TEMPLATE),
+        root=str(DEFAULT_COVER_LETTER_TEMPLATE.parent),
+        format="svg",
+        sys_inputs={"data": json.dumps(cl.model_dump(mode="json")), "compact_level": "0"},
+    ).decode()
+    assert 0.0 < _svg_max_glyph_x(cl_svg) < 595.0
+
+
+def test_oversized_blocks_break_across_pages_instead_of_clipping(tmp_path: Path) -> None:
+    import json
+    import typst
+
+    from job_crawler.documents import DEFAULT_COVER_LETTER_TEMPLATE, DEFAULT_CV_TEMPLATE
+
+    huge_text = ("Quantitative modeling and stochastic optimization across multi-asset portfolios. " * 220).strip()
+    a4_height_pt = 842.0
+
+    def _assert_all_svg_pages_within_a4(template: Path, payload: dict[str, object]) -> int:
+        svgs = typst.compile(
+            str(template),
+            root=str(template.parent),
+            format="svg",
+            sys_inputs={"data": json.dumps(payload), "compact_level": "0"},
+        )
+        pages = svgs if isinstance(svgs, list) else [svgs]
+        assert len(pages) >= 2
+        for page_svg in pages:
+            max_x, max_y = _svg_max_glyph_bounds(page_svg.decode())
+            assert 0.0 < max_x < 595.0
+            assert 0.0 < max_y < a4_height_pt
+        return len(pages)
+
+    huge_pub_cv = RenderCVData(
+        name="Ada Lindholm",
+        email="ada@example.org",
+        publications=(RenderPublication(authors="A. Lindholm", title=huge_text),),
+    )
+    pub_pages = _assert_all_svg_pages_within_a4(DEFAULT_CV_TEMPLATE, huge_pub_cv.model_dump(mode="json"))
+    pub_res = render_cv_pdf(huge_pub_cv, tmp_path / "pub_multi.pdf", max_pages=pub_pages)
+    assert pub_res.page_count == pub_pages
+
+    huge_skill_cv = RenderCVData(
+        name="Ada Lindholm",
+        email="ada@example.org",
+        skills=(RenderSkillGroup(category="Systems", items=tuple(f"QuantitativeSkill-{i}" for i in range(1200))),),
+    )
+    skill_pages = _assert_all_svg_pages_within_a4(DEFAULT_CV_TEMPLATE, huge_skill_cv.model_dump(mode="json"))
+    skill_res = render_cv_pdf(huge_skill_cv, tmp_path / "skill_multi.pdf", max_pages=skill_pages)
+    assert skill_res.page_count == skill_pages
+
+    huge_sig_cl = RenderCoverLetterData(
+        name="Ada Lindholm",
+        email="ada@example.org",
+        paragraphs=("Short intro.",),
+        signature_name=huge_text,
+    )
+    sig_pages = _assert_all_svg_pages_within_a4(DEFAULT_COVER_LETTER_TEMPLATE, huge_sig_cl.model_dump(mode="json"))
+    sig_res = render_cover_letter_pdf(huge_sig_cl, tmp_path / "sig_multi.pdf", max_pages=sig_pages)
+    assert sig_res.page_count == sig_pages
+
+
+def test_directory_fsync_failure_reports_published_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _fail_fsync(_directory: Path) -> None:
+        raise OSError("simulated directory fsync failure")
+
+    monkeypatch.setattr("job_crawler.documents.renderer.fsync_directory", _fail_fsync)
+    target = tmp_path / "published.pdf"
+    target.write_bytes(b"old-content")
+
+    with pytest.raises(DocumentRenderError, match="published.*directory durability sync failed") as exc_info:
+        render_cv_pdf(_sample_cv(), target)
+
+    assert exc_info.value.published is True
+    assert target.read_bytes().startswith(b"%PDF-")
