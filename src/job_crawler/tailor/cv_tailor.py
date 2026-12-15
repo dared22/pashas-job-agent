@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import json
+import re
 
 from job_crawler.documents.ats_check import (
     _build_synonym_lookup,
@@ -54,12 +55,40 @@ class RankedProject:
     matched_skills: tuple[str, ...] = ()
 
 
+_GPA_PREFIX_RE = re.compile(r"^gpa\b", re.IGNORECASE)
+_THESIS_PREFIX_RE = re.compile(r"^thesis\b", re.IGNORECASE)
+_SUPERVISOR_PREFIX_RE = re.compile(r"^supervisors?\b", re.IGNORECASE)
+
+
 def _format_dates(start: str, end: str) -> str:
     s = start.strip()
     e = end.strip()
     if s and e:
         return f"{s} – {e}"
     return s or e
+
+
+def _format_edu_highlight(value: str, label: str, existing_prefix_re: re.Pattern[str]) -> str:
+    cleaned = value.strip()
+    if existing_prefix_re.match(cleaned):
+        return cleaned
+    return f"{label}: {cleaned}"
+
+
+def _normalize_highlight_key(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _join_additional(items: Sequence[str]) -> str:
+    """Join additional CV entries without creating awkward ``.;`` punctuation."""
+    cleaned = [item.strip() for item in items if item and item.strip()]
+    if not cleaned:
+        return ""
+    parts: list[str] = [cleaned[0]]
+    for item in cleaned[1:]:
+        sep = " " if parts[-1].endswith((".", "!", "?", ";")) else "; "
+        parts.append(sep + item)
+    return "".join(parts)
 
 
 def _skill_matches_variants(
@@ -398,13 +427,21 @@ def build_render_cv_data(
     render_education: list[RenderEducation] = []
     for edu in dossier.education:
         highlights: list[str] = []
-        existing_folded = {h.casefold() for h in edu.highlights}
-        if edu.gpa and f"gpa: {edu.gpa}".casefold() not in existing_folded:
-            highlights.append(f"GPA: {edu.gpa}")
-        if edu.thesis and f"thesis: {edu.thesis}".casefold() not in existing_folded:
-            highlights.append(f"Thesis: {edu.thesis}")
-        if edu.supervisors and f"supervisors: {edu.supervisors}".casefold() not in existing_folded:
-            highlights.append(f"Supervisors: {edu.supervisors}")
+        existing_folded = {_normalize_highlight_key(h) for h in edu.highlights}
+        for raw_value, label, prefix_re in (
+            (edu.gpa, "GPA", _GPA_PREFIX_RE),
+            (edu.thesis, "Thesis", _THESIS_PREFIX_RE),
+            (edu.supervisors, "Supervisors", _SUPERVISOR_PREFIX_RE),
+        ):
+            cleaned_raw = raw_value.strip()
+            if not cleaned_raw:
+                continue
+            formatted = _format_edu_highlight(cleaned_raw, label, prefix_re)
+            if (
+                _normalize_highlight_key(formatted) not in existing_folded
+                and _normalize_highlight_key(cleaned_raw) not in existing_folded
+            ):
+                highlights.append(formatted)
         highlights.extend(edu.highlights)
         render_education.append(
             RenderEducation(
@@ -470,7 +507,7 @@ def build_render_cv_data(
             if g.items
         )
 
-    additional_text = "; ".join(dossier.additional) if (plan.include_additional and dossier.additional) else ""
+    additional_text = _join_additional(dossier.additional) if (plan.include_additional and dossier.additional) else ""
 
     return RenderCVData(
         name=dossier.identity.name,

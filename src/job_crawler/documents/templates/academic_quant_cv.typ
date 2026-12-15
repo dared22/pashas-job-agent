@@ -365,7 +365,25 @@
 ]
 
 // --- Additional ---
-#let additional-text = safe-str(data.at("additional", default: ""))
+#let join-additional(val) = {
+  if type(val) == array {
+    let items = val.map(x => safe-str(x)).filter(non-empty)
+    let out = ""
+    for (i, item) in items.enumerate() {
+      if i == 0 {
+        out = item
+      } else if ends-punct(out) or out.ends-with(";") {
+        out = out + " " + item
+      } else {
+        out = out + "; " + item
+      }
+    }
+    out
+  } else {
+    safe-str(val).replace(regex("([.!?]);\\s+"), m => m.captures.at(0) + " ")
+  }
+}
+#let additional-text = join-additional(data.at("additional", default: ""))
 #if additional-text != "" [
   #section-heading("Additional")
   #breakable-text(additional-text)

@@ -1259,5 +1259,87 @@ def test_tailor_gan_swaps_pool_projects_preserves_all_experiences_and_improves_a
     assert "PostgreSQL" in cv_text
 
 
+def test_build_render_cv_data_avoids_duplicate_edu_prefixes_and_cleanly_joins_additional() -> None:
+    from job_crawler.tailor.cv_tailor import build_baseline_cv_data, build_render_cv_data
+
+    base = _sample_dossier()
+    dossier = base.model_copy(
+        update={
+            "education": (
+                EducationEntry(
+                    id="msc_prefixed",
+                    degree="MSc Financial Mathematics",
+                    institution="University of Oslo",
+                    start_date="2025",
+                    end_date="2027",
+                    gpa="GPA: 4.9/5.0",
+                    thesis="Thesis (in progress, expected 2027): Neural SDEs for market microstructure.",
+                    supervisors="Supervisor: Prof. Alice Smith",
+                    highlights=("Coursework in stochastic calculus.",),
+                ),
+                EducationEntry(
+                    id="bsc_mixed",
+                    degree="BSc Computer Science",
+                    institution="NTNU",
+                    start_date="2022",
+                    end_date="2025",
+                    gpa="4.8/5.0",
+                    thesis="Thesis:   sparse  attention",
+                    supervisors="Supervisors: Prof. A, Prof. B",
+                    highlights=("thesis: Sparse Attention",),
+                ),
+                EducationEntry(
+                    id="exchange_plain",
+                    degree="Exchange Semester",
+                    institution="ETH Zurich",
+                    start_date="2024",
+                    end_date="2024",
+                    thesis="Bayesian Regime Switching",
+                    supervisors="Prof. Bob Jones",
+                ),
+            ),
+            "additional": (
+                "Board member, Nordic Student Quant Society (2022–2024).",
+                "Member of ACM.",
+            ),
+        }
+    )
+
+    cv_data = build_baseline_cv_data(dossier)
+    assert cv_data.education[0].highlights == (
+        "GPA: 4.9/5.0",
+        "Thesis (in progress, expected 2027): Neural SDEs for market microstructure.",
+        "Supervisor: Prof. Alice Smith",
+        "Coursework in stochastic calculus.",
+    )
+    assert cv_data.education[1].highlights == (
+        "GPA: 4.8/5.0",
+        "Supervisors: Prof. A, Prof. B",
+        "thesis: Sparse Attention",
+    )
+    assert cv_data.education[2].highlights == (
+        "Thesis: Bayesian Regime Switching",
+        "Supervisors: Prof. Bob Jones",
+    )
+    assert cv_data.additional == "Board member, Nordic Student Quant Society (2022–2024). Member of ACM."
+    assert ".;" not in cv_data.additional
+
+    # Fragment items join cleanly with "; "; mixed terminal punctuation joins with " " or "; " appropriately.
+    fragment_dossier = base.model_copy(
+        update={"additional": ("Norwegian (native)", "English (fluent)")}
+    )
+    assert build_render_cv_data(fragment_dossier, _clean_plan_round1()).additional == (
+        "Norwegian (native); English (fluent)"
+    )
+
+    mixed_dossier = base.model_copy(
+        update={"additional": ("Hackathon winner!", "Norwegian (native)", "References available on request.")}
+    )
+    assert build_render_cv_data(mixed_dossier, _clean_plan_round1()).additional == (
+        "Hackathon winner! Norwegian (native); References available on request."
+    )
+
+
+
 
 

@@ -1507,3 +1507,56 @@ def test_directory_fsync_failure_reports_published_state(
 
     assert exc_info.value.published is True
     assert target.read_bytes().startswith(b"%PDF-")
+
+
+def test_additional_section_punctuation_join_avoids_period_semicolon(tmp_path: Path) -> None:
+    import json
+    import typst
+
+    from job_crawler.documents import DEFAULT_CV_TEMPLATE
+    from job_crawler.documents.ats_check import extract_pdf_bytes_text
+
+    # Pre-joined legacy string containing ".; " is normalized cleanly by the Typst template.
+    cv = _sample_cv().model_copy(
+        update={"additional": "Board member, Quant Society (2022–2024).; Member of ACM."}
+    )
+    res = render_cv_pdf(cv, tmp_path / "additional_str.pdf")
+    normalized = " ".join(res.extracted_text.split())
+    assert "Board member, Quant Society (2022–2024). Member of ACM." in normalized
+    assert ".;" not in normalized
+
+    # Array payloads join sentence-style items with " " and fragment items with "; ".
+    base_payload = _sample_cv().model_dump(mode="json")
+
+    sentence_payload = {
+        **base_payload,
+        "additional": [
+            "Board member (2022–2024).",
+            "Winner of Hackathon!",
+            "Member of ACM.",
+        ],
+    }
+    sentence_pdf = typst.compile(
+        str(DEFAULT_CV_TEMPLATE),
+        root=str(DEFAULT_CV_TEMPLATE.parent),
+        sys_inputs={"data": json.dumps(sentence_payload), "compact_level": "0"},
+    )
+    sentence_text, _ = extract_pdf_bytes_text(sentence_pdf)
+    sentence_norm = " ".join(sentence_text.split())
+    assert "Board member (2022–2024). Winner of Hackathon! Member of ACM." in sentence_norm
+    assert ".;" not in sentence_norm
+    assert "!;" not in sentence_norm
+
+    fragment_payload = {
+        **base_payload,
+        "additional": ["Norwegian (native)", "English (fluent)"],
+    }
+    fragment_pdf = typst.compile(
+        str(DEFAULT_CV_TEMPLATE),
+        root=str(DEFAULT_CV_TEMPLATE.parent),
+        sys_inputs={"data": json.dumps(fragment_payload), "compact_level": "0"},
+    )
+    fragment_text, _ = extract_pdf_bytes_text(fragment_pdf)
+    fragment_norm = " ".join(fragment_text.split())
+    assert "Norwegian (native); English (fluent)" in fragment_norm
+
