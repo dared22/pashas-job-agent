@@ -951,4 +951,313 @@ def test_critic_prompt_enforces_cover_letter_narrative_and_anti_regurgitation_ru
     assert "Why this company?" in system_prompt
 
 
+def _pool_dossier() -> CandidateDossier:
+    """Dossier with 2 experiences and a 5-project pool (2 featured frontend/mobile, 3 non-featured ML/data)."""
+    base = _sample_dossier()
+    second_exp = ExperienceEntry(
+        id="ntnu_ta",
+        role="Graduate Teaching Assistant",
+        organization="NTNU Department of Computer Science",
+        location="Trondheim",
+        start_date="2023-08",
+        end_date="2024-05",
+        bullets=(
+            VerifiedBullet(
+                id="ta_b1",
+                text="Led weekly algorithms and Python systems labs for 45 undergraduate students.",
+                metrics=("45",),
+                skills=("Python",),
+                tracks=("software_engineering",),
+                priority=1,
+            ),
+            VerifiedBullet(
+                id="ta_b2",
+                text="Wrote automated pytest grading suites catching memory leaks in student submissions.",
+                metrics=(),
+                skills=("Python", "pytest"),
+                tracks=("backend",),
+                priority=2,
+            ),
+        ),
+    )
+    five_projects = (
+        ProjectEntry(
+            id="proj_web_dash",
+            name="CampusEvents UI",
+            tagline="Interactive React campus calendar",
+            start_date="2024",
+            end_date="2024",
+            featured=True,
+            bullets=(
+                VerifiedBullet(
+                    id="web_b1",
+                    text="Built a responsive React and TypeScript event calendar used by 300 students.",
+                    metrics=("300",),
+                    skills=("React", "TypeScript"),
+                    tracks=("frontend",),
+                    priority=1,
+                ),
+            ),
+        ),
+        ProjectEntry(
+            id="proj_ios_notes",
+            name="QuickSketch iOS",
+            tagline="Offline Swift drawing notebook",
+            start_date="2023",
+            end_date="2023",
+            featured=True,
+            bullets=(
+                VerifiedBullet(
+                    id="ios_b1",
+                    text="Built a SwiftUI canvas app with local CoreData persistence for iPad users.",
+                    metrics=(),
+                    skills=("Swift", "SwiftUI"),
+                    tracks=("mobile",),
+                    priority=1,
+                ),
+            ),
+        ),
+        ProjectEntry(
+            id="proj_ml_serve",
+            name="TorchServeLite",
+            tagline="Low-latency PyTorch inference API with PostgreSQL telemetry",
+            start_date="2025",
+            end_date="2025",
+            featured=False,
+            bullets=(
+                VerifiedBullet(
+                    id="mls_b1",
+                    text="Built a containerized Python and PyTorch inference API serving 250 requests per second with Docker.",
+                    metrics=("250",),
+                    skills=("Python", "PyTorch", "Docker"),
+                    tracks=("ml_engineer",),
+                    priority=1,
+                ),
+                VerifiedBullet(
+                    id="mls_b2",
+                    text="Logged request latency into PostgreSQL and ran automated regression tests in GitHub Actions.",
+                    metrics=(),
+                    skills=("PostgreSQL", "GitHub Actions"),
+                    tracks=("ml_engineer", "backend"),
+                    priority=2,
+                ),
+            ),
+        ),
+        ProjectEntry(
+            id="proj_dist_train",
+            name="ForecastBench",
+            tagline="Reproducible PyTorch time-series evaluation harness",
+            start_date="2025",
+            end_date="2025",
+            featured=False,
+            bullets=(
+                VerifiedBullet(
+                    id="fb_b1",
+                    text="Authored a Python and PyTorch evaluation harness comparing 6 forecasting models in Docker containers.",
+                    metrics=("6",),
+                    skills=("Python", "PyTorch", "Docker"),
+                    tracks=("ml_engineer",),
+                    priority=1,
+                ),
+            ),
+        ),
+        ProjectEntry(
+            id="proj_sql_etl",
+            name="GridStream ETL",
+            tagline="Batch SQL warehouse loader",
+            start_date="2024",
+            end_date="2024",
+            featured=False,
+            bullets=(
+                VerifiedBullet(
+                    id="etl_b1",
+                    text="Engineered daily Python batch ingestion pipelines loading sensor feeds into PostgreSQL.",
+                    metrics=(),
+                    skills=("Python", "PostgreSQL"),
+                    tracks=("data_engineering",),
+                    priority=1,
+                ),
+            ),
+        ),
+    )
+    return base.model_copy(
+        update={
+            "experiences": (*base.experiences, second_exp),
+            "projects": five_projects,
+            "skills": (
+                SkillGroup(category="Languages", items=("Python", "SQL", "TypeScript", "Swift")),
+                SkillGroup(category="Frontend", items=("React", "SwiftUI")),
+            ),
+            "style": base.style.model_copy(update={"project_slots": 2}),
+        }
+    )
+
+
+def test_build_render_cv_data_preserves_all_experiences_and_bullets_even_when_llm_omits_ids() -> None:
+    from job_crawler.tailor.cv_tailor import build_render_cv_data
+    from job_crawler.tailor.verifier import verify_tailored_content
+
+    dossier = _pool_dossier()
+    # LLM tries to omit "ntnu_ta" completely from experience_ids, yet edits one of its bullets
+    incomplete_plan = TailoredCVPlan(
+        profile_summary="ML engineer focused on Python, PyTorch, and Docker.",
+        experience_ids=("nordic_ai",),
+        project_ids=("proj_ml_serve", "proj_dist_train"),
+        publication_ids=(),
+        bullet_edits=(
+            TailoredBulletEdit(
+                bullet_id="ta_b2",
+                text="Wrote automated pytest grading suites catching memory leaks across student Python submissions.",
+            ),
+        ),
+        skill_groups=(
+            RenderSkillGroup(category="Languages", items=("Python", "SQL")),
+            RenderSkillGroup(category="ML & Systems", items=("PyTorch", "PostgreSQL", "Docker")),
+        ),
+    )
+
+    cv_data = build_render_cv_data(dossier, incomplete_plan)
+    assert len(cv_data.experiences) == 2
+    assert [e.organization for e in cv_data.experiences] == [
+        "Nordic AI Lab",
+        "NTNU Department of Computer Science",
+    ]
+    assert [b.id for b in cv_data.experiences[0].bullets] == ["nai_b1", "nai_b2"]
+    assert [b.id for b in cv_data.experiences[1].bullets] == ["ta_b1", "ta_b2"]
+    # Edited bullet applied; untouched bullets stay verbatim
+    assert "student Python submissions" in cv_data.experiences[1].bullets[1].text
+    assert cv_data.experiences[1].bullets[0].text == dossier.experiences[1].bullets[0].text
+
+    # Also verify empty experience_ids still preserves 100% of experiences
+    empty_exp_cv = build_render_cv_data(dossier, incomplete_plan.model_copy(update={"experience_ids": ()}))
+    assert len(empty_exp_cv.experiences) == 2
+    assert verify_tailored_content(dossier, incomplete_plan, cv_data).passed is True
+
+
+def test_project_pool_ranking_slot_enforcement_and_prompt_contract() -> None:
+    from job_crawler.tailor.cv_tailor import (
+        build_baseline_cv_data,
+        build_render_cv_data,
+        generate_cv_plan,
+        rank_projects_for_job,
+    )
+
+    dossier = _pool_dossier()
+    snapshot = _sample_snapshot()
+    reqs = _sample_reqs()
+    match_report = match_dossier_to_requirements(dossier, reqs)
+
+    # Baseline CV uses the 2 featured projects (CampusEvents UI, QuickSketch iOS)
+    baseline = build_baseline_cv_data(dossier)
+    assert [p.name for p in baseline.projects] == ["CampusEvents UI", "QuickSketch iOS"]
+
+    # Deterministic JD ranking puts the 2 ML platform projects at the top of the 5-project pool
+    ranked = rank_projects_for_job(dossier, reqs, match_report)
+    ranked_ids = [rp.project.id for rp in ranked]
+    assert ranked_ids[:2] == ["proj_ml_serve", "proj_dist_train"]
+    assert ranked[0].score > ranked[2].score > ranked[3].score
+
+    # Prompt includes ranked project pool, target_project_slots, required_experience_ids, and preservation rules
+    scripted_plan = TailoredCVPlan(
+        profile_summary="ML engineer focused on Python, PyTorch, PostgreSQL, and Docker.",
+        experience_ids=("nordic_ai", "ntnu_ta"),
+        project_ids=("proj_ml_serve", "proj_dist_train"),
+    )
+    llm = _ScriptedLLMClient({TailoredCVPlan: [scripted_plan]})
+    generate_cv_plan(dossier, snapshot, reqs, match_report, llm)
+    assert len(llm.calls) == 1
+    _, sys_prompt, user_prompt = llm.calls[0]
+    assert "NEVER delete or omit any experience" in sys_prompt
+    assert "target_project_slots" in sys_prompt
+
+    marker = "Master Candidate Dossier (source of truth):\n"
+    start = user_prompt.index(marker) + len(marker)
+    end = user_prompt.index("\n\nTarget Job & Match Report:", start)
+    dossier_payload = json.loads(user_prompt[start:end])
+    assert dossier_payload["required_experience_ids"] == ["nordic_ai", "ntnu_ta"]
+    assert dossier_payload["target_project_slots"] == 2
+    assert [p["id"] for p in dossier_payload["projects"][:2]] == ["proj_ml_serve", "proj_dist_train"]
+    assert dossier_payload["projects"][0]["jd_relevance_score"] == ranked[0].score
+
+    # Slot enforcement: shortfall filled from fallback_project_ids; overflow capped to project_slots=2
+    short_plan = scripted_plan.model_copy(update={"project_ids": ("proj_ml_serve",)})
+    filled_cv = build_render_cv_data(dossier, short_plan, fallback_project_ids=ranked_ids)
+    assert [p.name for p in filled_cv.projects] == ["TorchServeLite", "ForecastBench"]
+    assert [b.id for b in filled_cv.projects[0].bullets] == ["mls_b1", "mls_b2"]
+    assert [b.id for b in filled_cv.projects[1].bullets] == ["fb_b1"]
+
+    overflow_plan = scripted_plan.model_copy(
+        update={"project_ids": ("proj_ml_serve", "proj_dist_train", "proj_sql_etl", "proj_web_dash")}
+    )
+    capped_cv = build_render_cv_data(dossier, overflow_plan, fallback_project_ids=ranked_ids)
+    assert [p.name for p in capped_cv.projects] == ["TorchServeLite", "ForecastBench"]
+
+
+def test_tailor_gan_swaps_pool_projects_preserves_all_experiences_and_improves_ats(tmp_path: Path) -> None:
+    dossier = _pool_dossier()
+    snapshot = _sample_snapshot()
+
+    # LLM intentionally omits 2nd experience and returns only 1 project; pipeline must keep both experiences
+    # and fill the 2nd project slot from the JD-ranked pool ("proj_dist_train").
+    swapped_plan = TailoredCVPlan(
+        profile_summary="ML engineer focused on Python, PyTorch inference pipelines, PostgreSQL, and Docker.",
+        experience_ids=("nordic_ai",),
+        project_ids=("proj_ml_serve",),
+        publication_ids=(),
+        bullet_edits=(
+            TailoredBulletEdit(
+                bullet_id="mls_b1",
+                text="Built a containerized Python and PyTorch low-latency inference API serving 250 requests per second with Docker.",
+            ),
+        ),
+        skill_groups=(
+            RenderSkillGroup(category="Languages", items=("Python", "SQL")),
+            RenderSkillGroup(category="ML & Systems", items=("PyTorch", "PostgreSQL", "Docker", "GitHub Actions")),
+        ),
+    )
+    pool_letter = TailoredCoverLetter(
+        salutation="Dear Fjord Analytics Team,",
+        paragraphs=(
+            "Fjord Analytics runs real-time maritime forecasting in Oslo, which aligns directly with my recent systems work. At Nordic AI Lab, I built a PyTorch inference pipeline that cut p95 latency by 38% across 120 daily batch jobs.",
+            "In my TorchServeLite project, I built a containerized Python and PyTorch inference API serving 250 requests per second with Docker and PostgreSQL telemetry, alongside ForecastBench comparing 6 forecasting models.",
+            "I complete my MSc in Computer Science at NTNU in June 2026 and would gladly discuss how my Python, PyTorch, PostgreSQL, and Docker experience fits your platform team.",
+        ),
+        sign_off="Best regards,",
+    )
+    gen_client = _ScriptedLLMClient(
+        {
+            JobRequirements: [_sample_reqs()],
+            TailoredCVPlan: [swapped_plan],
+            TailoredCoverLetter: [pool_letter],
+        }
+    )
+
+    result = tailor_application_packet(
+        dossier,
+        snapshot,
+        gen_client,
+        output_root=tmp_path / "packets",
+        max_rounds=2,
+        enable_critic=False,
+    )
+
+    assert result.rounds[0].verification.passed is True
+    assert result.ats_after.weighted_score > result.ats_before.weighted_score
+
+    cv_text, cv_pages = extract_pdf_text(result.cv_pdf_path)
+    assert cv_pages == 1
+    # Both experiences preserved even though LLM omitted ntnu_ta
+    assert "Nordic AI Lab" in cv_text
+    assert "NTNU Department of Computer Science" in cv_text
+    # Swapped ML projects rendered; irrelevant featured projects swapped out
+    assert "TorchServeLite" in cv_text
+    assert "ForecastBench" in cv_text
+    assert "CampusEvents UI" not in cv_text
+    assert "QuickSketch iOS" not in cv_text
+    # All bullets of TorchServeLite preserved including aligned edit
+    assert "low-latency inference API" in cv_text
+    assert "PostgreSQL" in cv_text
+
+
+
 

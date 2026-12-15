@@ -33,6 +33,7 @@ from job_crawler.tailor.cv_tailor import (
     build_baseline_cv_data,
     build_render_cv_data,
     generate_cv_plan,
+    rank_projects_for_job,
 )
 from job_crawler.tailor.matcher import match_dossier_to_requirements
 from job_crawler.tailor.packet import write_application_packet
@@ -188,6 +189,9 @@ def tailor_application_packet(
 
     reqs: JobRequirements = extract_job_requirements(snapshot, llm_client)
     match_report = match_dossier_to_requirements(dossier, reqs)
+    fallback_project_ids = tuple(
+        rp.project.id for rp in rank_projects_for_job(dossier, reqs, match_report)
+    )
 
     rounds: list[TailorRoundRecord] = []
     best_candidate: _RoundCandidate | None = None
@@ -218,7 +222,11 @@ def tailor_application_packet(
                 llm_client,
                 feedback=cv_feedback,
             )
-            cv_data = build_render_cv_data(dossier, plan)
+            cv_data = build_render_cv_data(
+                dossier,
+                plan,
+                fallback_project_ids=fallback_project_ids,
+            )
             letter = generate_cover_letter(
                 dossier,
                 snapshot,

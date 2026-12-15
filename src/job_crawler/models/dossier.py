@@ -100,6 +100,14 @@ def _reject_bool_int(value: Any) -> Any:
     return value
 
 
+def _coerce_optional_true_bool(value: Any) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, bool):
+        raise ValueError(f"expected boolean, got {type(value).__name__}")
+    return value
+
+
 def _validate_str_mapping(value: Any, *, field_name: str) -> MappingProxyType[str, str]:
     if value is None:
         return MappingProxyType({})
@@ -218,6 +226,7 @@ class ProjectEntry(_StrictFrozenModel):
     start_date: OptionalDateText = ""
     end_date: OptionalDateText = ""
     bullets: tuple[VerifiedBullet, ...] = ()
+    featured: Annotated[bool, BeforeValidator(_coerce_optional_true_bool)] = True
 
     @field_validator("bullets", mode="before")
     @classmethod
@@ -259,6 +268,7 @@ class QABank(BaseModel):
 
 class StyleConfig(_StrictFrozenModel):
     max_pages: Annotated[int, BeforeValidator(_reject_bool_int), Field(ge=1, le=5)] = 1
+    project_slots: Annotated[int, BeforeValidator(_reject_bool_int), Field(ge=1, le=10)] = 2
     locale: OptionalText = "en-US"
     banned_phrases: CleanStrTuple = ()
     voice_samples: CleanStrTuple = ()

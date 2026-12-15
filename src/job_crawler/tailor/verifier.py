@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from job_crawler.documents.ats_check import _build_synonym_lookup, _canonical_keyword
-from job_crawler.documents.models import RenderCVData
+from job_crawler.documents.models import RenderBullet, RenderCVData
 from job_crawler.models.application import PostingSnapshot
 from job_crawler.models.dossier import CandidateDossier, ExperienceEntry, ProjectEntry, VerifiedBullet
 from job_crawler.models.tailor import (
@@ -301,6 +301,81 @@ def _compile_phrase_patterns(phrases: Iterable[str]) -> tuple[tuple[str, re.Patt
     return tuple(patterns)
 
 
+def _format_dates(start: str, end: str) -> str:
+    s = start.strip()
+    e = end.strip()
+    if s and e:
+        return f"{s} – {e}"
+    return s or e
+
+
+def _check_bullet_integrity(
+    expected_bullets: Sequence[VerifiedBullet],
+    rendered_bullets: Sequence[RenderBullet],
+    *,
+    location: str,
+    entry_kind: str,
+    entry_id: str,
+    issues: list[VerificationIssue],
+) -> None:
+    expected_ids = [b.id for b in expected_bullets]
+    expected_set = set(expected_ids)
+    rendered_ids = [b.id for b in rendered_bullets]
+    rendered_set = set(rendered_ids)
+
+    missing = [bid for bid in expected_ids if bid not in rendered_set]
+    if missing:
+        issues.append(
+            VerificationIssue(
+                category="structure",
+                location=location,
+                detail=(
+                    f"{entry_kind} {entry_id!r} is missing bullet(s) {', '.join(repr(bid) for bid in missing)}; "
+                    "bullets must never be deleted."
+                ),
+                severity="error",
+            )
+        )
+
+    extra = [bid for bid in rendered_ids if bid not in expected_set]
+    if extra:
+        issues.append(
+            VerificationIssue(
+                category="structure",
+                location=location,
+                detail=(
+                    f"{entry_kind} {entry_id!r} contains unexpected bullet(s) {', '.join(repr(bid) for bid in extra)} "
+                    "not belonging to this dossier entry."
+                ),
+                severity="error",
+            )
+        )
+
+    if len(rendered_ids) != len(rendered_set):
+        issues.append(
+            VerificationIssue(
+                category="structure",
+                location=location,
+                detail=f"{entry_kind} {entry_id!r} contains duplicate bullet IDs.",
+                severity="error",
+            )
+        )
+
+    for bullet in rendered_bullets:
+        if not bullet.text.strip():
+            issues.append(
+                VerificationIssue(
+                    category="structure",
+                    location=location,
+                    detail=(
+                        f"{entry_kind} {entry_id!r} has blank text for bullet {bullet.id!r}; "
+                        "bullets must never be deleted or emptied."
+                    ),
+                    severity="error",
+                )
+            )
+
+
 def _lint_ai_tells(
     text: str,
     location: str,
@@ -465,6 +540,153 @@ def verify_tailored_content(
                     category="entity_lock",
                     location=f"cv_data.publications[{idx}]",
                     detail=f"Publication {pub.title!r} does not match any verified dossier entry.",
+                )
+            )
+
+    # 1b. Structural preservation locks: never delete experiences/bullets; enforce project slot count & project bullets
+    unmatched_rendered_exp_indices = list(range(len(cv_data.experiences)))
+    for exp in dossier.experiences:
+        exp_dates = _format_dates(exp.start_date, exp.end_date)
+        exp_bullet_ids = {b.id for b in exp.bullets}
+        matched_exp_idx: int | None = None
+        best_exp_score = -1
+
+        for r_idx in unmatched_rendered_exp_indices:
+            r_exp = cv_data.experiences[r_idx]
+            if (r_exp.organization, r_exp.role) != (exp.organization, exp.role):
+                continue
+            r_bullet_ids = {b.id for b in r_exp.bullets}
+            score = 0
+            if exp_bullet_ids and (exp_bullet_ids & r_bullet_ids):
+                score += 100 + len(exp_bullet_ids & r_bullet_ids)
+            if r_exp.dates == exp_dates:
+                score += 10
+            if r_exp.location == exp.location:
+                score += 1
+            if score > best_exp_score:
+                best_exp_score = score
+                matched_exp_idx = r_idx
+
+        if matched_exp_idx is None:
+            issues.append(
+                VerificationIssue(
+                    category="structure",
+                    location=f"cv_data.experiences[{exp.id}]",
+                    detail=(
+                        f"Missing experience {exp.id!r} ({exp.role!r} at {exp.organization!r}) in rendered CV; "
+                        "experiences must never be deleted."
+                    ),
+                    severity="error",
+                )
+            )
+            continue
+
+        unmatched_rendered_exp_indices.remove(matched_exp_idx)
+        _check_bullet_integrity(
+            exp.bullets,
+            cv_data.experiences[matched_exp_idx].bullets,
+            location=f"cv_data.experiences[{exp.id}]",
+            entry_kind="Experience",
+            entry_id=exp.id,
+            issues=issues,
+        )
+
+    for r_idx in unmatched_rendered_exp_indices:
+        r_exp = cv_data.experiences[r_idx]
+        if (r_exp.organization, r_exp.role) in valid_exp_triples:
+            issues.append(
+                VerificationIssue(
+                    category="structure",
+                    location=f"cv_data.experiences[{r_idx}]",
+                    detail=(
+                        f"Duplicate rendered experience ({r_exp.role!r} at {r_exp.organization!r}); "
+                        f"expected {len(dossier.experiences)} experience(s), got {len(cv_data.experiences)}."
+                    ),
+                    severity="error",
+                )
+            )
+
+    expected_project_slots = min(dossier.style.project_slots, len(dossier.projects))
+    if len(cv_data.projects) != expected_project_slots:
+        issues.append(
+            VerificationIssue(
+                category="structure",
+                location="cv_data.projects",
+                detail=(
+                    f"Rendered CV has {len(cv_data.projects)} project(s), expected exactly "
+                    f"{expected_project_slots} (style.project_slots={dossier.style.project_slots}, "
+                    f"pool_size={len(dossier.projects)})."
+                ),
+                severity="error",
+            )
+        )
+
+    required_plan_proj_ids = tuple(
+        dict.fromkeys(pid for pid in plan.project_ids if pid in valid_proj_ids)
+    )[:expected_project_slots]
+    required_plan_proj_set = set(required_plan_proj_ids)
+
+    unmatched_dossier_proj_indices = list(range(len(dossier.projects)))
+    rendered_matched_proj_ids: set[str] = set()
+    for r_idx, r_proj in enumerate(cv_data.projects):
+        if r_proj.name not in valid_proj_names:
+            continue
+        r_bullet_ids = {b.id for b in r_proj.bullets}
+        matched_proj_idx: int | None = None
+        best_proj_score = -1
+
+        for p_idx in unmatched_dossier_proj_indices:
+            proj = dossier.projects[p_idx]
+            if proj.name != r_proj.name:
+                continue
+            proj_bullet_ids = {b.id for b in proj.bullets}
+            score = 0
+            if proj_bullet_ids and (proj_bullet_ids & r_bullet_ids):
+                score += 100 + len(proj_bullet_ids & r_bullet_ids)
+            if proj.id in required_plan_proj_set:
+                score += 20
+            if r_proj.tagline == proj.tagline:
+                score += 10
+            if r_proj.dates == _format_dates(proj.start_date, proj.end_date):
+                score += 5
+            if score > best_proj_score:
+                best_proj_score = score
+                matched_proj_idx = p_idx
+
+        if matched_proj_idx is None:
+            issues.append(
+                VerificationIssue(
+                    category="structure",
+                    location=f"cv_data.projects[{r_idx}]",
+                    detail=f"Duplicate rendered project {r_proj.name!r}; each selected project must be unique.",
+                    severity="error",
+                )
+            )
+            continue
+
+        unmatched_dossier_proj_indices.remove(matched_proj_idx)
+        matched_proj = dossier.projects[matched_proj_idx]
+        rendered_matched_proj_ids.add(matched_proj.id)
+        _check_bullet_integrity(
+            matched_proj.bullets,
+            r_proj.bullets,
+            location=f"cv_data.projects[{matched_proj.id}]",
+            entry_kind="Project",
+            entry_id=matched_proj.id,
+            issues=issues,
+        )
+
+    for req_pid in required_plan_proj_ids:
+        if req_pid not in rendered_matched_proj_ids:
+            issues.append(
+                VerificationIssue(
+                    category="structure",
+                    location=f"cv_data.projects[{req_pid}]",
+                    detail=(
+                        f"Selected project {req_pid!r} from plan.project_ids is missing from rendered CV; "
+                        "rendered projects must include the plan's selected pool projects."
+                    ),
+                    severity="error",
                 )
             )
 

@@ -826,3 +826,54 @@ def test_validate_dossier_url_edge_cases_malformed_brackets_and_schemeless_queri
     assert "identity.website is not a valid URL" in joined_errors
     assert "publication 'pub_1' has an invalid URL" in joined_errors
     assert "project 'proj_1' has an invalid URL" in joined_errors
+
+
+def test_project_slots_and_featured_defaults_backwards_compat_and_validation(tmp_path: Path) -> None:
+    # Existing dossier.yaml without style.project_slots or projects[].featured loads cleanly with defaults
+    legacy_path = tmp_path / "legacy_dossier.yaml"
+    legacy_path.write_text(
+        "version: 1\n"
+        "identity:\n"
+        "  name: Ada Example\n"
+        "  email: ada@example.org\n"
+        "projects:\n"
+        "  - id: proj_default\n"
+        "    name: Default Featured App\n"
+        "    bullets:\n"
+        "      - id: p_def_b1\n"
+        "        text: Built a fast analytics CLI in Python.\n"
+        "  - id: proj_pool_only\n"
+        "    name: Pool Candidate App\n"
+        "    featured: false\n"
+        "    bullets:\n"
+        "      - id: p_pool_b1\n"
+        "        text: Built a distributed stream processor in PySpark.\n"
+        "  - id: proj_null_featured\n"
+        "    name: Null Featured App\n"
+        "    featured:\n"
+        "style:\n"
+        "  max_pages: 1\n",
+        encoding="utf-8",
+    )
+    loaded = load_dossier(legacy_path)
+    assert loaded.style.project_slots == 2
+    assert loaded.projects[0].featured is True
+    assert loaded.projects[1].featured is False
+    assert loaded.projects[2].featured is True
+
+    # Round-trip explicit project_slots and featured values
+    updated = loaded.model_copy(update={"style": loaded.style.model_copy(update={"project_slots": 3})})
+    saved_path = tmp_path / "roundtrip.yaml"
+    save_dossier(updated, saved_path)
+    reloaded = load_dossier(saved_path)
+    assert reloaded.style.project_slots == 3
+    assert [p.featured for p in reloaded.projects] == [True, False, True]
+
+    # Validation bounds & type checks
+    assert StyleConfig(project_slots=1).project_slots == 1
+    assert StyleConfig(project_slots=10).project_slots == 10
+    for bad_slots in (0, -1, 11, True, False):
+        with pytest.raises(ValidationError):
+            StyleConfig(project_slots=bad_slots)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        ProjectEntry(id="bad_feat", name="Bad Featured", featured="yes")  # type: ignore[arg-type]

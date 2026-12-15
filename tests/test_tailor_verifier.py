@@ -388,3 +388,148 @@ def test_cover_letter_verifier_warns_on_verbatim_cv_regurgitation_missing_compan
     grounded_report = verify_tailored_content(dossier, plan, cv_data, grounded_letter, snapshot=snapshot)
     assert grounded_report.passed is True
     assert not any("never mentions target company" in i.detail.lower() for i in grounded_report.issues)
+
+
+def test_verifier_catches_missing_experience_deleted_bullet_and_duplicate_experience() -> None:
+    base = _sample_dossier()
+    second_exp = ExperienceEntry(
+        id="fjord_data",
+        role="Data Engineering Intern",
+        organization="Fjord Data AS",
+        location="Bergen",
+        start_date="2023-06",
+        end_date="2023-08",
+        bullets=(
+            VerifiedBullet(
+                id="fd_b1",
+                text="Built SQL ingestion jobs processing 20 daily telemetry tables.",
+                metrics=("20",),
+                skills=("SQL", "Python"),
+                priority=1,
+            ),
+        ),
+    )
+    dossier = base.model_copy(update={"experiences": (*base.experiences, second_exp)})
+    plan = _valid_plan().model_copy(update={"experience_ids": ("nordic_ai", "fjord_data")})
+    full_cv = build_render_cv_data(dossier, plan)
+    assert verify_tailored_content(dossier, plan, full_cv).passed is True
+
+    # 1. Dropped experience -> structure error
+    missing_exp_cv = full_cv.model_copy(update={"experiences": (full_cv.experiences[0],)})
+    missing_exp_report = verify_tailored_content(dossier, plan, missing_exp_cv)
+    assert missing_exp_report.passed is False
+    struct_errors = [i for i in missing_exp_report.issues if i.category == "structure" and i.severity == "error"]
+    assert any("fjord_data" in i.detail and "missing experience" in i.detail.lower() for i in struct_errors)
+
+    # 2. Dropped bullet inside an experience -> structure error
+    trimmed_first = full_cv.experiences[0].model_copy(update={"bullets": (full_cv.experiences[0].bullets[0],)})
+    missing_bullet_cv = full_cv.model_copy(update={"experiences": (trimmed_first, full_cv.experiences[1])})
+    missing_bullet_report = verify_tailored_content(dossier, plan, missing_bullet_cv)
+    assert missing_bullet_report.passed is False
+    bullet_errors = [i for i in missing_bullet_report.issues if i.category == "structure" and i.severity == "error"]
+    assert any("nai_b2" in i.detail and "missing bullet" in i.detail.lower() for i in bullet_errors)
+
+    # 3. Duplicated experience -> structure error
+    dup_exp_cv = full_cv.model_copy(update={"experiences": (full_cv.experiences[0], full_cv.experiences[0])})
+    dup_report = verify_tailored_content(dossier, plan, dup_exp_cv)
+    assert dup_report.passed is False
+    dup_errors = [i for i in dup_report.issues if i.category == "structure" and i.severity == "error"]
+    assert any("fjord_data" in i.detail for i in dup_errors)
+    assert any("duplicate rendered experience" in i.detail.lower() for i in dup_errors)
+
+
+def test_verifier_catches_wrong_project_slot_count_duplicate_project_and_deleted_project_bullet() -> None:
+    base = _sample_dossier()
+    pool_projects = (
+        ProjectEntry(
+            id="proj_a",
+            name="Project Alpha",
+            tagline="Alpha service",
+            featured=True,
+            bullets=(
+                VerifiedBullet(id="pa_b1", text="Built Alpha API in Python.", skills=("Python",)),
+                VerifiedBullet(id="pa_b2", text="Added Docker deployment pipeline for Alpha.", skills=("Docker",)),
+            ),
+        ),
+        ProjectEntry(
+            id="proj_b",
+            name="Project Beta",
+            tagline="Beta harness",
+            featured=True,
+            bullets=(
+                VerifiedBullet(id="pb_b1", text="Implemented PyTorch benchmark suite.", skills=("PyTorch",)),
+            ),
+        ),
+        ProjectEntry(
+            id="proj_c",
+            name="Project Gamma",
+            tagline="Gamma cache",
+            featured=False,
+            bullets=(
+                VerifiedBullet(id="pc_b1", text="Built PostgreSQL query cache.", skills=("PostgreSQL",)),
+            ),
+        ),
+    )
+    dossier = base.model_copy(
+        update={
+            "projects": pool_projects,
+            "style": base.style.model_copy(update={"project_slots": 2}),
+        }
+    )
+    plan = _valid_plan().model_copy(update={"project_ids": ("proj_a", "proj_c")})
+    valid_cv = build_render_cv_data(dossier, plan)
+    assert len(valid_cv.projects) == 2
+    assert verify_tailored_content(dossier, plan, valid_cv).passed is True
+
+    # 1. Too few projects (1 instead of 2) -> structure error
+    too_few_cv = valid_cv.model_copy(update={"projects": (valid_cv.projects[0],)})
+    too_few_report = verify_tailored_content(dossier, plan, too_few_cv)
+    assert too_few_report.passed is False
+    assert any(
+        i.category == "structure" and i.severity == "error" and "expected exactly 2" in i.detail
+        for i in too_few_report.issues
+    )
+
+    # 2. Too many projects (3 instead of 2) -> structure error
+    plan_three = plan.model_copy(update={"project_ids": ("proj_a", "proj_b", "proj_c")})
+    cv_three_all = build_render_cv_data(
+        dossier.model_copy(update={"style": dossier.style.model_copy(update={"project_slots": 3})}),
+        plan_three,
+    )
+    too_many_report = verify_tailored_content(dossier, plan, cv_three_all)
+    assert too_many_report.passed is False
+    assert any(
+        i.category == "structure" and i.severity == "error" and "expected exactly 2" in i.detail
+        for i in too_many_report.issues
+    )
+
+    # 3. Duplicate project occupying both slots -> structure error
+    dup_proj_cv = valid_cv.model_copy(update={"projects": (valid_cv.projects[0], valid_cv.projects[0])})
+    dup_proj_report = verify_tailored_content(dossier, plan, dup_proj_cv)
+    assert dup_proj_report.passed is False
+    assert any(
+        i.category == "structure" and i.severity == "error" and "duplicate rendered project" in i.detail.lower()
+        for i in dup_proj_report.issues
+    )
+
+    # 4. Selected project missing a bullet -> structure error
+    trimmed_alpha = valid_cv.projects[0].model_copy(update={"bullets": (valid_cv.projects[0].bullets[0],)})
+    missing_proj_bullet_cv = valid_cv.model_copy(update={"projects": (trimmed_alpha, valid_cv.projects[1])})
+    missing_proj_bullet_report = verify_tailored_content(dossier, plan, missing_proj_bullet_cv)
+    assert missing_proj_bullet_report.passed is False
+    assert any(
+        i.category == "structure" and i.severity == "error" and "pa_b2" in i.detail
+        for i in missing_proj_bullet_report.issues
+    )
+
+    # 5. Rendered CV swaps in unselected pool project (proj_b instead of plan's proj_c) -> structure error
+    unselected_cv = build_render_cv_data(
+        dossier,
+        plan.model_copy(update={"project_ids": ("proj_a", "proj_b")}),
+    )
+    mismatch_report = verify_tailored_content(dossier, plan, unselected_cv)
+    assert mismatch_report.passed is False
+    assert any(
+        i.category == "structure" and i.severity == "error" and "proj_c" in i.detail
+        for i in mismatch_report.issues
+    )
