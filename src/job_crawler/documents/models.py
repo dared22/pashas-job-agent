@@ -93,6 +93,8 @@ class RenderResult(_FrozenModel):
     compacted: bool
     compaction_steps: tuple[str, ...] = ()
     extracted_text: str
+    fill_ratio: float | None = None
+    font_size_pt: float | None = None
 
 
 class ATSParseCheck(_FrozenModel):

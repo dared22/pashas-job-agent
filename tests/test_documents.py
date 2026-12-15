@@ -163,6 +163,8 @@ def test_render_cv_pdf_one_page_and_ats_roundtrip(tmp_path: Path) -> None:
     assert result.page_count == 1
     assert result.compacted is False
     assert result.compaction_steps == ()
+    assert result.fill_ratio is not None and 0.0 < result.fill_ratio <= 1.0
+    assert result.font_size_pt is not None and 8.4 <= result.font_size_pt <= 11.0
     assert "Ada Lindholm" in result.extracted_text
     assert "A. Lindholm" in result.extracted_text
     assert "Accepted." in result.extracted_text
@@ -290,27 +292,115 @@ def test_special_characters_and_typst_injection_safety(tmp_path: Path) -> None:
 
 
 def test_overflow_auto_compaction_from_two_pages_to_one_page(tmp_path: Path) -> None:
-    # Build a genuinely heavy 2-page CV that still overflows at compact_level=2 and
-    # requires both layout compaction (levels 1 & 2) and priority-based bullet dropping.
-    long_bullet = (
-        "Designed and deployed distributed real-time streaming analytics pipelines across "
-        "multi-region cloud clusters with automated schema validation, anomaly detection, "
-        "and end-to-end observability dashboards reducing incident resolution times substantially."
-    )
-    experiences = tuple(
+    # Build a dense CV that overflows onto 2 pages at default 10pt typography,
+    # and verify the typographic auto-fitter smoothly compacts it onto 1 page
+    # while preserving EVERY experience, project, and bullet (zero dropped bullets).
+    experiences = (
         RenderExperience(
-            role=f"Machine Learning Engineer {i}",
-            organization=f"Nordic Analytics Corp {i}",
+            role="Foundation Models Research Intern",
+            organization="Nordic Industrial AI",
             location="Oslo",
-            dates=f"202{i} - 202{i + 1}",
+            dates="Jun 2026 - Sep 2026",
             bullets=(
-                RenderBullet(id=f"exp-{i}-high", text=f"Core role {i} achievement: {long_bullet}", priority=1),
-                RenderBullet(id=f"exp-{i}-mid", text=f"Secondary role {i} work: {long_bullet}", priority=2),
-                RenderBullet(id=f"exp-{i}-low", text=f"Optional role {i} detail: {long_bullet}", priority=3),
-                RenderBullet(id=f"exp-{i}-extra", text=f"Extra role {i} note: {long_bullet}", priority=4),
+                RenderBullet(
+                    id="exp-1-high",
+                    text="Built an evaluation pipeline benchmarking time series foundation models against seasonal naive baselines on forecasting accuracy.",
+                    priority=1,
+                ),
+                RenderBullet(
+                    id="exp-1-mid",
+                    text="Curated and published IND-bench, an open benchmark for industrial time-series forecasting with 5,000+ lifetime downloads.",
+                    priority=2,
+                ),
+                RenderBullet(
+                    id="exp-1-low",
+                    text="Developed synthetic data generation and augmentation methods contributing to a model outperforming public baselines.",
+                    priority=3,
+                ),
             ),
-        )
-        for i in range(1, 6)
+        ),
+        RenderExperience(
+            role="Teaching Assistant, Deep Learning",
+            organization="University of Oslo",
+            location="Oslo",
+            dates="Aug 2025 - Dec 2025",
+            bullets=(
+                RenderBullet(
+                    id="exp-2-high",
+                    text="Taught deep learning concepts to 30 graduate students through weekly seminar sessions and individual project reviews.",
+                    priority=1,
+                ),
+                RenderBullet(
+                    id="exp-2-low",
+                    text="Designed and graded programming assignments covering recurrent neural networks, attention, and transformers.",
+                    priority=3,
+                ),
+            ),
+        ),
+        RenderExperience(
+            role="Data Science Intern",
+            organization="Fjord Grid Analytics AS",
+            location="Oslo",
+            dates="Jun 2025 - Aug 2025",
+            bullets=(
+                RenderBullet(
+                    id="exp-3-high",
+                    text="Collaborated in a six-person team developing machine learning models predicting power grid outage risk across regional feeders.",
+                    priority=1,
+                ),
+                RenderBullet(
+                    id="exp-3-mid",
+                    text="Built a PySpark ETL pipeline combining historical outage logs and meteorological features for automated cloud scoring.",
+                    priority=2,
+                ),
+                RenderBullet(
+                    id="exp-3-low",
+                    text="Awarded Most Socially Beneficial Solution by the regional innovation jury out of 16 participating engineering teams.",
+                    priority=4,
+                ),
+            ),
+        ),
+        RenderExperience(
+            role="Software Engineering Intern",
+            organization="Nordic Cloud Systems AS",
+            location="Oslo",
+            dates="Jun 2024 - Aug 2024",
+            bullets=(
+                RenderBullet(
+                    id="exp-4-high",
+                    text="Built asynchronous FastAPI ingestion microservices processing 2M daily telemetry events with automated schema validation and Prometheus alerting.",
+                    priority=1,
+                ),
+                RenderBullet(
+                    id="exp-4-mid",
+                    text="Optimized PostgreSQL time-series partitioning and composite indexes, cutting p95 dashboard latency by 62% across production clusters.",
+                    priority=3,
+                ),
+                RenderBullet(
+                    id="exp-4-low",
+                    text="Authored end-to-end integration test suites and Terraform deployment modules enabling zero-downtime blue-green cluster upgrades.",
+                    priority=4,
+                ),
+            ),
+        ),
+        RenderExperience(
+            role="Research Assistant, Applied Statistics",
+            organization="NTNU Department of Mathematical Sciences",
+            location="Trondheim",
+            dates="Jan 2024 - May 2024",
+            bullets=(
+                RenderBullet(
+                    id="exp-5-high",
+                    text="Implemented Bayesian state-space filtering algorithms in Python and C++ to estimate volatility regimes on high-frequency equity feeds.",
+                    priority=1,
+                ),
+                RenderBullet(
+                    id="exp-5-low",
+                    text="Maintained reproducible experiment pipelines and documentation used by twelve graduate researchers across three faculty labs.",
+                    priority=4,
+                ),
+            ),
+        ),
     )
     projects = (
         RenderProject(
@@ -318,8 +408,28 @@ def test_overflow_auto_compaction_from_two_pages_to_one_page(tmp_path: Path) -> 
             tagline="High-throughput time-series library",
             dates="2025 - 2026",
             bullets=(
-                RenderBullet(id="proj-1-high", text=f"Primary project milestone: {long_bullet}", priority=1),
-                RenderBullet(id="proj-1-lowest", text=f"Extra benchmark note: {long_bullet}", priority=5),
+                RenderBullet(
+                    id="proj-1-high",
+                    text="Implemented vectorized backtesting and conformal prediction intervals in Python and C++ across 40 forecasting datasets.",
+                    priority=1,
+                ),
+                RenderBullet(
+                    id="proj-1-lowest",
+                    text="Added automated GitHub Actions benchmark regressions tracking memory footprint and p99 inference latency.",
+                    priority=5,
+                ),
+            ),
+        ),
+        RenderProject(
+            name="OrderBookSim",
+            tagline="Limit order book execution simulator",
+            dates="2024 - 2025",
+            bullets=(
+                RenderBullet(
+                    id="proj-2-high",
+                    text="Built a Hawkes-process limit order book simulator modeling queue priority and market impact under stressed liquidity.",
+                    priority=1,
+                ),
             ),
         ),
     )
@@ -330,49 +440,104 @@ def test_overflow_auto_compaction_from_two_pages_to_one_page(tmp_path: Path) -> 
         email="henrik.solheim@example.org",
         linkedin="linkedin.com/in/henrik-solheim",
         github="github.com/hsolheim",
-        profile_summary=long_bullet,
+        profile_summary=(
+            "MSc Data Science & Quantitative Finance candidate with research experience in time-series "
+            "foundation models, distributed analytics pipelines, and production Python/C++ systems."
+        ),
         experiences=experiences,
+        publications=(
+            RenderPublication(
+                authors="H. Solheim, D. Foss, V. Haug, et al.",
+                highlight_author="H. Solheim",
+                title="Benchmarking Time Series Foundation Models for Industrial Forecasting",
+                venue="International Energy AI Conference",
+                date="November 2026",
+                status="Accepted",
+            ),
+            RenderPublication(
+                authors="V. Haug, H. Solheim, D. Foss, et al.",
+                highlight_author="H. Solheim",
+                title="IND-Bench: Aligning Evaluation and Simulation for Temporal Foundation Models",
+                venue="NeurIPS Workshop on Foundation Models for Temporal Systems",
+                date="December 2026",
+                status="Accepted",
+            ),
+        ),
         education=(
             RenderEducation(
                 degree="MSc Computer Science",
                 institution="NTNU",
                 location="Trondheim",
                 dates="2021 - 2026",
-                highlights=(long_bullet,),
+                highlights=(
+                    "Specialization in machine learning, stochastic calculus, and distributed systems.",
+                    "Thesis: Neural stochastic differential equations for high-frequency equity volume-price time series.",
+                ),
+            ),
+            RenderEducation(
+                degree="Exchange Year",
+                institution="University of California, Berkeley",
+                dates="2024 - 2025",
+                highlights=("Coursework in deep learning, optimization, statistics, and quantitative finance.",),
             ),
         ),
         projects=projects,
         skills=(
             RenderSkillGroup(category="Languages", items=("Python", "C++", "SQL", "Rust", "TypeScript")),
-            RenderSkillGroup(category="Systems", items=("Kubernetes", "Docker", "PostgreSQL", "PyTorch", "CI/CD")),
+            RenderSkillGroup(category="ML & Systems", items=("PyTorch", "scikit-learn", "Kubernetes", "Docker", "PostgreSQL", "CI/CD")),
+            RenderSkillGroup(category="Spoken", items=("Norwegian (native)", "English (fluent)")),
         ),
-        additional="Open-source maintainer and competitive programmer.",
+        additional="Open-source maintainer, competitive programmer, and board member of the Nordic Quant Society.",
     )
 
-    # First prove that without compaction (max_pages=3), this CV actually exceeds 1 page.
+    # First prove that at default 10pt layout (max_pages=3), this CV overflows onto 2+ pages.
     uncompacted_pdf = tmp_path / "uncompacted.pdf"
     uncompacted = render_cv_pdf(dense_cv, uncompacted_pdf, max_pages=3)
     assert uncompacted.page_count >= 2
     assert uncompacted.compacted is False
 
-    # Now render with max_pages=1 and verify compaction sequence and priority order.
+    # Now render with max_pages=1 and verify smooth typographic fitting preserves ALL content.
     compacted_pdf = tmp_path / "compacted.pdf"
     compacted = render_cv_pdf(dense_cv, compacted_pdf, max_pages=1)
 
     assert compacted.page_count == 1
     assert compacted.compacted is True
-    assert compacted.compaction_steps[0] == "compact_level=1"
-    assert compacted.compaction_steps[1] == "compact_level=2"
-    drop_steps = [s for s in compacted.compaction_steps if s.startswith("drop_bullet:")]
-    assert len(drop_steps) >= 1
-    # Priority 5 bullet must be dropped first before any priority 4 or lower bullets.
-    assert drop_steps[0] == "drop_bullet:proj-1-lowest"
-    # Every entry must retain at least its priority-1 bullet.
-    for i in range(1, 6):
-        assert f"drop_bullet:exp-{i}-high" not in drop_steps
-        assert f"Core role {i} achievement" in compacted.extracted_text
-    assert "Primary project milestone" in compacted.extracted_text
-    assert "Extra benchmark note" not in compacted.extracted_text
+    assert compacted.compaction_steps
+    assert all(step.startswith("typographic_fit:") for step in compacted.compaction_steps)
+    assert not any(step.startswith("drop_bullet:") for step in compacted.compaction_steps)
+    assert compacted.font_size_pt is not None and 8.4 <= compacted.font_size_pt < 10.0
+    assert compacted.fill_ratio is not None and 0.80 <= compacted.fill_ratio <= 0.99
+
+    # Every single experience, project, and even the lowest-priority bullet must be preserved.
+    normalized_text = " ".join(compacted.extracted_text.split())
+    for exp in experiences:
+        assert exp.role in normalized_text
+        assert exp.organization in normalized_text
+    for proj in projects:
+        assert proj.name in normalized_text
+    for marker in (
+        "5,000+ lifetime downloads",
+        "outperforming public baselines",
+        "attention, and transformers",
+        "Most Socially Beneficial Solution",
+        "cutting p95 dashboard latency by 62%",
+        "blue-green cluster upgrades",
+        "twelve graduate researchers",
+        "p99 inference latency",
+        "Hawkes-process limit order book",
+    ):
+        assert marker in normalized_text
+
+    ats = check_pdf_ats_parseability(
+        compacted_pdf,
+        expected_name="Henrik Solheim",
+        expected_email="henrik.solheim@example.org",
+        expected_sections=("Profile", "Experience", "Publications", "Education", "Projects", "Skills", "Additional"),
+        max_pages=1,
+    )
+    assert ats.passed is True
+    assert ats.has_soft_hyphens is False
+    assert ats.has_replacement_chars is False
 
 
 def test_render_cover_letter_pdf_and_compaction(tmp_path: Path) -> None:
@@ -614,7 +779,7 @@ def test_renderers_refuse_to_publish_over_limit_and_preserve_existing_output(tmp
     huge_cv = RenderCVData(
         name="Ada Lindholm",
         email="ada.lindholm@example.org",
-        profile_summary=filler * 4,
+        profile_summary=filler * 8,
         experiences=(
             RenderExperience(
                 role="Analyst",
@@ -641,38 +806,232 @@ def test_renderers_refuse_to_publish_over_limit_and_preserve_existing_output(tmp
     assert cl_target.read_bytes() == b"previous-cl"
 
 
-def test_compaction_ignores_whitespace_only_bullets() -> None:
-    from job_crawler.documents.renderer import _drop_lowest_priority_tail_bullet
-
+def test_renderer_ignores_whitespace_only_bullets_without_dropping_visible_bullets(tmp_path: Path) -> None:
     cv = RenderCVData(
         name="Ada Lindholm",
+        email="ada@example.org",
         experiences=(
             RenderExperience(
                 role="Analyst",
                 organization="Fjord Systems",
+                dates="2025 - 2026",
                 bullets=(
                     RenderBullet(id="visible", text="Shipped a pricing engine.", priority=1),
                     RenderBullet(id="blank", text="   ", priority=9),
+                    RenderBullet(id="second", text="Cut query latency by 40%.", priority=3),
                 ),
             ),
         ),
     )
-    assert _drop_lowest_priority_tail_bullet(cv) is None
+    out_pdf = tmp_path / "whitespace_bullets.pdf"
+    result = render_cv_pdf(cv, out_pdf, max_pages=1)
+    assert result.page_count == 1
+    assert "Shipped a pricing engine." in result.extracted_text
+    assert "Cut query latency by 40%." in result.extracted_text
+    # Exactly two bullet markers rendered (blank bullet filtered out by template).
+    assert result.extracted_text.count("•") == 2
 
-    cv_two_visible = cv.model_copy(
-        update={
-            "experiences": (
-                cv.experiences[0].model_copy(
-                    update={"bullets": (*cv.experiences[0].bullets, RenderBullet(id="second", text="Cut latency.", priority=3))}
-                ),
-            )
-        }
+
+def test_sparse_cv_expands_typography_for_higher_vertical_fill(tmp_path: Path) -> None:
+    import json
+    import typst
+
+    from job_crawler.documents import DEFAULT_CV_TEMPLATE
+    from job_crawler.documents.renderer import _measure_svg_fill_ratio
+
+    sparse_cv = _sample_cv()
+    baseline_svg = typst.compile(
+        str(DEFAULT_CV_TEMPLATE),
+        root=str(DEFAULT_CV_TEMPLATE.parent),
+        format="svg",
+        sys_inputs={"data": json.dumps(sparse_cv.model_dump(mode="json")), "compact_level": "0"},
     )
-    dropped = _drop_lowest_priority_tail_bullet(cv_two_visible)
-    assert dropped is not None
-    updated, step = dropped
-    assert step == "drop_bullet:second"
-    assert [b.id for b in updated.experiences[0].bullets] == ["visible", "blank"]
+    assert isinstance(baseline_svg, bytes)
+    baseline_fill = _measure_svg_fill_ratio(baseline_svg, margin_y_in=0.53)
+
+    out_pdf = tmp_path / "sparse_expanded.pdf"
+    result = render_cv_pdf(sparse_cv, out_pdf, max_pages=1)
+
+    assert result.page_count == 1
+    assert result.compacted is False
+    assert result.compaction_steps == ()
+    assert result.font_size_pt is not None and result.font_size_pt > 10.0
+    assert result.fill_ratio is not None and result.fill_ratio > baseline_fill + 0.10
+    assert result.fill_ratio <= 0.96
+
+    ats = check_pdf_ats_parseability(
+        out_pdf,
+        expected_name="Ada Lindholm",
+        expected_email="ada.lindholm@example.org",
+        expected_sections=("Profile", "Experience", "Publications", "Education", "Projects", "Skills", "Additional"),
+        max_pages=1,
+    )
+    assert ats.passed is True
+
+
+def test_extreme_impossible_cv_raises_without_writing_multipage_pdf(tmp_path: Path) -> None:
+    many_experiences = tuple(
+        RenderExperience(
+            role=f"Quantitative Researcher {i}",
+            organization=f"Nordic Systematic Fund {i}",
+            location="Oslo",
+            dates=f"200{i % 10} - 201{i % 10}",
+            bullets=(
+                RenderBullet(
+                    id=f"exp-{i}-1",
+                    text=(
+                        f"Led research track {i} designing multi-horizon forecasting pipelines, "
+                        "transaction-cost models, and execution simulators in Python and C++."
+                    ),
+                    priority=1,
+                ),
+                RenderBullet(
+                    id=f"exp-{i}-2",
+                    text=(
+                        f"Deployed low-latency feature stores and automated backtesting infrastructure "
+                        f"for desk {i} supporting production risk analytics across regional trading desks."
+                    ),
+                    priority=2,
+                ),
+                RenderBullet(
+                    id=f"exp-{i}-3",
+                    text=(
+                        f"Collaborated with quantitative engineers on desk {i} to validate portfolio "
+                        "optimization constraints, intraday liquidity telemetry, and real-time stress tests."
+                    ),
+                    priority=3,
+                ),
+            ),
+        )
+        for i in range(1, 26)
+    )
+    impossible_cv = RenderCVData(
+        name="Ada Lindholm",
+        email="ada.lindholm@example.org",
+        experiences=many_experiences,
+    )
+    target = tmp_path / "impossible.pdf"
+    with pytest.raises(DocumentRenderError, match="exceeding max_pages=1"):
+        render_cv_pdf(impossible_cv, target, max_pages=1)
+    assert not target.exists()
+
+
+def test_cv_template_accepts_continuous_parameters_and_compact_level_fallback() -> None:
+    import json
+    import typst
+
+    from job_crawler.documents import DEFAULT_CV_TEMPLATE
+    from job_crawler.documents.renderer import _measure_svg_fill_ratio
+
+    payload_json = json.dumps(_sample_cv().model_dump(mode="json"))
+
+    legacy_0 = typst.compile(
+        str(DEFAULT_CV_TEMPLATE),
+        root=str(DEFAULT_CV_TEMPLATE.parent),
+        format="svg",
+        sys_inputs={"data": payload_json, "compact_level": "0"},
+    )
+    legacy_2 = typst.compile(
+        str(DEFAULT_CV_TEMPLATE),
+        root=str(DEFAULT_CV_TEMPLATE.parent),
+        format="svg",
+        sys_inputs={"data": payload_json, "compact_level": "2"},
+    )
+    spacious = typst.compile(
+        str(DEFAULT_CV_TEMPLATE),
+        root=str(DEFAULT_CV_TEMPLATE.parent),
+        format="svg",
+        sys_inputs={
+            "data": payload_json,
+            "font_size_pt": "11.0",
+            "leading_em": "0.78",
+            "section_gap_pt": "14.0",
+            "entry_gap_pt": "10.0",
+            "bullet_gap_pt": "6.0",
+            "margin_y_in": "0.70",
+            "margin_x_in": "0.68",
+        },
+    )
+    tight = typst.compile(
+        str(DEFAULT_CV_TEMPLATE),
+        root=str(DEFAULT_CV_TEMPLATE.parent),
+        format="svg",
+        sys_inputs={
+            "data": payload_json,
+            "font_size_pt": "8.4",
+            "leading_em": "0.42",
+            "section_gap_pt": "5.0",
+            "entry_gap_pt": "3.0",
+            "bullet_gap_pt": "1.5",
+            "margin_y_in": "0.38",
+            "margin_x_in": "0.48",
+        },
+    )
+    assert all(isinstance(svg, bytes) for svg in (legacy_0, legacy_2, spacious, tight))
+    fill_tight = _measure_svg_fill_ratio(tight, margin_y_in=0.38)
+    fill_legacy_2 = _measure_svg_fill_ratio(legacy_2, margin_y_in=0.38)
+    fill_legacy_0 = _measure_svg_fill_ratio(legacy_0, margin_y_in=0.53)
+    fill_spacious = _measure_svg_fill_ratio(spacious, margin_y_in=0.70)
+    assert fill_tight < fill_legacy_2 < fill_legacy_0 < fill_spacious
+
+
+def test_svg_fill_ratio_measures_exact_glyph_and_path_bounds_under_transforms() -> None:
+    import json
+    import typst
+
+    from job_crawler.documents import DEFAULT_CV_TEMPLATE
+    from job_crawler.documents.renderer import _measure_svg_fill_ratio
+
+    # 1. Transformed & vertically scaled glyph group with descender near page bottom:
+    #    margin_y = 0.5in = 36pt, viewBox height = 840pt -> printable_height = 768pt.
+    #    Symbol local y in [-12, 10]; group translate(40, 700) scale(1, -2.5) -> page y in [675, 730].
+    scaled_glyph_svg = (
+        b'<svg viewBox="0 0 600 840" xmlns="http://www.w3.org/2000/svg" '
+        b'xmlns:xlink="http://www.w3.org/1999/xlink">'
+        b'<path fill="#ffffff" d="M 0 0v 840h 600v -840Z"/>'
+        b'<defs><symbol id="g_desc"><path d="M 0 0m 0 -12v 22h 8v -22Z"/></symbol></defs>'
+        b'<g transform="translate(40 700) scale(1 -2.5)"><use xlink:href="#g_desc" x="0" y="0"/></g>'
+        b"</svg>"
+    )
+    expected_scaled_glyph = round((730.0 - 36.0) / 768.0, 4)
+    assert _measure_svg_fill_ratio(scaled_glyph_svg, margin_y_in=0.5) == pytest.approx(expected_scaled_glyph, abs=1e-4)
+
+    # 2. Positively scaled glyph group near page bottom (y in [0, 18] scaled 3x -> bottom at 754pt).
+    pos_scaled_svg = (
+        b'<svg viewBox="0 0 600 840" xmlns="http://www.w3.org/2000/svg">'
+        b'<path fill="#ffffff" d="M 0 0v 840h 600v -840Z"/>'
+        b'<defs><symbol id="g_tall"><path d="M 0 0L 10 0L 10 18L 0 18Z"/></symbol></defs>'
+        b'<g transform="translate(40 700) scale(1 3)"><use href="#g_tall" x="0" y="0"/></g>'
+        b"</svg>"
+    )
+    expected_pos_scaled = round((754.0 - 36.0) / 768.0, 4)
+    assert _measure_svg_fill_ratio(pos_scaled_svg, margin_y_in=0.5) == pytest.approx(expected_pos_scaled, abs=1e-4)
+
+    # 3. Non-background vertical path extending well below its group's translate origin (680 + 95 = 775pt).
+    vertical_path_svg = (
+        b'<svg viewBox="0 0 600 840" xmlns="http://www.w3.org/2000/svg">'
+        b'<path fill="#ffffff" d="M 0 0v 840h 600v -840Z"/>'
+        b'<g transform="translate(50 680)"><path fill="#000000" d="M 0 0L 100 0L 100 95L 0 95Z"/></g>'
+        b"</svg>"
+    )
+    expected_path = round((775.0 - 36.0) / 768.0, 4)
+    assert _measure_svg_fill_ratio(vertical_path_svg, margin_y_in=0.5) == pytest.approx(expected_path, abs=1e-4)
+
+    # 4. Real Typst SVG with bottom descenders ('g', 'p', 'q', 'y') measures beyond bare glyph baseline.
+    descender_cv = _sample_cv().model_copy(update={"additional": "Typography check: gypqjy."})
+    real_svg = typst.compile(
+        str(DEFAULT_CV_TEMPLATE),
+        root=str(DEFAULT_CV_TEMPLATE.parent),
+        format="svg",
+        sys_inputs={"data": json.dumps(descender_cv.model_dump(mode="json")), "compact_level": "0"},
+    )
+    assert isinstance(real_svg, bytes)
+    _, baseline_max_y = _svg_max_glyph_bounds(real_svg.decode())
+    margin_y_pt = 0.53 * 72.0
+    baseline_only_fill = round((baseline_max_y - margin_y_pt) / (841.88976378 - 2.0 * margin_y_pt), 4)
+    measured_fill = _measure_svg_fill_ratio(real_svg, margin_y_in=0.53)
+    assert measured_fill > baseline_only_fill
+    assert measured_fill == pytest.approx(baseline_only_fill, abs=0.01)
 
 
 def test_ats_name_and_email_require_exact_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
