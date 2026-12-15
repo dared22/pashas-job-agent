@@ -15,6 +15,7 @@ from job_crawler.documents.renderer import (
     render_cover_letter_pdf,
     render_cv_pdf,
 )
+from job_crawler.llm.openai_client import LLMError
 from job_crawler.models.application import PostingSnapshot
 from job_crawler.models.dossier import CandidateDossier
 from job_crawler.models.llm import LLMClient
@@ -191,6 +192,7 @@ def tailor_application_packet(
     rounds: list[TailorRoundRecord] = []
     best_candidate: _RoundCandidate | None = None
     last_render_error: DocumentRenderError | None = None
+    dedicated_critic_failed = False
 
     cv_feedback = ""
     letter_feedback = ""
@@ -298,15 +300,30 @@ def tailor_application_packet(
             )
 
             critique: AdversarialCritique | None = None
+            critic_unavailable = False
             if enable_critic and verification.passed and ats_parse.passed:
-                effective_critic = critic_client if critic_client is not None else llm_client
-                critique = critique_application(
-                    cv_render.extracted_text,
-                    letter_render.extracted_text,
-                    snapshot,
-                    dossier.style.voice_samples,
-                    effective_critic,
-                )
+                if critic_client is not None and not dedicated_critic_failed:
+                    try:
+                        critique = critique_application(
+                            cv_render.extracted_text,
+                            letter_render.extracted_text,
+                            snapshot,
+                            dossier.style.voice_samples,
+                            critic_client,
+                        )
+                    except LLMError:
+                        dedicated_critic_failed = True
+                if critique is None:
+                    try:
+                        critique = critique_application(
+                            cv_render.extracted_text,
+                            letter_render.extracted_text,
+                            snapshot,
+                            dossier.style.voice_samples,
+                            llm_client,
+                        )
+                    except LLMError:
+                        critic_unavailable = True
 
             round_record = TailorRoundRecord(
                 round_number=round_num,
@@ -328,7 +345,7 @@ def tailor_application_packet(
                     best_candidate = candidate
 
             if verification.passed and ats_parse.passed:
-                if not enable_critic:
+                if not enable_critic or critic_unavailable:
                     break
                 if critique is not None and critique.verdict == "pass":
                     break

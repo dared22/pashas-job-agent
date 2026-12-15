@@ -97,6 +97,53 @@ def _extract_numeric_tokens(text: str) -> set[str]:
     return {_normalize_numeric_token(m.group(0)) for m in _NUMERIC_TOKEN_RE.finditer(text) if m.group(0).strip()}
 
 
+def _expand_allowed_numeric_tokens(tokens: Iterable[str]) -> set[str]:
+    """Expand verified source numeric tokens with strictly truthful equivalent notations.
+
+    - Dropping a trailing ``+`` (e.g. ``5000+`` -> ``5000``) is conservative and never inflates a claim.
+    - Exact ``k`` / ``m`` magnitude equivalents (e.g. ``5000`` <-> ``5k``, ``1.5m`` <-> ``1500000``)
+      are allowed while preserving the ``+`` constraint (never adding ``+`` if the source lacked it).
+    """
+    expanded: set[str] = set()
+    for raw_tok in tokens:
+        tok = raw_tok.strip().casefold()
+        if not tok:
+            continue
+        expanded.add(tok)
+        has_plus = tok.endswith("+")
+        base = tok[:-1] if has_plus else tok
+        if has_plus and base:
+            expanded.add(base)
+
+        def _add_equiv(val: str) -> None:
+            expanded.add(val)
+            if has_plus:
+                expanded.add(f"{val}+")
+
+        # Pure integer -> compact k / m form (e.g. 5000 -> 5k, 2000000 -> 2m)
+        if base.isdigit() and len(base) <= 18:
+            try:
+                num = int(base)
+            except ValueError:
+                continue
+            if num >= 1_000_000 and num % 1_000_000 == 0:
+                _add_equiv(f"{num // 1_000_000}m")
+            elif num >= 1_000 and num % 1_000 == 0:
+                _add_equiv(f"{num // 1_000}k")
+        # Compact k / m form -> expanded integer form (e.g. 5k -> 5000, 1.5m -> 1500000)
+        elif 2 <= len(base) <= 18 and base[-1] in ("k", "m"):
+            prefix = base[:-1]
+            try:
+                val = float(prefix)
+            except ValueError:
+                continue
+            mult = 1_000 if base[-1] == "k" else 1_000_000
+            scaled = val * mult
+            if scaled > 0 and scaled < 1e18 and scaled.is_integer():
+                _add_equiv(str(int(scaled)))
+    return expanded
+
+
 def _content_words(text: str) -> set[str]:
     return {
         tok.casefold().strip(".,;:-")
@@ -132,7 +179,7 @@ def _collect_dossier_numeric_tokens(dossier: CandidateDossier) -> set[str]:
     for text in texts:
         if text:
             tokens.update(_extract_numeric_tokens(text))
-    return tokens
+    return _expand_allowed_numeric_tokens(tokens)
 
 
 def _bullet_parent_map(dossier: CandidateDossier) -> dict[str, tuple[VerifiedBullet, ExperienceEntry | ProjectEntry]]:
@@ -153,7 +200,7 @@ def _allowed_tokens_for_bullet(bullet: VerifiedBullet, parent: ExperienceEntry |
     for part in parts:
         if part:
             tokens.update(_extract_numeric_tokens(part))
-    return tokens
+    return _expand_allowed_numeric_tokens(tokens)
 
 
 def _allowed_skill_keys(dossier: CandidateDossier) -> set[str]:
@@ -502,7 +549,7 @@ def verify_tailored_content(
                     snapshot.deadline or "",
                 ):
                     if snap_text:
-                        allowed_letter_nums.update(_extract_numeric_tokens(snap_text))
+                        allowed_letter_nums.update(_expand_allowed_numeric_tokens(_extract_numeric_tokens(snap_text)))
 
             for idx, para in enumerate(cover_letter.paragraphs):
                 loc = f"cover_letter.paragraphs[{idx}]"

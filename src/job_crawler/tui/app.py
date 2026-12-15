@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,7 +24,12 @@ from job_crawler import __version__
 from job_crawler.cli.app import CLIServices, DeliverOptions, RunOptions, RunResult, ScheduleFormat
 from job_crawler.cli.components import DoctorCheck
 from job_crawler.config.paths import AppPaths
+from job_crawler.config.secrets import SecretsConfig
+from job_crawler.delivery.telegram import _redact_bot_paths_str
+from job_crawler.documents.renderer import DocumentRenderError
+from job_crawler.llm.openai_client import LLMAuthenticationError
 from job_crawler.models.application import APPLICATION_STATUSES, ApplicationRecord, ApplicationStatus
+from job_crawler.tailor.pipeline import TailorVerificationError
 from job_crawler.models.delivery import DeliveryChannelType, DeliveryRecord, DeliveryResult
 from job_crawler.models.profile import CandidateProfile, DeliveryConfig, TrackConfig, normalize_country_code
 from job_crawler.models.source import (
@@ -75,6 +81,51 @@ _STATUS_COLORS: dict[str, str] = {
     "rejected": CORAL_ERROR,
     "withdrawn": FG_DIM,
 }
+
+
+_SECRET_TOKEN_RE = re.compile(r"\b(?:sk-or-v1-|sk-[A-Za-z0-9_-]{8,}|BSA[A-Za-z0-9_-]{8,})[A-Za-z0-9_-]*")
+
+
+def _redact_error_text(text: str, secrets: SecretsConfig | None = None) -> str:
+    """Redact API keys, bot tokens, and secret values from error text before displaying in UI."""
+    cleaned = _redact_bot_paths_str(text or "")
+    if secrets is not None:
+        for secret_val in (
+            secrets.get_openai_api_key(),
+            secrets.get_openrouter_api_key(),
+            secrets.get_critic_api_key(),
+            secrets.get_brave_api_key(),
+            secrets.get_telegram_bot_token(),
+        ):
+            if secret_val:
+                cleaned = cleaned.replace(secret_val, "[REDACTED]")
+    return _SECRET_TOKEN_RE.sub("[REDACTED]", cleaned)
+
+
+def _format_packet_error(exc: BaseException | None, secrets: SecretsConfig | None = None) -> tuple[str, str]:
+    """Return (short_toast_message, detailed_inspector_message) for a packet generation error."""
+    raw = str(exc).strip() if exc is not None else "Unknown error"
+    safe = _redact_error_text(raw or type(exc).__name__, secrets)
+    low = safe.lower()
+
+    hint = ""
+    if isinstance(exc, LLMAuthenticationError) or "401" in low or "403" in low or "api key" in low:
+        hint = "Check your OpenRouter / OpenAI API key in Settings (press 6)."
+    elif "http 400" in low or "model_not_found" in low or "was not found" in low or "rejected the request for model" in low:
+        hint = "Check your Generator Model and Critic Model IDs in Settings (press 6) for typos or unsupported models."
+    elif "master dossier not found" in low or "dossier" in low and "not found" in low:
+        hint = "Run `job-crawler dossier init` to create your master dossier."
+    elif isinstance(exc, TailorVerificationError) or "deterministic verification" in low:
+        hint = "The fact-locked verifier rejected unverified claims or formatting. Retry or review the flagged bullet/metric in dossier.yaml."
+    elif isinstance(exc, DocumentRenderError) or "typst" in low or "max_pages" in low:
+        hint = "PDF rendering failed (often due to page-limit overflow). Try shortening verbose bullets in dossier.yaml."
+    elif "timeout" in low or "timed out" in low or "rate" in low or "429" in low:
+        hint = "The LLM provider timed out or rate-limited the request. Retry in a moment or switch to a faster model in Settings (press 6)."
+
+    toast_base = safe if len(safe) <= 160 else f"{safe[:157]}…"
+    toast_msg = f"Packet generation failed: {toast_base}"
+    detail_msg = f"{safe}\n\nNext step: {hint}" if hint else safe
+    return toast_msg, detail_msg
 
 
 @dataclass(frozen=True)
@@ -227,6 +278,8 @@ class PashasJobAgentApp(App[None]):
         self._doctor_checks: list[DoctorCheck] = []
         self._is_running_crawl = self._digest_view_mode = False
         self._is_generating_packet = False
+        self._generating_apply_id: str | None = None
+        self._apply_last_errors: dict[str, str] = {}
         self._apply_items: list[ApplyQueueItem] = []
         self._selected_apply_id: str | None = None
         self._apply_tab: ApplyTabId = "ats"
@@ -957,7 +1010,7 @@ class PashasJobAgentApp(App[None]):
 
     def _fail_status(self, pill: str, msg: str) -> None:
         self.set_status_pill(pill, level="error")
-        self.notify(msg, severity="error")
+        self.notify(msg, severity="error", timeout=10)
 
     def _ok_refresh(self, pill: str, msg: str) -> None:
         self._refresh_all_views()
@@ -1532,9 +1585,18 @@ class PashasJobAgentApp(App[None]):
             f"[{CYAN_ACCENT}]{_esc(item.location or item.country)}[/]  [{FG_DIM}]·[/]  "
             f"[{_STATUS_COLORS.get(item.status, FG_MUTED)}]{_esc(item.status.replace('_', ' '))}[/]\n"
         )
+        last_err = self._apply_last_errors.get(item.job_id)
+        safe_err = re.sub(r"(\\*)\[", r"\1\1\\[", last_err) if last_err else ""
+        err_banner = (
+            f"\n[bold {CORAL_ERROR}]✗ Last packet generation failed[/]\n"
+            f"[{CORAL_ERROR}]{safe_err}[/]\n"
+            if last_err
+            else ""
+        )
         if not packet.exists:
             inspector.update(
                 header
+                + err_banner
                 + f"\n[{AMBER_WARNING}]No tailored packet generated yet for this posting.[/]\n\n"
                 + f"[{FG_SECONDARY}]Press [bold {PINK_PRIMARY}]g[/] or click [bold {PINK_PRIMARY}]Generate (g)[/] to run the fact-locked Tailor + Critic pipeline.[/]\n"
                 + (f"\n[{FG_DIM}]URL: {_esc(item.apply_url or item.url)}[/]" if (item.apply_url or item.url) else "")
@@ -1551,7 +1613,7 @@ class PashasJobAgentApp(App[None]):
             body = self._format_letter_tab(packet)
         else:
             body = self._format_qa_tab(packet)
-        inspector.update(header + "\n" + body)
+        inspector.update(header + err_banner + "\n" + body)
 
     def _format_ats_tab(self, packet: PacketView) -> str:
         rep = packet.ats_report
@@ -1702,7 +1764,10 @@ class PashasJobAgentApp(App[None]):
             self.notify("Select a job posting first.", severity="warning")
             return
         self._is_generating_packet = True
+        self._generating_apply_id = item.job_id
+        self._apply_last_errors.pop(item.job_id, None)
         self.query_one("#btn-apply-generate", Button).disabled = True
+        self._render_apply_inspector()
         self.set_status_pill(f"Tailoring {item.company or item.job_id[:8]}…", level="running")
         self.notify(f"Generating tailored packet for {item.title}…")
         target_id = item.job_id
@@ -1994,17 +2059,28 @@ class PashasJobAgentApp(App[None]):
             self._fail_status("Delivery failed", f"Delivery error: {worker.error}")
 
     def _handle_apply_generate_worker(self, worker: Worker[Any]) -> None:
+        if worker.state not in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
+            return
+        failed_id = self._generating_apply_id or self._selected_apply_id
         self._is_generating_packet = False
+        self._generating_apply_id = None
         self.query_one("#btn-apply-generate", Button).disabled = False
         if worker.state == WorkerState.SUCCESS:
             res = cast(ApplicationPacketResult, worker.result)
+            self._apply_last_errors.pop(res.job_id, None)
             self._selected_apply_id = res.job_id
             self._ok_refresh(
                 f"Packet ready · ATS {res.ats_after.weighted_score:.0f}%",
                 f"Generated packet for {res.job_id} (round {res.best_round})",
             )
         elif worker.state == WorkerState.ERROR:
-            self._fail_status("Packet failed", f"Packet generation failed: {worker.error}")
+            toast_msg, detail_msg = _format_packet_error(worker.error, self.snapshot.secrets)
+            if failed_id:
+                self._apply_last_errors[failed_id] = detail_msg
+            self._render_apply_inspector()
+            self._fail_status("Packet failed", toast_msg)
+        elif worker.state == WorkerState.CANCELLED:
+            self.set_status_pill("Cancelled", level="warn")
 
 
 def launch_tui(

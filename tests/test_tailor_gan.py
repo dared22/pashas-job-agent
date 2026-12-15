@@ -694,3 +694,159 @@ def test_qa_filler_does_not_leak_eu_or_no_work_auth_into_non_eu_country() -> Non
     assert se_by_q["Are you authorized to work in Sweden?"].source == "qa_bank"
     assert se_by_q["Are you authorized to work in Sweden?"].answer == "EU/EEA work authorization"
 
+
+def _clean_plan_round1() -> TailoredCVPlan:
+    return TailoredCVPlan(
+        profile_summary="ML engineer focused on PyTorch inference optimization and production Python services.",
+        experience_ids=("nordic_ai",),
+        project_ids=("fast_eval",),
+        publication_ids=(),
+        bullet_edits=(),
+        skill_groups=(
+            RenderSkillGroup(category="Languages", items=("Python", "SQL")),
+            RenderSkillGroup(category="ML & Systems", items=("PyTorch", "Docker")),
+        ),
+    )
+
+
+def test_verifier_allows_truthful_numeric_notation_equivalents() -> None:
+    """Dropping trailing '+' or using exact k/m equivalents is truthful; adding '+' or altering numbers is blocked."""
+    from job_crawler.tailor.cv_tailor import build_render_cv_data
+    from job_crawler.tailor.verifier import verify_tailored_content
+
+    base_dossier = _sample_dossier()
+    proj = base_dossier.projects[0]
+    updated_bullet = proj.bullets[0].model_copy(
+        update={
+            "text": "Published open-source evaluation toolkit with 5,000+ lifetime downloads on Hugging Face.",
+            "metrics": ("5,000+ lifetime downloads",),
+        }
+    )
+    dossier = base_dossier.model_copy(
+        update={"projects": (proj.model_copy(update={"bullets": (updated_bullet,)}),)}
+    )
+    snapshot = _sample_snapshot()
+    plan = _clean_plan_round1()
+    cv_data = build_render_cv_data(dossier, plan)
+
+    # Cover letter writes "over 5,000" and "5k" derived from dossier's "5,000+"
+    letter_ok = _clean_letter_round1().model_copy(
+        update={
+            "paragraphs": (
+                "At Nordic AI Labs I built a PyTorch inference pipeline that reduced p95 latency by 38% across 120 daily batch jobs.",
+                "I also published an open-source evaluation toolkit with over 5,000 lifetime downloads (5k downloads on Hugging Face).",
+                "I would welcome the chance to discuss how this background applies to the Applied ML Engineer role in Oslo.",
+            )
+        }
+    )
+    rep_ok = verify_tailored_content(dossier, plan, cv_data, letter_ok, snapshot=snapshot)
+    assert rep_ok.passed is True, rep_ok.issues
+
+    # Inflating a number without '+' in source (120 -> 120+) or inventing 6,000 must still fail
+    letter_inflated = _clean_letter_round1().model_copy(
+        update={
+            "paragraphs": (
+                "At Nordic AI Labs I built a PyTorch inference pipeline across 120+ daily batch jobs with 6,000 downloads.",
+            )
+        }
+    )
+    rep_bad = verify_tailored_content(dossier, plan, cv_data, letter_inflated, snapshot=snapshot)
+    assert rep_bad.passed is False
+    bad_details = " ".join(i.detail for i in rep_bad.issues if i.category == "numeric_lock")
+    assert "120+" in bad_details
+    assert "6000" in bad_details
+
+
+class _FailingCriticClient:
+    """Fake critic client that always raises LLMError (e.g. HTTP 400 invalid CRITIC_MODEL)."""
+
+    def __init__(self, message: str = "LLM rejected the request for model 'bad/critic-model' (HTTP 400).") -> None:
+        from job_crawler.llm.openai_client import LLMError
+
+        self._err = LLMError(message)
+        self.calls = 0
+
+    def complete_json(self, system: str, user: str, response_model: type[T]) -> T:
+        self.calls += 1
+        raise self._err
+
+
+def test_tailor_gan_falls_back_to_primary_llm_when_dedicated_critic_fails(tmp_path: Path) -> None:
+    dossier = _sample_dossier()
+    snapshot = _sample_snapshot()
+    failing_critic = _FailingCriticClient()
+
+    gen_client = _ScriptedLLMClient(
+        {
+            JobRequirements: [_sample_reqs()],
+            TailoredCVPlan: [_clean_plan_round1()],
+            TailoredCoverLetter: [_clean_letter_round1()],
+            AdversarialCritique: [
+                AdversarialCritique(
+                    human_authenticity=8.8,
+                    voice_match=8.6,
+                    keyword_naturalness=8.9,
+                    claim_plausibility=9.4,
+                    specificity=8.7,
+                    overall_score=8.9,
+                    verdict="pass",
+                    summary="Fallback critic approved.",
+                )
+            ],
+        }
+    )
+
+    result = tailor_application_packet(
+        dossier,
+        snapshot,
+        gen_client,
+        output_root=tmp_path / "packets",
+        critic_client=failing_critic,
+        max_rounds=2,
+        enable_critic=True,
+    )
+
+    assert failing_critic.calls == 1
+    assert result.critique is not None
+    assert result.critique.verdict == "pass"
+    assert result.cv_pdf_path.exists()
+    assert result.cover_letter_pdf_path.exists()
+
+
+def test_tailor_gan_degrades_gracefully_when_all_critics_fail(tmp_path: Path) -> None:
+    from job_crawler.llm.openai_client import LLMError
+
+    dossier = _sample_dossier()
+    snapshot = _sample_snapshot()
+    failing_critic = _FailingCriticClient()
+
+    class _FallbackFailingCriticGen(_ScriptedLLMClient):
+        def complete_json(self, system: str, user: str, response_model: type[T]) -> T:
+            if response_model is AdversarialCritique:
+                raise LLMError("Critic unavailable")
+            return super().complete_json(system, user, response_model)
+
+    gen_client = _FallbackFailingCriticGen(
+        {
+            JobRequirements: [_sample_reqs()],
+            TailoredCVPlan: [_clean_plan_round1()],
+            TailoredCoverLetter: [_clean_letter_round1()],
+        }
+    )
+
+    result = tailor_application_packet(
+        dossier,
+        snapshot,
+        gen_client,
+        output_root=tmp_path / "packets",
+        critic_client=failing_critic,
+        max_rounds=3,
+        enable_critic=True,
+    )
+
+    assert len(result.rounds) == 1
+    assert result.critique is None
+    assert result.cv_pdf_path.exists()
+    assert result.cover_letter_pdf_path.exists()
+
+

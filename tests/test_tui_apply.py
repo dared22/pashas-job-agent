@@ -528,3 +528,41 @@ def test_settings_critic_model_save_and_packet_path_safety(tmp_path: Path) -> No
             assert "anthropic/claude-sonnet-5.5" in _rendered(app.query_one("#apply-subtitle", Static))
 
     asyncio.run(_run())
+
+
+def test_apply_studio_surfaces_actionable_redacted_error_in_inspector(tmp_path: Path) -> None:
+    backend = _make_backend(tmp_path)
+    _, snap2 = _seed_posting_and_packet(backend.paths)
+    fake_secret = "sk-or-v1-secret-token-value-1234567890"
+
+    def _failing_generate(job_id: str, *, enable_critic: bool = True) -> ApplicationPacketResult:
+        raise RuntimeError(
+            f"LLM rejected the request for model 'deepseek/deepseek-v4.1-flash-bad' (HTTP 400) [key={fake_secret}]"
+        )
+
+    backend.generate_packet = _failing_generate  # type: ignore[method-assign]
+
+    async def _run() -> None:
+        app = PashasJobAgentApp(backend=backend)
+        async with app.run_test(size=(130, 40)) as pilot:
+            app.switch_view("apply")
+            await pilot.pause()
+            app._selected_apply_id = snap2.job_id
+            app._render_apply_inspector()
+            await pilot.pause()
+
+            await _click(pilot, app, "#btn-apply-generate")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert app._is_generating_packet is False
+            assert app.query_one("#btn-apply-generate", Button).disabled is False
+            inspector_text = _rendered(app.query_one("#apply-inspector", Static))
+            assert "Last packet generation failed" in inspector_text
+            assert "deepseek/deepseek-v4.1-flash-bad" in inspector_text
+            assert "Settings (press 6)" in inspector_text
+            assert fake_secret not in inspector_text
+            assert "[REDACTED]" in inspector_text
+
+    asyncio.run(_run())
+
