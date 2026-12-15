@@ -5,64 +5,82 @@
 #let data = json(bytes(sys.inputs.data))
 #let compact = int(sys.inputs.at("compact_level", default: "0"))
 
-#let cfg = if compact >= 2 {
+// Backwards-compatible discrete presets when continuous layout parameters are not supplied.
+#let base = if compact >= 2 {
   (
-    margin_x: 12mm,
-    margin_y: 9.5mm,
-    font_size: 9.1pt,
-    name_size: 15.5pt,
-    heading_size: 10.2pt,
-    contact_size: 8.5pt,
-    leading: 0.44em,
-    par_spacing: 0.40em,
-    name_below: 4pt,
-    section_above: 5.5pt,
-    rule_above: 2.2pt,
-    rule_below: 3.5pt,
-    entry_gap: 3.5pt,
-    bullet_gap: 1.4pt,
-    bullet_above: 2.5pt,
-    skill_gap: 1.8pt,
+    font_size_pt: 9.1,
+    leading_em: 0.44,
+    section_gap_pt: 5.5,
+    entry_gap_pt: 3.5,
+    bullet_gap_pt: 1.5,
+    margin_y_in: 0.38,
+    margin_x_in: 0.48,
   )
 } else if compact == 1 {
   (
-    margin_x: 13.5mm,
-    margin_y: 11mm,
-    font_size: 9.5pt,
-    name_size: 16.5pt,
-    heading_size: 10.6pt,
-    contact_size: 8.8pt,
-    leading: 0.48em,
-    par_spacing: 0.45em,
-    name_below: 5pt,
-    section_above: 7.5pt,
-    rule_above: 2.8pt,
-    rule_below: 4.5pt,
-    entry_gap: 4.5pt,
-    bullet_gap: 2pt,
-    bullet_above: 3.2pt,
-    skill_gap: 2.3pt,
+    font_size_pt: 9.5,
+    leading_em: 0.49,
+    section_gap_pt: 7.5,
+    entry_gap_pt: 4.5,
+    bullet_gap_pt: 2.0,
+    margin_y_in: 0.44,
+    margin_x_in: 0.53,
   )
 } else {
   (
-    margin_x: 15.5mm,
-    margin_y: 13.5mm,
-    font_size: 9.8pt,
-    name_size: 18.5pt,
-    heading_size: 11pt,
-    contact_size: 9.2pt,
-    leading: 0.54em,
-    par_spacing: 0.50em,
-    name_below: 6pt,
-    section_above: 9.5pt,
-    rule_above: 3.5pt,
-    rule_below: 5.5pt,
-    entry_gap: 6pt,
-    bullet_gap: 2.6pt,
-    bullet_above: 4pt,
-    skill_gap: 2.8pt,
+    font_size_pt: 10.0,
+    leading_em: 0.55,
+    section_gap_pt: 9.5,
+    entry_gap_pt: 6.0,
+    bullet_gap_pt: 2.6,
+    margin_y_in: 0.53,
+    margin_x_in: 0.60,
   )
 }
+
+#let opt-float(key, fallback) = {
+  if key in sys.inputs and str(sys.inputs.at(key)).trim() != "" {
+    float(sys.inputs.at(key))
+  } else {
+    fallback
+  }
+}
+
+#let font-pt = opt-float("font_size_pt", base.font_size_pt)
+#let leading-em = opt-float("leading_em", base.leading_em)
+#let section-pt = opt-float("section_gap_pt", base.section_gap_pt)
+#let entry-pt = opt-float("entry_gap_pt", base.entry_gap_pt)
+#let bullet-pt = opt-float("bullet_gap_pt", base.bullet_gap_pt)
+#let margin-y-in = opt-float("margin_y_in", base.margin_y_in)
+#let margin-x-in = opt-float("margin_x_in", base.margin_x_in)
+
+// Enforce strict visual hierarchy: wrapped lines < bullets < entries < sections.
+#let leading-pt = leading-em * font-pt
+#let bullet-spacing-pt = leading-pt + bullet-pt * 0.35
+#let entry-spacing-pt = calc.max(entry-pt, bullet-spacing-pt + 1.2)
+#let section-spacing-pt = calc.max(section-pt, entry-spacing-pt + 2.0)
+
+#let cfg = (
+  margin_x: margin-x-in * 1in,
+  margin_y: margin-y-in * 1in,
+  font_size: font-pt * 1pt,
+  name_size: calc.clamp(font-pt * 1.85, 14.5, 20.5) * 1pt,
+  heading_size: (font-pt * 1.12) * 1pt,
+  contact_size: calc.max(8.0, font-pt * 0.92) * 1pt,
+  leading: leading-em * 1em,
+  par_spacing: (leading-em * 0.90) * 1em,
+  contact_leading: calc.clamp(leading-em * 0.78, 0.36, 0.56) * 1em,
+  name_below: calc.max(3.0, section-pt * 0.52) * 1pt,
+  header_below: calc.max(4.0, section-pt * 0.72) * 1pt,
+  section_above: section-spacing-pt * 1pt,
+  rule_above: calc.max(2.0, section-pt * 0.28) * 1pt,
+  rule_below: calc.max(3.0, section-pt * 0.50) * 1pt,
+  entry_gap: entry-spacing-pt * 1pt,
+  bullet_gap: bullet-spacing-pt * 1pt,
+  bullet_above: calc.max(2.2, leading-pt * 0.75) * 1pt,
+  skill_gap: calc.max(2.2, leading-pt * 0.88) * 1pt,
+  pub_gap: (leading-pt + bullet-pt * 0.65) * 1pt,
+)
 
 #set page(
   paper: "a4",
@@ -132,10 +150,8 @@
 }
 
 #let section-heading(title) = {
-  v(cfg.section_above, weak: true)
-  block(sticky: true, below: cfg.rule_below)[
-    #text(size: cfg.heading_size, weight: "bold")[#title]
-    #v(cfg.rule_above, weak: true)
+  block(sticky: true, above: cfg.section_above, below: cfg.rule_below)[
+    #block(below: cfg.rule_above)[#text(size: cfg.heading_size, weight: "bold")[#title]]
     #line(length: 100%, stroke: 0.45pt + black)
   ]
 }
@@ -169,15 +185,16 @@
 
 #let bullet-list(items) = {
   if items.len() > 0 {
-    v(cfg.bullet_above, weak: true)
-    list(
-      tight: true,
-      spacing: cfg.bullet_gap,
-      indent: 0.35em,
-      body-indent: 0.45em,
-      marker: text(size: 0.8em)[•],
-      ..items.map(it => breakable-text(it)),
-    )
+    block(above: cfg.bullet_above, below: 0pt)[
+      #list(
+        tight: true,
+        spacing: cfg.bullet_gap,
+        indent: 0.35em,
+        body-indent: 0.45em,
+        marker: text(size: 0.78em)[•],
+        ..items.map(it => breakable-text(it)),
+      )
+    ]
   }
 }
 
@@ -215,9 +232,9 @@
 ).filter(non-empty).map(s => safe-str(s))
 
 #if contact-line-1-items.len() > 0 or contact-line-2.len() > 0 [
-  #block(below: cfg.section_above * 0.7)[
+  #block(below: cfg.header_below)[
     #set text(size: cfg.contact_size)
-    #set par(leading: 0.42em, spacing: 2pt)
+    #set par(leading: cfg.contact_leading, spacing: 2pt)
     #if contact-line-1-items.len() > 0 [
       #contact-line-1-items.join([  |  ])
     ]
@@ -242,7 +259,6 @@
 #if experiences.len() > 0 [
   #section-heading("Experience")
   #for (i, exp) in experiences.enumerate() {
-    if i > 0 { v(cfg.entry_gap, weak: true) }
     let role = safe-str(exp.at("role", default: ""))
     let org = safe-str(exp.at("organization", default: ""))
     let loc = safe-str(exp.at("location", default: ""))
@@ -253,7 +269,7 @@
       if org != "" { [, ]; breakable-text(org, max-w: content-width * 0.60) }
       if loc != "" { [, ]; breakable-text(loc, max-w: content-width * 0.60) }
     }
-    block(sticky: true, below: 0pt)[#entry-header(left, dates)]
+    block(sticky: true, above: if i == 0 { 0pt } else { cfg.entry_gap }, below: 0pt)[#entry-header(left, dates)]
     bullet-list(bullets)
   }
 ]
@@ -263,7 +279,6 @@
 #if publications.len() > 0 [
   #section-heading("Publications")
   #for (i, pub) in publications.enumerate() {
-    if i > 0 { v(cfg.bullet_gap * 1.4, weak: true) }
     let authors = str(pub.at("authors", default: "")).trim()
     let highlight = str(pub.at("highlight_author", default: "")).trim()
     let title = str(pub.at("title", default: "")).trim()
@@ -273,7 +288,7 @@
     let venue-parts = (venue, pdate).filter(non-empty)
     let venue-str = if venue-parts.len() > 0 { with-period(venue-parts.join(", ")) } else { "" }
     let status-str = if status != "" { with-period(status) } else { "" }
-    block[
+    block(above: if i == 0 { 0pt } else { cfg.pub_gap }, below: 0pt)[
       #if authors != "" {
         render-authors(authors, highlight)
         if not ends-punct(authors) { [.] }
@@ -297,7 +312,6 @@
 #if education.len() > 0 [
   #section-heading("Education")
   #for (i, ed) in education.enumerate() {
-    if i > 0 { v(cfg.entry_gap, weak: true) }
     let degree = safe-str(ed.at("degree", default: ""))
     let inst = safe-str(ed.at("institution", default: ""))
     let loc = safe-str(ed.at("location", default: ""))
@@ -308,7 +322,7 @@
       if inst != "" { [, ]; breakable-text(inst, max-w: content-width * 0.60) }
       if loc != "" { [, ]; breakable-text(loc, max-w: content-width * 0.60) }
     }
-    block(sticky: true, below: 0pt)[#entry-header(left, dates)]
+    block(sticky: true, above: if i == 0 { 0pt } else { cfg.entry_gap }, below: 0pt)[#entry-header(left, dates)]
     bullet-list(highlights)
   }
 ]
@@ -318,7 +332,6 @@
 #if projects.len() > 0 [
   #section-heading("Projects")
   #for (i, proj) in projects.enumerate() {
-    if i > 0 { v(cfg.entry_gap, weak: true) }
     let pname = safe-str(proj.at("name", default: ""))
     let tagline = safe-str(proj.at("tagline", default: ""))
     let dates = safe-str(proj.at("dates", default: ""))
@@ -327,7 +340,7 @@
       strong(breakable-text(pname, max-w: content-width * 0.60))
       if tagline != "" { [, ]; breakable-text(tagline, max-w: content-width * 0.60) }
     }
-    block(sticky: true, below: 0pt)[#entry-header(left, dates)]
+    block(sticky: true, above: if i == 0 { 0pt } else { cfg.entry_gap }, below: 0pt)[#entry-header(left, dates)]
     bullet-list(bullets)
   }
 ]
@@ -341,10 +354,9 @@
 #if valid-skills.len() > 0 [
   #section-heading("Skills")
   #for (i, grp) in valid-skills.enumerate() {
-    if i > 0 { v(cfg.skill_gap, weak: true) }
     let cat = str(grp.at("category", default: "")).trim()
     let items = grp.at("items", default: ()).map(x => str(x).trim()).filter(non-empty)
-    block(spacing: cfg.skill_gap)[
+    block(above: if i == 0 { 0pt } else { cfg.skill_gap }, below: 0pt)[
       #if cat != "" { strong(breakable-text(cat + ":")) }
       #if cat != "" { [ ] }
       #breakable-text(items.join(", "))
