@@ -304,3 +304,87 @@ def test_edit_guard_catches_extreme_unrelated_rewrite() -> None:
     assert report.passed is False
     edit_issues = [i for i in report.issues if i.category == "edit_guard" and i.severity == "error"]
     assert len(edit_issues) == 1
+
+
+def test_cover_letter_verifier_catches_canned_flattery_bridges_and_norwegian_cliches() -> None:
+    dossier = _sample_dossier()
+    plan = _valid_plan()
+    cv_data = build_render_cv_data(dossier, plan)
+
+    en_cliche_letter = TailoredCoverLetter(
+        salutation="Dear Hiring Team,",
+        paragraphs=(
+            "Please accept this letter as my application to your prestigious company.",
+            "There are three things that make me the perfect fit for this position at Fjord Analytics, which is an industry leader.",
+            "Thank you for your time and consideration.",
+        ),
+        sign_off="Best regards,",
+    )
+    en_report = verify_tailored_content(dossier, plan, cv_data, en_cliche_letter)
+    assert en_report.passed is False
+    en_details = [i.detail.lower() for i in en_report.issues if i.category == "ai_slop"]
+    assert any("canned opener" in d for d in en_details)
+    assert any("formulaic bridge" in d for d in en_details)
+    assert any("generic flattery" in d for d in en_details)
+    assert any("canned closer" in d for d in en_details)
+
+    no_cliche_letter = TailoredCoverLetter(
+        salutation="Hei,",
+        paragraphs=(
+            "Jeg skriver for å uttrykke min store interesse for stillingen hos Fjord Analytics.",
+            "Jeg jobbet med PyTorch ved Nordic AI Lab og reduserte p95-latens med 38%.",
+            "Takk for din tid og vurdering.",
+        ),
+        sign_off="Med vennlig hilsen,",
+    )
+    no_report = verify_tailored_content(dossier, plan, cv_data, no_cliche_letter)
+    assert no_report.passed is False
+    no_details = [i.detail.lower() for i in no_report.issues if i.category == "ai_slop"]
+    assert any("canned opener" in d for d in no_details)
+    assert any("canned closer" in d for d in no_details)
+
+
+def test_cover_letter_verifier_warns_on_verbatim_cv_regurgitation_missing_company_and_wall_of_text() -> None:
+    dossier = _sample_dossier()
+    plan = _valid_plan()
+    cv_data = build_render_cv_data(dossier, plan)
+    snapshot = PostingSnapshot(
+        job_id="abc1234567890def",
+        url="https://example.com/jobs/1",
+        title="ML Platform Engineer",
+        company="Fjord Analytics AS",
+        description="Build low-latency maritime forecasting pipelines in Oslo.",
+        saved_at="2026-01-01T00:00:00+00:00",
+    )
+
+    # Single wall-of-text paragraph (>120 words), copy-pastes nai_b1 verbatim, never mentions company
+    wall_para = (
+        "At Nordic AI Lab, I Built a PyTorch inference pipeline that cut p95 latency by 38% across 120 daily batch jobs. "
+        "I also worked across Python, Docker, PostgreSQL, and automated pytest checks in GitHub Actions to keep services dependable. "
+        "During my MSc in Computer Science at NTNU, I wrote my thesis on sparse attention for long-context forecasting and built FastEval, "
+        "an async Python harness evaluating 500 prompts in under 45s so regressions showed up before deployment. "
+        "I enjoy working on production inference bottlenecks where profiling, clean data models, and reproducible evaluation matter every day. "
+        "That habit of measuring latency before and after every change also helped our team isolate database caching issues quickly during peak runs. "
+        "I am completing my degree in Trondheim and would welcome a conversation about how my engineering background transfers to this role in Oslo."
+    )
+    wall_letter = TailoredCoverLetter(
+        salutation="Dear Hiring Team,",
+        paragraphs=(wall_para,),
+        sign_off="Best regards,",
+    )
+    report = verify_tailored_content(dossier, plan, cv_data, wall_letter, snapshot=snapshot)
+    assert report.passed is True  # warnings do not hard-fail verification
+    warnings = [i.detail.lower() for i in report.issues if i.category == "structure" and i.severity == "warning"]
+    assert any("verbatim" in w and "nai_b1" in w for w in warnings)
+    assert any("never mentions target company" in w for w in warnings)
+    assert any("1 paragraph(s)" in w for w in warnings)
+
+    # Mentioning core company name without legal suffix ("Fjord Analytics") suppresses company warning
+    grounded_letter = _valid_cover_letter().model_copy(
+        update={
+            "salutation": "Dear Fjord Analytics Team,",
+        }
+    )
+    grounded_report = verify_tailored_content(dossier, plan, cv_data, grounded_letter, snapshot=snapshot)
+    assert grounded_report.passed is True
+    assert not any("never mentions target company" in i.detail.lower() for i in grounded_report.issues)

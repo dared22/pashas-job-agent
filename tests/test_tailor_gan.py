@@ -850,3 +850,105 @@ def test_tailor_gan_degrades_gracefully_when_all_critics_fail(tmp_path: Path) ->
     assert result.cover_letter_pdf_path.exists()
 
 
+def test_cover_letter_generator_builds_two_column_requirement_evidence_table_and_framework_prompt() -> None:
+    from job_crawler.tailor.cover_letter import generate_cover_letter
+
+    dossier = _sample_dossier()
+    snapshot = _sample_snapshot()
+    reqs = _sample_reqs()
+    match_report = match_dossier_to_requirements(dossier, reqs)
+    llm = _ScriptedLLMClient({TailoredCoverLetter: [_clean_letter_round2()]})
+
+    generate_cover_letter(dossier, snapshot, reqs, match_report, llm)
+
+    assert len(llm.calls) == 1
+    _, system_prompt, user_prompt = llm.calls[0]
+
+    # System prompt encodes the killer cover letter framework
+    assert "targeted marketing pitch" in system_prompt
+    assert "top_requirement_evidence_table" in system_prompt
+    assert "4-beat narrative proof" in system_prompt
+    assert 'Genuine "Why This Company?"' in system_prompt
+
+    # User prompt passes structured two-column requirement -> evidence table without leaking true gaps
+    marker = "Target Role & Posting Context:\n"
+    start = user_prompt.index(marker) + len(marker)
+    end = user_prompt.index("\n\nReturn a JSON object", start)
+    posting_ctx = json.loads(user_prompt[start:end])
+
+    table = posting_ctx["top_requirement_evidence_table"]
+    assert 1 <= len(table) <= 4
+    # Equally strong bullet-backed must-haves win tie-break over nice-to-haves
+    assert table[0]["priority"] == "must_have"
+    # True gap ("Rust") is excluded from evidence table and stays in true_gaps_do_not_claim
+    table_reqs = {row["jd_requirement"] for row in table}
+    assert "Rust" not in table_reqs
+    assert "Rust" in posting_ctx["true_gaps_do_not_claim"]
+    # Concrete verified evidence bullets & metrics are attached to matched requirements
+    pytorch_rows = [row for row in table if row["jd_requirement"] == "PyTorch"]
+    assert len(pytorch_rows) == 1
+    assert pytorch_rows[0]["evidence"]
+    assert "38%" in pytorch_rows[0]["evidence"][0]["metrics"]
+    assert "GitHub Actions" in posting_ctx["matched_nice_to_have_skills"]
+    assert "Must have Python" in posting_ctx["requirements_excerpt"]
+
+    # Higher-confidence bullet-backed nice-to-have outranks lower-confidence bulletless must-have
+    from job_crawler.models.tailor import MatchReport, RequirementMatch
+    from job_crawler.tailor.cover_letter import _build_top_evidence_matches
+
+    custom_report = MatchReport(
+        matches=(
+            RequirementMatch(
+                requirement="Distributed Systems",
+                priority="must_have",
+                confidence=78,
+                band="transferable",
+                matched_bullet_ids=(),
+                matched_skills=("Python",),
+            ),
+            RequirementMatch(
+                requirement="PyTorch",
+                priority="nice_to_have",
+                confidence=96,
+                band="direct",
+                matched_bullet_ids=("nai_b1",),
+                matched_skills=("PyTorch",),
+            ),
+        ),
+        overall_fit=87.0,
+        reframeable_terms=("Distributed Systems", "PyTorch"),
+        true_gaps=(),
+    )
+    ranked = _build_top_evidence_matches(dossier, custom_report, limit=2)
+    assert [row["jd_requirement"] for row in ranked] == ["PyTorch", "Distributed Systems"]
+
+
+def test_critic_prompt_enforces_cover_letter_narrative_and_anti_regurgitation_rubric() -> None:
+    snapshot = _sample_snapshot()
+    critic = _ScriptedLLMClient(
+        {
+            AdversarialCritique: [
+                AdversarialCritique(
+                    human_authenticity=8.8,
+                    voice_match=8.6,
+                    keyword_naturalness=8.9,
+                    claim_plausibility=9.4,
+                    specificity=8.7,
+                    overall_score=8.9,
+                    verdict="pass",
+                    summary="Strong narrative cover letter.",
+                )
+            ]
+        },
+        model="fake-critic",
+    )
+
+    critique_application("CV text", "Letter text", snapshot, ("sample",), critic)
+    assert len(critic.calls) == 1
+    _, system_prompt, _ = critic.calls[0]
+    assert "resume-regurgitation" in system_prompt
+    assert "theme -> context -> specific action -> why it matters" in system_prompt
+    assert "Why this company?" in system_prompt
+
+
+

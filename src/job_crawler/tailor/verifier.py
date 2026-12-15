@@ -71,6 +71,36 @@ _CANNED_COVER_LETTER_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\bi am (?:thrilled|excited|delighted) to (?:apply|submit my application)\b", re.IGNORECASE),
     ),
     (
+        "canned opener",
+        re.compile(r"\bplease accept this (?:letter|application) as\b", re.IGNORECASE),
+    ),
+    (
+        "canned opener",
+        re.compile(r"\bwith this letter,?\s+i (?:wish|am writing) to apply\b", re.IGNORECASE),
+    ),
+    (
+        "canned opener",
+        re.compile(
+            r"\bjeg skriver for å (?:uttrykke min (?:store )?interesse|søke på stillingen)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "formulaic bridge",
+        re.compile(
+            r"\bmake(?:s)? me the (?:perfect|ideal) (?:fit|candidate) for this (?:position|role)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "generic flattery",
+        re.compile(r"\byour (?:esteemed|prestigious) (?:company|organization)\b", re.IGNORECASE),
+    ),
+    (
+        "generic flattery",
+        re.compile(r"\b(?:is|as) an? industry leader\b", re.IGNORECASE),
+    ),
+    (
         "canned closer",
         re.compile(r"\boverall,\s+my unique blend\b", re.IGNORECASE),
     ),
@@ -82,10 +112,42 @@ _CANNED_COVER_LETTER_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
         "canned closer",
         re.compile(r"\bi would be thrilled to bring my passion\b", re.IGNORECASE),
     ),
+    (
+        "canned closer",
+        re.compile(r"\bthank you for your time and consideration\b", re.IGNORECASE),
+    ),
+    (
+        "canned closer",
+        re.compile(r"\btakk for din tid og vurdering\b", re.IGNORECASE),
+    ),
+)
+
+_COMPANY_LEGAL_SUFFIX_RE = re.compile(
+    r"(?:,?\s+(?:as|asa|ab|oy|aps|a/s|inc\.?|llc|ltd\.?|limited|corp\.?|corporation|gmbh|bv|s\.a\.?))+\s*$",
+    re.IGNORECASE,
 )
 
 _SAFE_PROSE_NUMBERS = frozenset({"1", "2", "3"})
 _MAX_EM_DASHES = 2
+_MIN_VERBATIM_BULLET_WORDS = 8
+
+
+def _normalize_prose(text: str) -> str:
+    return re.sub(r"\s+", " ", text.strip()).rstrip(".!?;:").casefold()
+
+
+def _company_mentioned(company: str, text: str) -> bool:
+    cleaned = company.strip()
+    if not cleaned:
+        return True
+    candidates = [cleaned]
+    core = _COMPANY_LEGAL_SUFFIX_RE.sub("", cleaned).strip()
+    if len(core) >= 2 and core.casefold() != cleaned.casefold():
+        candidates.append(core)
+    return any(
+        re.search(rf"(?<!\w){re.escape(cand)}(?!\w)", text, re.IGNORECASE) is not None
+        for cand in candidates
+    )
 
 
 def _normalize_numeric_token(raw: str) -> str:
@@ -551,6 +613,13 @@ def verify_tailored_content(
                     if snap_text:
                         allowed_letter_nums.update(_expand_allowed_numeric_tokens(_extract_numeric_tokens(snap_text)))
 
+            verbatim_bullets = [
+                (bid, _normalize_prose(bullet.text))
+                for bid, (bullet, _) in bullet_parents.items()
+                if len(_WORD_RE.findall(bullet.text)) >= _MIN_VERBATIM_BULLET_WORDS
+            ]
+            flagged_verbatim_ids: set[str] = set()
+
             for idx, para in enumerate(cover_letter.paragraphs):
                 loc = f"cover_letter.paragraphs[{idx}]"
                 for tok in sorted(_extract_numeric_tokens(para) - allowed_letter_nums):
@@ -568,6 +637,22 @@ def verify_tailored_content(
                     issues,
                     check_canned_letter=True,
                 )
+                norm_para = _normalize_prose(para)
+                for bid, norm_bullet in verbatim_bullets:
+                    if bid not in flagged_verbatim_ids and norm_bullet and norm_bullet in norm_para:
+                        flagged_verbatim_ids.add(bid)
+                        issues.append(
+                            VerificationIssue(
+                                category="structure",
+                                location=loc,
+                                detail=(
+                                    f"Cover letter reproduces dossier bullet {bid!r} verbatim; "
+                                    "reframe as a narrative proof story (theme -> context -> action -> why it matters) "
+                                    "instead of regurgitating the CV."
+                                ),
+                                severity="warning",
+                            )
+                        )
 
             letter_full = "\n".join((cover_letter.salutation, *cover_letter.paragraphs, cover_letter.sign_off))
             letter_em_dashes = letter_full.count("\u2014")
@@ -581,6 +666,20 @@ def verify_tailored_content(
                     )
                 )
 
+            if snapshot is not None and snapshot.company.strip():
+                if not _company_mentioned(snapshot.company, letter_full):
+                    issues.append(
+                        VerificationIssue(
+                            category="structure",
+                            location="cover_letter",
+                            detail=(
+                                f"Cover letter never mentions target company {snapshot.company!r}; "
+                                "anchor the hook and 'Why this company?' paragraph in specific company context."
+                            ),
+                            severity="warning",
+                        )
+                    )
+
             word_count = len(re.findall(r"\b\w+\b", " ".join(cover_letter.paragraphs)))
             if word_count < 120 or word_count > 480:
                 issues.append(
@@ -588,6 +687,20 @@ def verify_tailored_content(
                         category="structure",
                         location="cover_letter",
                         detail=f"Cover letter body word count ({word_count}) is outside the recommended 120-480 word range.",
+                        severity="warning",
+                    )
+                )
+
+            para_count = len(cover_letter.paragraphs)
+            if (para_count == 1 and word_count >= 120) or para_count > 6:
+                issues.append(
+                    VerificationIssue(
+                        category="structure",
+                        location="cover_letter",
+                        detail=(
+                            f"Cover letter has {para_count} paragraph(s); aim for 3-5 focused, scannable paragraphs "
+                            "(hook + summary, top 2 evidence stories, why this company, crisp closer)."
+                        ),
                         severity="warning",
                     )
                 )
