@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import importlib.util
 import json
 import os
 import time
@@ -36,15 +35,6 @@ def _ledger(jobs: dict | None = None) -> dict:
 
 def _src(source_id: str, country: str, status: str = "ok", **kw) -> SourceAttempt:
     return SourceAttempt(id=source_id, country=country, status=status, **kw)
-
-
-def _load_legacy_wrapper():
-    path = Path(__file__).resolve().parents[1] / "scripts" / "job_pipeline.py"
-    spec = importlib.util.spec_from_file_location("legacy_job_pipeline_v1_test", path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def custom_profile(**overrides) -> CandidateProfile:
@@ -352,39 +342,6 @@ def test_legacy_migration_offsets_omitted_seconds_midnight_and_code_fences(old_d
     assert run_pipeline([dict(base_job, deadline="2026-11-01T00:00:00Z")], sources, profile, ledger, now=NOW, commit_ledger=True).selected == ()
     assert run_pipeline([dict(base_job, deadline="2026-11-01")], sources, profile, ledger, now=NOW, commit_ledger=True).selected == ()
     assert run_pipeline([dict(base_job, deadline="2026-11-02T00:00:00Z")], sources, profile, ledger, now=NOW).artifact.selected_urls == (base_job["url"],)
-
-
-def test_legacy_wrapper_parity_code_fences_entry_level_and_internships_coordinator() -> None:
-    legacy_mod = _load_legacy_wrapper()
-
-    def _job(title: str, company: str, location: str, country: str, url: str, description: str, **kw) -> dict:
-        return {"title": title, "company": company, "location": location,
-                "country": country, "url": url, "description": description, **kw}
-
-    # 1. Code fences must NOT be stripped in legacy_mode to create "working student".
-    fenced_senior = _job("Senior Engineer", "Example Corp", "Oslo", "NO", "https://example.no/jobs/senior-fence",
-                         "Build systems working ```student``` tooling in Python.", open=True)
-    assert legacy_mod.infer_seniority(fenced_senior) == "senior" and legacy_mod.hard_gate(fenced_senior, NOW) == "senior_role"
-    assert legacy_mod.score_job(fenced_senior, NOW)[0] == 67
-
-    # 2. Explicit "entry level" seniority scores 54 (below 55 cutoff) in legacy mode.
-    entry_level = _job("Software Engineer", "Example UK Org", "London", "UK", "https://example.co.uk/jobs/entry-1",
-                       "General engineering role.", seniority="entry level", open=True)
-    assert legacy_mod.score_job(entry_level, NOW)[0] == 54
-    assert legacy_mod.prepare_candidates({"candidates": [entry_level]}, _ledger(), NOW)[0] == []
-
-    # 3. "ML Internships Coordinator" uses original substring check -> internship -> 64 (>= 55).
-    coord = _job("ML Internships Coordinator", "Example UK Org", "London", "UK", "https://example.co.uk/jobs/coord-1",
-                 "Coordinate early-career engineering programmes.", open=True)
-    assert legacy_mod.infer_seniority(coord) == "internship" and legacy_mod.score_job(coord, NOW)[0] == 64
-    assert len(legacy_mod.prepare_candidates({"candidates": [coord]}, _ledger(), NOW)[0]) == 1
-
-    # 4. Data Engineer with body "experimentation" & Quant Developer ending with "AI" parity.
-    data_eng = _job("Data Engineer", "Non-Priority Startup", "Oslo", "NO", "https://startup.no/jobs/de-1",
-                    "Build experimentation pipelines in Python.", seniority="graduate", open=True)
-    assert legacy_mod.infer_lane(data_eng) == "ai_engineering" and legacy_mod.hard_gate(data_eng, NOW) is None
-    quant_boundary = _job("Quant Developer", "Trading Firm", "Amsterdam", "NL", "https://trading.nl/jobs/1", "Build tools with AI")
-    assert legacy_mod.infer_lane(quant_boundary) == "ai_engineering"
 
 
 @pytest.mark.parametrize("bad_msg", [

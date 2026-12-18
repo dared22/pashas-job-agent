@@ -81,16 +81,8 @@ uv run python scripts/eval_jev.py --dataset path/to/labeled_postings.jsonl
 
 Pass `--plain` / `--no-color` (or set `NO_COLOR=1`) to disable banners, spinners, and ANSI colors.
 
-## OpenClaw compatibility
-
-The existing OpenClaw skill and deterministic scripts remain fully supported without regression:
-
-- `scripts/job_pipeline.py` wraps `job_crawler.pipeline` using the built-in legacy OpenClaw persona profile (`legacy_default_profile()`).
-- `fetch_bindeleddet.py` and `scripts/fetch_linkedin.py` continue to work as standalone entrypoints. The default `linkedin_staging.path` (`state/linkedin_candidates.json`) resolves against the repository checkout root first (matching `scripts/fetch_linkedin.py`), while custom relative paths resolve against the current working directory first (or use an absolute path).
-
 ## Testing
 
 ```bash
-uv run python -m unittest discover -s tests -v
 uv run pytest -v
 ```

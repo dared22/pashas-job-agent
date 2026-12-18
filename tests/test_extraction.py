@@ -997,10 +997,7 @@ def test_pooled_deadline_stream_uses_fresh_deadline_on_second_fetch() -> None:
 
 
 def test_stage_b_suppresses_repeat_run_using_real_v2_pipeline_ledger_hash() -> None:
-    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    import job_pipeline as pipeline
+    from job_crawler.pipeline import content_hash as pipeline_content_hash
 
     profile = _profile()
     html_body = (
@@ -1018,7 +1015,7 @@ def test_stage_b_suppresses_repeat_run_using_real_v2_pipeline_ledger_hash() -> N
             "jobs": {
                 "https://example.no/jobs/v2-repeat": {
                     "url": cand.url, "status": "reported",
-                    "content_hash": pipeline.content_hash(cand.model_dump()),
+                    "content_hash": pipeline_content_hash(cand.model_dump()),
                 }
             },
         }

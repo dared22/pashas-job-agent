@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import base64
-import importlib.util
 import json
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -17,7 +15,6 @@ from pydantic import SecretStr
 
 from _helpers import html_response, json_response, make_http_client, make_lead, write_json
 from job_crawler.config.secrets import SecretsConfig
-from job_crawler.extraction.prefilter import compute_lead_content_hash
 from job_crawler.models import (
     ATSBoardsConfig, BindeleddetSourceConfig, BoardTarget, BraveSearchConfig,
     CandidateProfile, FinnSourceConfig, GeographyConfig, HardGatesConfig,
@@ -229,53 +226,6 @@ def test_bindeleddet_adapter_enforces_canonical_url_and_freshness() -> None:
     assert len(attempts) == 1 and (attempts[0].status, attempts[0].fetched_count, attempts[0].new_count) == ("ok", 4, 2)
 
 
-def test_bindeleddet_root_script_remains_compatible(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    spec = importlib.util.spec_from_file_location("fetch_bindeleddet", Path(__file__).resolve().parents[1] / "fetch_bindeleddet.py")
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
-    future_dl = (datetime.now(timezone.utc) + timedelta(days=14)).isoformat()
-    unchanged_job = _bindeleddet_job(11, "Already Reported Unchanged", "OldCo", deadline=future_dl, description="<p>Unchanged description</p>")
-    changed_job = _bindeleddet_job(14, "Reported But Changed", "UpdatedCo", deadline=future_dl, description="<p>Brand new PyTorch requirements</p>")
-    adapter_hash_job = _bindeleddet_job(15, "Adapter Source Hash Match", "NordicAI", job_type="Sommerjobb", year_levels=[3, 4], deadline=future_dl, description="<p>PyTorch forecasting</p>")
-
-    with make_http_client(lambda _r: json_response([adapter_hash_job])) as client:
-        adapter_leads, _ = BindeleddetAdapter(BindeleddetSourceConfig(enabled=True, country="NO"), client=client, now=NOW).fetch(_sample_profile())
-    adapter_source_hash = compute_lead_content_hash(adapter_leads[0])
-
-    ledger_path = write_json(tmp_path / "jobs.json", {
-        "version": 2,
-        "jobs": {
-            "https://bindeleddet.no/jobs/11": {"status": "reported", "source_content_hash": "stale-source-hash", "content_hash": mod._job_content_hash(unchanged_job, mod.strip_html(unchanged_job["description"]))},
-            "https://bindeleddet.no/jobs/12/": {"status": "pending_delivery", "content_hash": "anyhash"},
-            "https://bindeleddet.no/jobs/14": {"status": "reported", "content_hash": "previous-different-hash"},
-            "https://bindeleddet.no/jobs/15": {"status": "reported", "source_content_hash": adapter_source_hash, "content_hash": "different-reviewed-v2-hash"},
-        },
-    })
-    out_path = tmp_path / "bindeleddet_candidates.json"
-    sample_jobs = [
-        unchanged_job,
-        {"id": 12, "title": "Pending Delivery", "deadline": future_dl, "description": "<p>Changed while pending</p>"},
-        changed_job, adapter_hash_job,
-        _bindeleddet_job(13, "Fresh ML Role", "Cognite", deadline=future_dl, description="<p>Python &amp; PyTorch</p>"),
-    ]
-    monkeypatch.setattr(mod, "LEDGER_PATH", ledger_path)
-    monkeypatch.setattr(mod, "SEEN_PATH", tmp_path / "missing_seen.json")
-    monkeypatch.setattr(mod, "OUT_PATH", out_path)
-    monkeypatch.setattr(mod, "fetch_jobs", lambda: sample_jobs)
-
-    assert mod.main() == 0
-    written = json.loads(out_path.read_text(encoding="utf-8"))
-    urls = [c["url"] for c in written["candidates"]]
-    assert written["new_candidates"] == 2
-    assert "https://bindeleddet.no/jobs/11/" not in urls  # reported unchanged (v2 hash)
-    assert "https://bindeleddet.no/jobs/12/" not in urls  # pending_delivery unconditional
-    assert "https://bindeleddet.no/jobs/15/" not in urls  # suppressed via BindeleddetAdapter source_content_hash
-    assert "https://bindeleddet.no/jobs/14/" in urls and "https://bindeleddet.no/jobs/13/" in urls
-    assert next(c for c in written["candidates"] if c["id"] == 13)["description"] == "Python & PyTorch"
-
-
 def test_brave_search_skips_cleanly_when_api_key_unset() -> None:
     leads, attempts = BraveSearchAdapter(BraveSearchConfig(enabled=True, max_queries_per_run=5), secrets=SecretsConfig()).fetch(_sample_profile())
     assert leads == [] and len(attempts) == 1 and (attempts[0].id, attempts[0].status) == ("brave_search", "skipped")
@@ -432,34 +382,6 @@ def test_discover_leads_from_sources_config_orchestrates_enabled_sources(tmp_pat
     assert len(leads) == 1 and leads[0].url == "https://bindeleddet.no/jobs/77/"
     statuses = {a.id: a.status for a in attempts}
     assert statuses == {"bindeleddet": "ok", "greenhouse:failingboard": "error", "brave_search": "skipped"} and "linkedin_staging" not in statuses
-
-
-def test_fetch_linkedin_verifies_detail_job_id_for_description_completeness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    import fetch_linkedin as collector
-    import job_pipeline as pipeline
-
-    config = {"search_budget_seconds": 450, "results_per_query": 5, "max_details": 10, "countries": {"NO": "Norway"}, "queries": [{"id": "ml", "query": "ml intern"}]}
-    search_item = {"title": "Research Engineer Intern", "url": "https://www.linkedin.com/jobs/view/ml-intern-123", "raw": {"title": "Research Engineer Intern", "company": "Cognite", "location": "Oslo, Norway"}}
-    monkeypatch.setattr(pipeline, "load_ledger", lambda *a, **kw: {"jobs": {}})
-
-    cases: list[tuple[str, dict[str, Any], str, bool, bool]] = [
-        ("ok", {"url": "https://www.linkedin.com/jobs/search/?currentJobId=123", "text": "Full JD", "raw": {"description": "Full JD with PyTorch.", "company": "Cognite"}}, "fetched", True, False),
-        ("mismatch", {"url": "https://www.linkedin.com/jobs/search/?currentJobId=999", "text": "Wrong job JD", "raw": {"description": "Wrong job JD", "company": "OtherCo"}}, "incomplete", False, True),
-        ("conflict", {"url": "https://www.linkedin.com/jobs/search/?currentJobId=123", "text": "Wrong job JD", "raw": {"url": "https://www.linkedin.com/jobs/view/other-role-999", "description": "Job 999 description", "company": "WrongCo"}}, "incomplete", False, True),
-        ("http_conflict", {"url": "https://www.linkedin.com/jobs/search/?currentJobId=123", "text": "Wrong job JD", "raw": {"url": "http://www.linkedin.com/jobs/view/other-role-999", "description": "Job 999 description", "company": "WrongCo"}}, "incomplete", False, False),
-        ("same_conflict", {"url": "https://www.linkedin.com/jobs/view/123?currentJobId=999", "text": "Conflicting path vs query", "raw": {"description": "Conflicting path vs query"}}, "incomplete", False, False),
-        ("fb", {"url": "https://www.linkedin.com/jobs/search/?currentJobId=123", "text": "Generic fallback text only", "raw": {}}, "fetched", False, False),
-    ]
-    for name, detail, exp_status, exp_complete, check_preserved in cases:
-        responses = iter([[search_item], [detail]])
-        monkeypatch.setattr(collector, "call_reach", lambda *a, **kw: next(responses))
-        cand = collector.collect(config, tmp_path / f"{name}.json", 900, executable="test")["candidates"][0]
-        assert cand["detail_status"] == exp_status and cand["description_complete"] is exp_complete, name
-        if check_preserved:
-            assert cand["description"] == "" and cand["company"] == "Cognite", name
 
 
 # ---------------------------------------------------------------------------
