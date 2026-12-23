@@ -1,4 +1,4 @@
-// Classic academic/quant 1-page serif CV template.
+// Classic academic/quant 1-page serif CV template harmonized with the Rystad cover letter suite.
 // All dynamic content arrives via sys.inputs.data (JSON) so arbitrary symbols
 // (#, $, @, *, <, >, \, C++, C#, Nordic chars) are rendered literally without markup injection.
 
@@ -54,6 +54,13 @@
 #let margin-y-in = opt-float("margin_y_in", base.margin_y_in)
 #let margin-x-in = opt-float("margin_x_in", base.margin_x_in)
 
+// Restrained Nordic petrol-blue accent suite harmonized with clean_cover_letter.typ.
+#let accent = rgb("#156082")
+#let ink = rgb("#111827")
+#let muted = rgb("#4B5563")
+#let sep-col = rgb("#94A3B8")
+#let rule-col = accent.lighten(38%)
+
 // Enforce strict visual hierarchy: wrapped lines < bullets < entries < sections.
 #let leading-pt = leading-em * font-pt
 #let bullet-spacing-pt = leading-pt + bullet-pt * 0.35
@@ -65,20 +72,20 @@
   margin_y: margin-y-in * 1in,
   font_size: font-pt * 1pt,
   name_size: calc.clamp(font-pt * 1.85, 14.5, 20.5) * 1pt,
-  heading_size: (font-pt * 1.12) * 1pt,
-  contact_size: calc.max(8.0, font-pt * 0.92) * 1pt,
+  heading_size: (font-pt * 1.10) * 1pt,
+  contact_size: calc.max(8.0, font-pt * 0.90) * 1pt,
   leading: leading-em * 1em,
   par_spacing: (leading-em * 0.90) * 1em,
   contact_leading: calc.clamp(leading-em * 0.78, 0.36, 0.56) * 1em,
-  name_below: calc.max(3.0, section-pt * 0.52) * 1pt,
-  header_below: calc.max(4.0, section-pt * 0.72) * 1pt,
+  name_below: calc.max(3.0, section-pt * 0.50) * 1pt,
+  header_below: calc.max(4.5, section-pt * 0.72) * 1pt,
   section_above: section-spacing-pt * 1pt,
-  rule_above: calc.max(2.0, section-pt * 0.28) * 1pt,
-  rule_below: calc.max(3.0, section-pt * 0.50) * 1pt,
+  rule_above: calc.max(2.5, section-pt * 0.31) * 1pt,
+  rule_below: calc.max(3.6, section-pt * 0.52) * 1pt,
   entry_gap: entry-spacing-pt * 1pt,
   bullet_gap: bullet-spacing-pt * 1pt,
-  bullet_above: calc.max(2.2, leading-pt * 0.75) * 1pt,
-  skill_gap: calc.max(2.2, leading-pt * 0.88) * 1pt,
+  bullet_above: calc.max(2.2, leading-pt * 0.72) * 1pt,
+  skill_gap: calc.max(2.2, leading-pt * 0.85) * 1pt,
   pub_gap: (leading-pt + bullet-pt * 0.65) * 1pt,
 )
 
@@ -89,7 +96,7 @@
 #set text(
   font: ("New Computer Modern", "Libertinus Serif"),
   size: cfg.font_size,
-  fill: black,
+  fill: ink,
   hyphenate: false,
 )
 #set par(
@@ -103,6 +110,52 @@
 #let safe-str(val) = if val == none { "" } else { str(val).trim() }
 
 #let non-empty(s) = safe-str(s) != ""
+
+#let smart-quotes(s) = {
+  let raw = str(s).replace(regex("([A-Za-zÆØÅæøå0-9])'([A-Za-zÆØÅæøå])"), m => m.captures.at(0) + "\u{2019}" + m.captures.at(1))
+  if not raw.contains("\"") {
+    return raw
+  }
+  let parts = raw.split("\"")
+  if parts.len() < 3 {
+    return raw
+  }
+  let pair-count = calc.quo(parts.len() - 1, 2)
+  let out = parts.at(0)
+  let i = 0
+  while i < pair-count {
+    out = out + "\u{201C}" + parts.at(2 * i + 1) + "\u{201D}" + parts.at(2 * i + 2)
+    i += 1
+  }
+  if calc.rem(parts.len() - 1, 2) == 1 {
+    out = out + "\"" + parts.at(parts.len() - 1)
+  }
+  out
+}
+
+#let is-safe-url(s) = {
+  let t = safe-str(s)
+  t != "" and not t.contains(" ") and not t.contains("\n") and not t.contains("\t")
+}
+
+#let normalize-url(s) = {
+  let t = safe-str(s)
+  if t == "" {
+    ""
+  } else if t.starts-with("http://") or t.starts-with("https://") or t.starts-with("mailto:") {
+    t
+  } else {
+    "https://" + t
+  }
+}
+
+#let link-or-text(url, body) = {
+  if is-safe-url(url) {
+    link(url, body)
+  } else {
+    body
+  }
+}
 
 #let breakable-text(s, max-w: content-width) = {
   let parts = str(s).split(" ")
@@ -151,8 +204,10 @@
 
 #let section-heading(title) = {
   block(sticky: true, above: cfg.section_above, below: cfg.rule_below)[
-    #block(below: cfg.rule_above)[#text(size: cfg.heading_size, weight: "bold")[#title]]
-    #line(length: 100%, stroke: 0.45pt + black)
+    #block(below: cfg.rule_above)[
+      #text(size: cfg.heading_size, weight: "bold", fill: accent)[#title]
+    ]
+    #line(length: 100%, stroke: 0.55pt + rule-col)
   ]
 }
 
@@ -161,22 +216,23 @@
   if d == "" {
     left-content
   } else {
+    let styled-date = text(fill: muted, number-type: "lining", number-width: "tabular")[#d]
     context {
-      let dw = measure([#d]).width
+      let dw = measure(styled-date).width
       if dw <= content-width * 0.35 {
         grid(
           columns: (1fr, auto),
           column-gutter: 8pt,
           align: (left, right),
           left-content,
-          box[#d],
+          box(styled-date),
         )
       } else {
         stack(
           dir: ttb,
           spacing: 1.5pt,
           left-content,
-          align(right, breakable-text(d)),
+          align(right, text(fill: muted, number-type: "lining", number-width: "tabular")[#breakable-text(d)]),
         )
       }
     }
@@ -189,10 +245,10 @@
       #list(
         tight: true,
         spacing: cfg.bullet_gap,
-        indent: 0.35em,
-        body-indent: 0.45em,
-        marker: text(size: 0.78em)[•],
-        ..items.map(it => breakable-text(it)),
+        indent: 0.30em,
+        body-indent: 0.48em,
+        marker: text(size: 0.68em, fill: accent)[•],
+        ..items.map(it => breakable-text(smart-quotes(it))),
       )
     ]
   }
@@ -215,34 +271,47 @@
 // --- Header ---
 #if non-empty(data.at("name", default: "")) [
   #block(below: cfg.name_below)[
-    #text(size: cfg.name_size, weight: "bold")[#fit-inline(data.name)]
+    #text(size: cfg.name_size, weight: "bold", fill: accent)[#fit-inline(data.name)]
   ]
 ]
+
+#let contact-sep = text(fill: sep-col)[  ·  ]
+#let email-raw = safe-str(data.at("email", default: ""))
+#let linkedin-raw = safe-str(data.at("linkedin", default: ""))
+#let github-raw = safe-str(data.at("github", default: ""))
+#let website-raw = safe-str(data.at("website", default: ""))
 
 #let contact-line-1-items = (
   if non-empty(data.at("location", default: "")) { breakable-text(safe-str(data.location)) },
   if non-empty(data.at("phone", default: "")) { fit-inline(data.phone) },
-  if non-empty(data.at("email", default: "")) { fit-inline(data.email) },
+  if email-raw != "" {
+    let body = fit-inline(email-raw)
+    if is-safe-url(email-raw) and email-raw.contains("@") {
+      link("mailto:" + email-raw, body)
+    } else {
+      body
+    }
+  },
 ).filter(it => it != none)
 
-#let contact-line-2 = (
-  data.at("linkedin", default: ""),
-  data.at("github", default: ""),
-  data.at("website", default: ""),
-).filter(non-empty).map(s => safe-str(s))
+#let contact-line-2-items = (
+  if linkedin-raw != "" { link-or-text(normalize-url(linkedin-raw), breakable-text(linkedin-raw)) },
+  if github-raw != "" { link-or-text(normalize-url(github-raw), breakable-text(github-raw)) },
+  if website-raw != "" { link-or-text(normalize-url(website-raw), breakable-text(website-raw)) },
+).filter(it => it != none)
 
-#if contact-line-1-items.len() > 0 or contact-line-2.len() > 0 [
+#if contact-line-1-items.len() > 0 or contact-line-2-items.len() > 0 [
   #block(below: cfg.header_below)[
-    #set text(size: cfg.contact_size)
+    #set text(size: cfg.contact_size, fill: muted)
     #set par(leading: cfg.contact_leading, spacing: 2pt)
     #if contact-line-1-items.len() > 0 [
-      #contact-line-1-items.join([  |  ])
+      #contact-line-1-items.join(contact-sep)
     ]
-    #if contact-line-1-items.len() > 0 and contact-line-2.len() > 0 [
+    #if contact-line-1-items.len() > 0 and contact-line-2-items.len() > 0 [
       #linebreak()
     ]
-    #if contact-line-2.len() > 0 [
-      #breakable-text(contact-line-2.join("  |  "))
+    #if contact-line-2-items.len() > 0 [
+      #contact-line-2-items.join(contact-sep)
     ]
   ]
 ]
@@ -251,7 +320,7 @@
 #let profile-text = safe-str(data.at("profile_summary", default: ""))
 #if profile-text != "" [
   #section-heading("Profile")
-  #breakable-text(profile-text)
+  #breakable-text(smart-quotes(profile-text))
 ]
 
 // --- Experience ---
@@ -265,9 +334,9 @@
     let dates = safe-str(exp.at("dates", default: ""))
     let bullets = exp.at("bullets", default: ()).map(b => safe-str(b.at("text", default: ""))).filter(non-empty)
     let left = {
-      strong(breakable-text(role, max-w: content-width * 0.60))
-      if org != "" { [, ]; breakable-text(org, max-w: content-width * 0.60) }
-      if loc != "" { [, ]; breakable-text(loc, max-w: content-width * 0.60) }
+      strong(breakable-text(role, max-w: content-width * 0.62))
+      if org != "" { [, ]; breakable-text(org, max-w: content-width * 0.62) }
+      if loc != "" { [, ]; text(fill: muted)[#breakable-text(loc, max-w: content-width * 0.62)] }
     }
     block(sticky: true, above: if i == 0 { 0pt } else { cfg.entry_gap }, below: 0pt)[#entry-header(left, dates)]
     bullet-list(bullets)
@@ -282,10 +351,12 @@
     let pname = safe-str(proj.at("name", default: ""))
     let tagline = safe-str(proj.at("tagline", default: ""))
     let dates = safe-str(proj.at("dates", default: ""))
+    let purl = safe-str(proj.at("url", default: ""))
     let bullets = proj.at("bullets", default: ()).map(b => safe-str(b.at("text", default: ""))).filter(non-empty)
+    let name-body = strong(breakable-text(pname, max-w: content-width * 0.62))
     let left = {
-      strong(breakable-text(pname, max-w: content-width * 0.60))
-      if tagline != "" { [, ]; breakable-text(tagline, max-w: content-width * 0.60) }
+      if purl != "" { link-or-text(normalize-url(purl), name-body) } else { name-body }
+      if tagline != "" { [, ]; emph(text(fill: muted)[#breakable-text(tagline, max-w: content-width * 0.62)]) }
     }
     block(sticky: true, above: if i == 0 { 0pt } else { cfg.entry_gap }, below: 0pt)[#entry-header(left, dates)]
     bullet-list(bullets)
@@ -303,6 +374,7 @@
     let venue = str(pub.at("venue", default: "")).trim()
     let pdate = str(pub.at("date", default: "")).trim()
     let status = str(pub.at("status", default: "")).trim()
+    let purl = safe-str(pub.at("url", default: ""))
     let venue-parts = (venue, pdate).filter(non-empty)
     let venue-str = if venue-parts.len() > 0 { with-period(venue-parts.join(", ")) } else { "" }
     let status-str = if status != "" { with-period(status) } else { "" }
@@ -313,13 +385,14 @@
       }
       #if title != "" {
         if authors != "" { [ ] }
-        [“]; breakable-text(with-period(title)); [”]
+        let title-body = [“#breakable-text(with-period(title))”]
+        if purl != "" { link-or-text(normalize-url(purl), title-body) } else { title-body }
       }
       #if venue-str != "" {
         [ ]; breakable-text(venue-str)
       }
       #if status-str != "" {
-        [ ]; emph(breakable-text(status-str))
+        [ ]; emph(text(fill: muted)[#breakable-text(status-str)])
       }
     ]
   }
@@ -336,9 +409,9 @@
     let dates = safe-str(ed.at("dates", default: ""))
     let highlights = ed.at("highlights", default: ()).map(h => safe-str(h)).filter(non-empty)
     let left = {
-      strong(breakable-text(degree, max-w: content-width * 0.60))
-      if inst != "" { [, ]; breakable-text(inst, max-w: content-width * 0.60) }
-      if loc != "" { [, ]; breakable-text(loc, max-w: content-width * 0.60) }
+      strong(breakable-text(degree, max-w: content-width * 0.62))
+      if inst != "" { [, ]; breakable-text(inst, max-w: content-width * 0.62) }
+      if loc != "" { [, ]; text(fill: muted)[#breakable-text(loc, max-w: content-width * 0.62)] }
     }
     block(sticky: true, above: if i == 0 { 0pt } else { cfg.entry_gap }, below: 0pt)[#entry-header(left, dates)]
     bullet-list(highlights)
@@ -386,5 +459,5 @@
 #let additional-text = join-additional(data.at("additional", default: ""))
 #if additional-text != "" [
   #section-heading("Additional")
-  #breakable-text(additional-text)
+  #breakable-text(smart-quotes(additional-text))
 ]

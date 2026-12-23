@@ -585,3 +585,515 @@ def test_verifier_catches_wrong_project_slot_count_duplicate_project_and_deleted
         i.category == "structure" and i.severity == "error" and "proj_c" in i.detail
         for i in mismatch_report.issues
     )
+
+
+def test_cover_letter_verifier_catches_staged_tells_norwegian_slop_magnitudes_and_duplicate_signature() -> (
+    None
+):
+    dossier = _sample_dossier()
+    plan = _valid_plan()
+    cv_data = build_render_cv_data(dossier, plan)
+    snapshot = PostingSnapshot(
+        job_id="abc1234567890def",
+        url="https://example.com/jobs/1",
+        title="ML Engineer",
+        company="Fjord Analytics",
+        description="Build reliable maritime forecasting systems in Oslo.",
+        saved_at="2026-01-01T00:00:00+00:00",
+    )
+
+    slop_letter = TailoredCoverLetter(
+        salutation="",
+        paragraphs=(
+            "My rule is that models need baselines, and at Nordic AI Lab I built a PyTorch pipeline underscoring impact.",
+            "Here's the thing: it's not a script, it's a platform, and we ran 120 daily jobs serving millions of users.",
+            "At Fjord Analytics, I would bring the same focus, showcasing fast execution.",
+        ),
+        sign_off="Best regards,\nAda Lovelace",
+    )
+    report = verify_tailored_content(dossier, plan, cv_data, slop_letter, snapshot=snapshot)
+    assert report.passed is False
+    details = [i.detail.lower() for i in report.issues]
+    assert any("staged cover-letter" in d for d in details)
+    assert any("contrast-slop" in d for d in details)
+    assert any("ungrounded magnitude term 'millions'" in d for d in details)
+    assert any("sign_off should contain only" in d for d in details)
+
+    # Norwegian AI slop tells
+    no_slop = TailoredCoverLetter(
+        salutation="",
+        paragraphs=(
+            "Jeg brenner for AI og er resultatorientert i et dynamisk miljø hos Fjord Analytics.",
+            "Systemet gir ikke bare fart, men også umiddelbar verdi.",
+        ),
+        sign_off="Med vennlig hilsen,",
+    )
+    no_report = verify_tailored_content(dossier, plan, cv_data, no_slop, snapshot=snapshot)
+    assert no_report.passed is False
+    no_details = [i.detail.lower() for i in no_report.issues if i.category == "ai_slop"]
+    assert any("brenner for" in d for d in no_details)
+    assert any("resultatorientert" in d for d in no_details)
+    assert any("contrast-slop" in d for d in no_details)
+
+    # Grounded magnitude word present in snapshot is allowed
+    scale_snap = snapshot.model_copy(
+        update={"description": "We handle millions of queries a day across Nordic marketplaces."}
+    )
+    clean_scale_letter = _valid_cover_letter().model_copy(
+        update={
+            "paragraphs": (
+                "Fjord Analytics handles millions of queries across Nordic marketplaces, which connects closely to my latency work at Nordic AI Lab.",
+                *_valid_cover_letter().paragraphs[1:],
+            )
+        }
+    )
+    scale_report = verify_tailored_content(
+        dossier, plan, cv_data, clean_scale_letter, snapshot=scale_snap
+    )
+    assert scale_report.passed is True
+
+    # Magnitude word supported by extra_grounding_text (e.g. case_response) is allowed
+    case_scale_report = verify_tailored_content(
+        dossier,
+        plan,
+        cv_data,
+        clean_scale_letter,
+        snapshot=snapshot,
+        extra_grounding_text="The reference answer discussed millions of queries.",
+    )
+    assert case_scale_report.passed is True
+
+    # Magnitude word supported solely by education highlight, project tagline, or bullet metric is allowed
+    edu_mag_dossier = dossier.model_copy(
+        update={
+            "education": (
+                dossier.education[0].model_copy(
+                    update={
+                        "highlights": (
+                            "Analyzed millions of sensor observations in graduate seminar.",
+                        )
+                    }
+                ),
+            )
+        }
+    )
+    edu_mag_cv = build_render_cv_data(edu_mag_dossier, plan)
+    assert (
+        verify_tailored_content(
+            edu_mag_dossier, plan, edu_mag_cv, clean_scale_letter, snapshot=snapshot
+        ).passed
+        is True
+    )
+
+    proj_mag_dossier = dossier.model_copy(
+        update={
+            "projects": (
+                dossier.projects[0].model_copy(
+                    update={"tagline": "Benchmark harness across millions of prompts"}
+                ),
+            )
+        }
+    )
+    proj_mag_cv = build_render_cv_data(proj_mag_dossier, plan)
+    assert (
+        verify_tailored_content(
+            proj_mag_dossier, plan, proj_mag_cv, clean_scale_letter, snapshot=snapshot
+        ).passed
+        is True
+    )
+
+    metric_mag_dossier = dossier.model_copy(
+        update={
+            "experiences": (
+                dossier.experiences[0].model_copy(
+                    update={
+                        "bullets": (
+                            dossier.experiences[0]
+                            .bullets[0]
+                            .model_copy(
+                                update={"metrics": ("38%", "120", "millions of predictions")}
+                            ),
+                            *dossier.experiences[0].bullets[1:],
+                        )
+                    }
+                ),
+            )
+        }
+    )
+    metric_mag_cv = build_render_cv_data(metric_mag_dossier, plan)
+    assert (
+        verify_tailored_content(
+            metric_mag_dossier, plan, metric_mag_cv, clean_scale_letter, snapshot=snapshot
+        ).passed
+        is True
+    )
+
+
+def test_humanizer_fact_preservation_catches_shared_verb_swaps_singular_magnitudes_reused_numbers_and_sentence_initial_employers() -> (
+    None
+):
+    from job_crawler.models import MatchReport
+    from job_crawler.tailor.verifier import verify_humanizer_fact_preservation
+
+    dossier = _sample_dossier()
+    match_report = MatchReport(overall_fit=85.0, true_gaps=("Rust",))
+    snapshot = PostingSnapshot(
+        job_id="abc1234567890def",
+        url="https://example.com/jobs/1",
+        title="ML Engineer",
+        company="Fjord Analytics",
+        description="Build reliable maritime forecasting systems in Oslo across 2 million events.",
+        saved_at="2026-01-01T00:00:00+00:00",
+    )
+
+    draft = TailoredCoverLetter(
+        salutation="",
+        paragraphs=(
+            "At Nordic AI Lab, I reduced latency by 38%. I reduced costs by 20% while processing 2 million events for Fjord Analytics.",
+            "In FastEval, my Python runner evaluated 500 prompts in under 45s.",
+        ),
+        sign_off="Sincerely,",
+    )
+
+    # 1. Shared-verb metric swap ("reduced latency 38% / reduced costs 20%" -> swapped)
+    shared_verb_swap = draft.model_copy(
+        update={
+            "paragraphs": (
+                "At Nordic AI Lab, I reduced latency by 20%. I reduced costs by 38% while processing 2 million events for Fjord Analytics.",
+                draft.paragraphs[1],
+            )
+        }
+    )
+    issues_swap = verify_humanizer_fact_preservation(
+        draft, shared_verb_swap, dossier, match_report, snapshot=snapshot
+    )
+    assert any(i.category == "numeric_lock" for i in issues_swap)
+
+    # 2. Singular magnitude drop ("2 million events" -> "2 events")
+    singular_mag_drop = draft.model_copy(
+        update={
+            "paragraphs": (
+                draft.paragraphs[0].replace("2 million events", "2 events"),
+                draft.paragraphs[1],
+            )
+        }
+    )
+    issues_mag = verify_humanizer_fact_preservation(
+        draft, singular_mag_drop, dossier, match_report, snapshot=snapshot
+    )
+    assert any(i.category == "numeric_lock" and "million" in i.detail.lower() for i in issues_mag)
+
+    # 3. Reusing an existing number ("38%") in an extra fabricated claim
+    reused_num = draft.model_copy(
+        update={
+            "paragraphs": (
+                draft.paragraphs[0] + " That also improved memory usage by 38%.",
+                draft.paragraphs[1],
+            )
+        }
+    )
+    issues_reuse = verify_humanizer_fact_preservation(
+        draft, reused_num, dossier, match_report, snapshot=snapshot
+    )
+    assert any(
+        i.category == "numeric_lock" and "additional claim" in i.detail.lower()
+        for i in issues_reuse
+    )
+
+    # 4. Sentence-initial unknown employer ALONE (no tool injected)
+    unknown_employer = draft.model_copy(
+        update={
+            "paragraphs": (
+                draft.paragraphs[0],
+                draft.paragraphs[1] + " Acme hired me to lead its engineering team.",
+            )
+        }
+    )
+    issues_emp = verify_humanizer_fact_preservation(
+        draft, unknown_employer, dossier, match_report, snapshot=snapshot
+    )
+    assert any(i.category == "entity_lock" and "acme" in i.detail.lower() for i in issues_emp)
+
+    # 5. Unsupported tool ALONE (no employer injected, lowercase)
+    unknown_tool = draft.model_copy(
+        update={
+            "paragraphs": (
+                draft.paragraphs[0],
+                draft.paragraphs[1] + " I deployed terraform modules for the benchmark.",
+            )
+        }
+    )
+    issues_tool = verify_humanizer_fact_preservation(
+        draft, unknown_tool, dossier, match_report, snapshot=snapshot
+    )
+    assert any(i.category == "entity_lock" and "terraform" in i.detail.lower() for i in issues_tool)
+
+    # 6. Legitimate prose polish preserving all metrics, singular magnitude, and entities passes cleanly
+    clean_polish = draft.model_copy(
+        update={
+            "paragraphs": (
+                "At Nordic AI Lab, I cut latency by 38%. I also lowered costs by 20% while handling 2 million events relevant to Fjord Analytics.",
+                "For FastEval, my Python runner checked 500 prompts in under 45s.",
+            )
+        }
+    )
+    assert (
+        verify_humanizer_fact_preservation(
+            draft, clean_polish, dossier, match_report, snapshot=snapshot
+        )
+        == ()
+    )
+
+    # 7. Swapping metric nouns while keeping distinct verbs ("cut latency 38% / lowered costs 20%" -> swapped nouns)
+    verb_draft = TailoredCoverLetter(
+        salutation="",
+        paragraphs=(
+            "At Nordic AI Lab, I cut latency by 38%. I lowered costs by 20%.",
+            "In FastEval, my runner evaluated 500 prompts in under 45s for Fjord Analytics.",
+        ),
+        sign_off="Sincerely,",
+    )
+    swapped_nouns = verb_draft.model_copy(
+        update={
+            "paragraphs": (
+                "At Nordic AI Lab, I cut costs by 38%. I lowered latency by 20%.",
+                verb_draft.paragraphs[1],
+            )
+        }
+    )
+    assert any(
+        i.category == "numeric_lock"
+        for i in verify_humanizer_fact_preservation(
+            verb_draft, swapped_nouns, dossier, match_report, snapshot=snapshot
+        )
+    )
+    legit_verb_sub = verb_draft.model_copy(
+        update={
+            "paragraphs": (
+                "At Nordic AI Lab, I reduced latency by 38%. I trimmed costs by 20%.",
+                verb_draft.paragraphs[1],
+            )
+        }
+    )
+    assert (
+        verify_humanizer_fact_preservation(
+            verb_draft, legit_verb_sub, dossier, match_report, snapshot=snapshot
+        )
+        == ()
+    )
+
+    # 8. Repeated magnitudes, repeated spelled quantities, and altered spelled magnitude coefficients
+    mag_draft = TailoredCoverLetter(
+        salutation="",
+        paragraphs=(
+            "At Nordic AI Lab, I processed 2 million events and 3 million records over two years for Fjord Analytics.",
+            "My pipeline handled two million events in FastEval.",
+        ),
+        sign_off="Sincerely,",
+    )
+    dropped_second_mag = mag_draft.model_copy(
+        update={
+            "paragraphs": (
+                "At Nordic AI Lab, I processed 2 million events and 3 records over two years for Fjord Analytics.",
+                mag_draft.paragraphs[1],
+            )
+        }
+    )
+    assert any(
+        i.category == "numeric_lock"
+        for i in verify_humanizer_fact_preservation(
+            mag_draft, dropped_second_mag, dossier, match_report, snapshot=snapshot
+        )
+    )
+    repeated_spelled_qty = mag_draft.model_copy(
+        update={
+            "paragraphs": (
+                mag_draft.paragraphs[0],
+                "My pipeline handled two million events in FastEval over two years.",
+            )
+        }
+    )
+    assert any(
+        i.category == "numeric_lock"
+        for i in verify_humanizer_fact_preservation(
+            mag_draft, repeated_spelled_qty, dossier, match_report, snapshot=snapshot
+        )
+    )
+    altered_spelled_coeff = mag_draft.model_copy(
+        update={
+            "paragraphs": (
+                mag_draft.paragraphs[0],
+                "My pipeline handled three million events in FastEval.",
+            )
+        }
+    )
+    assert any(
+        i.category == "numeric_lock"
+        for i in verify_humanizer_fact_preservation(
+            mag_draft, altered_spelled_coeff, dossier, match_report, snapshot=snapshot
+        )
+    )
+
+    # 9. Sentence-initial employer with different verb, ordinary tool (Python), and symbol-bearing languages (C++, C#)
+    no_python_draft = TailoredCoverLetter(
+        salutation="",
+        paragraphs=(
+            "At Nordic AI Lab, I built an inference pipeline that cut latency by 38% for Fjord Analytics.",
+        ),
+        sign_off="Sincerely,",
+    )
+    for snippet, expected_tok in (
+        (" Acme recruited me to lead engineering.", "acme"),
+        (" Python powered the prototype.", "python"),
+        (" C++ powered the prototype.", "c++"),
+        (" C# powered the prototype.", "c#"),
+    ):
+        cand = no_python_draft.model_copy(
+            update={"paragraphs": (no_python_draft.paragraphs[0] + snippet,)}
+        )
+        errs = verify_humanizer_fact_preservation(
+            no_python_draft, cand, dossier, match_report, snapshot=snapshot
+        )
+        assert any(
+            i.category == "entity_lock" and expected_tok in i.detail.lower() for i in errs
+        ), f"Expected entity_lock for {expected_tok!r}, got {errs}"
+
+    # 10. Invented entities or metrics outside body paragraphs (salutation / sign_off) are rejected
+    bad_salutation = draft.model_copy(update={"salutation": "Dear Acme Hiring Team,"})
+    assert any(
+        i.location == "cover_letter.salutation"
+        for i in verify_humanizer_fact_preservation(
+            draft, bad_salutation, dossier, match_report, snapshot=snapshot
+        )
+    )
+    bad_sign_off = draft.model_copy(update={"sign_off": "Sincerely, 99%"})
+    assert any(
+        i.location == "cover_letter.sign_off"
+        for i in verify_humanizer_fact_preservation(
+            draft, bad_sign_off, dossier, match_report, snapshot=snapshot
+        )
+    )
+    plan = _valid_plan()
+    cv_data = build_render_cv_data(dossier, plan)
+    bad_meta_report = verify_tailored_content(
+        dossier, plan, cv_data, bad_sign_off, snapshot=snapshot
+    )
+    assert bad_meta_report.passed is False
+    assert any(
+        i.category == "numeric_lock" and i.location == "cover_letter.sign_off"
+        for i in bad_meta_report.issues
+    )
+
+    # 11. Norwegian Unicode names (Æ, Ø, Å) pass identity preservation cleanly without ASCII truncation false positives
+    no_draft = TailoredCoverLetter(
+        salutation="",
+        paragraphs=(
+            "Jeg jobbet hos Ørsted i Ålesund og Bærum med 120 jobber for Fjord Analytics.",
+        ),
+        sign_off="Med vennlig hilsen,",
+    )
+    no_polish = no_draft.model_copy(
+        update={
+            "paragraphs": (
+                "Hos Ørsted i Ålesund og Bærum kjørte jeg 120 jobber som er relevante for Fjord Analytics.",
+            )
+        }
+    )
+    assert (
+        verify_humanizer_fact_preservation(
+            no_draft, no_polish, dossier, match_report, snapshot=snapshot
+        )
+        == ()
+    )
+
+    # 12. Arbitrary non-list verbs ("slashed"/"decreased") cannot mask swapped metric nouns
+    arb_verb_draft = TailoredCoverLetter(
+        salutation="",
+        paragraphs=(
+            "At Nordic AI Lab, I slashed latency by 38%. I decreased costs by 20% for Fjord Analytics.",
+        ),
+        sign_off="Sincerely,",
+    )
+    arb_verb_swapped = arb_verb_draft.model_copy(
+        update={
+            "paragraphs": (
+                "At Nordic AI Lab, I slashed costs by 38%. I decreased latency by 20% for Fjord Analytics.",
+            )
+        }
+    )
+    assert any(
+        i.category == "numeric_lock"
+        for i in verify_humanizer_fact_preservation(
+            arb_verb_draft, arb_verb_swapped, dossier, match_report, snapshot=snapshot
+        )
+    )
+    arb_verb_legit = arb_verb_draft.model_copy(
+        update={
+            "paragraphs": (
+                "At Nordic AI Lab, I lowered latency by 38%. I cut costs by 20% for Fjord Analytics.",
+            )
+        }
+    )
+    assert (
+        verify_humanizer_fact_preservation(
+            arb_verb_draft, arb_verb_legit, dossier, match_report, snapshot=snapshot
+        )
+        == ()
+    )
+
+    # 13. Magnitude unit noun binding catches shared modifiers ("daily events" -> "daily records") and removed units
+    mod_mag_draft = TailoredCoverLetter(
+        salutation="",
+        paragraphs=("At Nordic AI Lab, I processed two million daily events for Fjord Analytics.",),
+        sign_off="Sincerely,",
+    )
+    changed_unit_shared_mod = mod_mag_draft.model_copy(
+        update={
+            "paragraphs": (
+                "At Nordic AI Lab, I processed two million daily records for Fjord Analytics.",
+            )
+        }
+    )
+    removed_unit = mod_mag_draft.model_copy(
+        update={"paragraphs": ("At Nordic AI Lab, I processed two million for Fjord Analytics.",)}
+    )
+    assert any(
+        i.category == "numeric_lock"
+        for i in verify_humanizer_fact_preservation(
+            mod_mag_draft, changed_unit_shared_mod, dossier, match_report, snapshot=snapshot
+        )
+    )
+    assert any(
+        i.category == "numeric_lock"
+        for i in verify_humanizer_fact_preservation(
+            mod_mag_draft, removed_unit, dossier, match_report, snapshot=snapshot
+        )
+    )
+
+    # 14. Sentence-initial unknown employer caught regardless of irregular verb or intervening adverb
+    for snippet in (
+        " Acme chose me.",
+        " Acme quickly chose me for the team.",
+    ):
+        cand = no_python_draft.model_copy(
+            update={"paragraphs": (no_python_draft.paragraphs[0] + snippet,)}
+        )
+        errs = verify_humanizer_fact_preservation(
+            no_python_draft, cand, dossier, match_report, snapshot=snapshot
+        )
+        assert any(i.category == "entity_lock" and "acme" in i.detail.lower() for i in errs)
+
+    # 15. Mid-sentence C++ and C# identity preservation passes cleanly without extracting stray 'c'
+    cpp_draft = TailoredCoverLetter(
+        salutation="",
+        paragraphs=(
+            "At Nordic AI Lab, I use C++ and C# for low-latency services relevant to Fjord Analytics.",
+        ),
+        sign_off="Sincerely,",
+    )
+    assert (
+        verify_humanizer_fact_preservation(
+            cpp_draft, cpp_draft, dossier, match_report, snapshot=snapshot
+        )
+        == ()
+    )

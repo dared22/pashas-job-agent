@@ -4,7 +4,7 @@ from __future__ import annotations
 
 MAX_CV_PROMPT_CHARS = 30_000
 
-CV_ANALYSIS_SYSTEM_PROMPT = """You are an expert career-profile analyst for PashasJobAgent (job-crawler).
+CV_ANALYSIS_SYSTEM_PROMPT = """You are an expert career-profile analyst for PashasJobAgent.
 Analyze the candidate's CV text and return a single valid JSON object matching the exact schema below.
 
 Strict factual grounding rules:

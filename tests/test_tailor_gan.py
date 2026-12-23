@@ -1266,6 +1266,349 @@ def test_critic_receives_full_posting_and_source_evidence_without_a_passing_exam
     assert '"verdict": "pass"' not in user
 
 
+def test_humanizer_stage_falls_back_to_draft_on_hallucination_metric_swap_or_gap_claim(
+    tmp_path: Path,
+) -> None:
+    dossier = _sample_dossier()
+    snapshot = _sample_snapshot()
+    plan = TailoredCVPlan(
+        profile_summary="ML engineer focused on Python, PyTorch inference pipelines, PostgreSQL, and Docker.",
+        experience_ids=("nordic_ai",),
+        project_ids=("fast_eval",),
+        publication_ids=(),
+        bullet_edits=(),
+        skill_groups=(
+            RenderSkillGroup(category="Languages", items=("Python", "SQL")),
+            RenderSkillGroup(
+                category="ML & Systems", items=("PyTorch", "PostgreSQL", "Docker", "GitHub Actions")
+            ),
+        ),
+    )
+
+    # Case A: Hallucinated metric (99%)
+    bad_hallucinated = TailoredCoverLetter(
+        salutation="",
+        paragraphs=(
+            "At Nordic AI Lab, I built a PyTorch inference pipeline that boosted revenue by 99% across 120 daily batch jobs.",
+        ),
+        sign_off="Sincerely,",
+    )
+    # Case B: Swapping two otherwise dossier-valid metrics (replaces 38% with 45s / drops 38% and adds 4.9/5.0)
+    base_draft = _clean_letter_round2()
+    bad_metric_swap = base_draft.model_copy(
+        update={
+            "paragraphs": (
+                base_draft.paragraphs[0].replace("38%", "45s"),
+                *base_draft.paragraphs[1:],
+            )
+        }
+    )
+    # Case C: Introducing an unsupported true_gap skill ("Rust") without triggering numeric_lock
+    bad_gap_inject = base_draft.model_copy(
+        update={
+            "paragraphs": (
+                base_draft.paragraphs[0],
+                base_draft.paragraphs[1] + " I also wrote Rust services for low-latency serving.",
+                base_draft.paragraphs[2],
+            )
+        }
+    )
+    # Case D: Exchanging two existing metrics already present in the draft between claims (38% <-> 500)
+    bad_metric_exchange = base_draft.model_copy(
+        update={
+            "paragraphs": (
+                base_draft.paragraphs[0].replace("38%", "500"),
+                base_draft.paragraphs[1].replace("500", "38%"),
+                base_draft.paragraphs[2],
+            )
+        }
+    )
+    # Case E: Exchanging two existing metrics inside the same sentence (38% <-> 120)
+    bad_same_sentence_swap = base_draft.model_copy(
+        update={
+            "paragraphs": (
+                base_draft.paragraphs[0].replace("by 38% across 120", "by 120 across 38%"),
+                base_draft.paragraphs[1],
+                base_draft.paragraphs[2],
+            )
+        }
+    )
+    # Case F1: Introducing an unknown sentence-initial employer ALONE
+    bad_unknown_employer = base_draft.model_copy(
+        update={
+            "paragraphs": (
+                base_draft.paragraphs[0],
+                base_draft.paragraphs[1] + " Acme hired me to lead its engineering team.",
+                base_draft.paragraphs[2],
+            )
+        }
+    )
+    # Case F2: Introducing an unknown tool ALONE
+    bad_unknown_tool = base_draft.model_copy(
+        update={
+            "paragraphs": (
+                base_draft.paragraphs[0],
+                base_draft.paragraphs[1] + " I used Terraform to automate the cluster.",
+                base_draft.paragraphs[2],
+            )
+        }
+    )
+    # Case F3: Reusing an existing number ("38%") in an extra fabricated claim
+    bad_reused_number = base_draft.model_copy(
+        update={
+            "paragraphs": (
+                base_draft.paragraphs[0],
+                base_draft.paragraphs[1] + " That also lowered cloud spend by 38%.",
+                base_draft.paragraphs[2],
+            )
+        }
+    )
+
+    passing_critic = AdversarialCritique(
+        human_authenticity=8.8,
+        voice_match=8.7,
+        keyword_naturalness=8.8,
+        claim_plausibility=9.5,
+        specificity=8.8,
+        overall_score=8.9,
+        verdict="pass",
+        summary="Clean draft.",
+    )
+
+    for idx, candidate_polished in enumerate(
+        (
+            bad_hallucinated,
+            bad_metric_swap,
+            bad_gap_inject,
+            bad_metric_exchange,
+            bad_same_sentence_swap,
+            bad_unknown_employer,
+            bad_unknown_tool,
+            bad_reused_number,
+        )
+    ):
+        gen_client = _ScriptedLLMClient(
+            {
+                JobRequirements: [_sample_reqs()],
+                TailoredCVPlan: [plan],
+                TailoredCoverLetter: [base_draft, candidate_polished],
+            }
+        )
+        crit_client = _ScriptedLLMClient(
+            {AdversarialCritique: [passing_critic]}, model="fake-critic"
+        )
+        result = tailor_application_packet(
+            dossier,
+            snapshot,
+            gen_client,
+            output_root=tmp_path / f"packets_{idx}",
+            critic_client=crit_client,
+            max_rounds=1,
+            enable_critic=True,
+            enable_humanizer=True,
+        )
+        letter_text, pages = extract_pdf_text(result.cover_letter_pdf_path)
+        norm = " ".join(letter_text.split())
+        assert pages == 1
+        assert "cut p95 latency by 38% across 120" in norm
+        assert "99%" not in norm
+        assert "Rust" not in norm
+        assert "Acme" not in norm
+        assert "Terraform" not in norm
+        assert "cloud spend" not in norm
+
+    # Case G: Changing a factual small duration (2 -> 3 years) or dropping a singular magnitude ("2 million")
+    scale_snap = snapshot.model_copy(
+        update={
+            "description": snapshot.description
+            + " Our maritime models serve 2 million vessel tracks across 2 years of live telemetry."
+        }
+    )
+    mag_draft = base_draft.model_copy(
+        update={
+            "paragraphs": (
+                base_draft.paragraphs[0]
+                + " Over 2 years of research, I focused on models handling 2 million events.",
+                base_draft.paragraphs[1],
+                base_draft.paragraphs[2],
+            )
+        }
+    )
+    bad_duration_change = mag_draft.model_copy(
+        update={
+            "paragraphs": (
+                mag_draft.paragraphs[0].replace("2 years", "3 years"),
+                mag_draft.paragraphs[1],
+                mag_draft.paragraphs[2],
+            )
+        }
+    )
+    bad_dropped_magnitude = mag_draft.model_copy(
+        update={
+            "paragraphs": (
+                mag_draft.paragraphs[0].replace("2 million events", "2 events"),
+                mag_draft.paragraphs[1],
+                mag_draft.paragraphs[2],
+            )
+        }
+    )
+    for idx, candidate_polished in enumerate((bad_duration_change, bad_dropped_magnitude)):
+        gen_client = _ScriptedLLMClient(
+            {
+                JobRequirements: [_sample_reqs()],
+                TailoredCVPlan: [plan],
+                TailoredCoverLetter: [mag_draft, candidate_polished],
+            }
+        )
+        crit_client = _ScriptedLLMClient(
+            {AdversarialCritique: [passing_critic]}, model="fake-critic"
+        )
+        result = tailor_application_packet(
+            dossier,
+            scale_snap,
+            gen_client,
+            output_root=tmp_path / f"packets_mag_{idx}",
+            critic_client=crit_client,
+            max_rounds=1,
+            enable_critic=True,
+            enable_humanizer=True,
+        )
+        letter_text, pages = extract_pdf_text(result.cover_letter_pdf_path)
+        norm_text = " ".join(letter_text.split())
+        assert pages == 1
+        assert "2 years" in norm_text
+        assert "3 years" not in norm_text
+        assert "2 million" in norm_text
+
+    # Case H: Legitimate prose polish preserving all metrics, context, magnitudes, and entities IS accepted
+    good_polish = mag_draft.model_copy(
+        update={
+            "paragraphs": (
+                mag_draft.paragraphs[0].replace(
+                    "which aligns directly with my recent systems work",
+                    "which connects well with my recent engineering work",
+                ),
+                mag_draft.paragraphs[1],
+                mag_draft.paragraphs[2],
+            )
+        }
+    )
+    gen_good = _ScriptedLLMClient(
+        {
+            JobRequirements: [_sample_reqs()],
+            TailoredCVPlan: [plan],
+            TailoredCoverLetter: [mag_draft, good_polish],
+        }
+    )
+    crit_good = _ScriptedLLMClient({AdversarialCritique: [passing_critic]}, model="fake-critic")
+    res_good = tailor_application_packet(
+        dossier,
+        scale_snap,
+        gen_good,
+        output_root=tmp_path / "packets_good",
+        critic_client=crit_good,
+        max_rounds=1,
+        enable_critic=True,
+        enable_humanizer=True,
+    )
+    good_text, _ = extract_pdf_text(res_good.cover_letter_pdf_path)
+    assert "connects well with my recent engineering work" in " ".join(good_text.split())
+
+    # Case I: --no-critic mode (enable_critic=False) skips Stage 2 humanizer completely
+    gen_no_critic = _ScriptedLLMClient(
+        {
+            JobRequirements: [_sample_reqs()],
+            TailoredCVPlan: [plan],
+            TailoredCoverLetter: [base_draft, bad_unknown_employer],
+        }
+    )
+    res_no_critic = tailor_application_packet(
+        dossier,
+        snapshot,
+        gen_no_critic,
+        output_root=tmp_path / "packets_no_critic",
+        max_rounds=1,
+        enable_critic=False,
+        enable_humanizer=True,
+    )
+    cl_calls = [u for m, _, u in gen_no_critic.calls if m is TailoredCoverLetter]
+    assert len(cl_calls) == 1
+    no_critic_text, _ = extract_pdf_text(res_no_critic.cover_letter_pdf_path)
+    assert "Acme" not in no_critic_text
+
+    # Case J: Critic outage or exhausted revise rounds NEVER publish an unapproved humanized rewrite
+    from job_crawler.llm.client import LLMError
+
+    class _AlwaysFailingCritic:
+        model = "broken-critic"
+        base_url = "https://broken.local/v1"
+
+        def complete_json(self, system: str, user: str, response_model: type[T]) -> T:
+            raise LLMError("critic outage")
+
+    class _FailingFallbackGenClient(_ScriptedLLMClient):
+        def complete_json(self, system: str, user: str, response_model: type[T]) -> T:
+            if response_model is AdversarialCritique:
+                raise LLMError("primary critic fallback also unavailable")
+            return super().complete_json(system, user, response_model)
+
+    gen_outage = _FailingFallbackGenClient(
+        {
+            JobRequirements: [_sample_reqs()],
+            TailoredCVPlan: [plan],
+            TailoredCoverLetter: [mag_draft, good_polish],
+        }
+    )
+    res_outage = tailor_application_packet(
+        dossier,
+        scale_snap,
+        gen_outage,
+        output_root=tmp_path / "packets_critic_outage",
+        critic_client=_AlwaysFailingCritic(),
+        max_rounds=1,
+        enable_critic=True,
+        enable_humanizer=True,
+    )
+    outage_text = " ".join(extract_pdf_text(res_outage.cover_letter_pdf_path)[0].split())
+    assert "which aligns directly with my recent systems work" in outage_text
+    assert "connects well with my recent engineering work" not in outage_text
+
+    revise_critic = AdversarialCritique(
+        human_authenticity=7.5,
+        voice_match=7.8,
+        keyword_naturalness=8.0,
+        claim_plausibility=9.2,
+        specificity=8.0,
+        overall_score=7.7,
+        verdict="revise",
+        summary="Still needs revision.",
+    )
+    gen_exhausted = _ScriptedLLMClient(
+        {
+            JobRequirements: [_sample_reqs()],
+            TailoredCVPlan: [plan, plan],
+            TailoredCoverLetter: [mag_draft, good_polish, mag_draft, good_polish],
+        }
+    )
+    crit_exhausted = _ScriptedLLMClient(
+        {AdversarialCritique: [revise_critic, revise_critic]},
+        model="fake-critic",
+    )
+    res_exhausted = tailor_application_packet(
+        dossier,
+        scale_snap,
+        gen_exhausted,
+        output_root=tmp_path / "packets_revise_exhausted",
+        critic_client=crit_exhausted,
+        max_rounds=2,
+        enable_critic=True,
+        enable_humanizer=True,
+    )
+    exhausted_text = " ".join(extract_pdf_text(res_exhausted.cover_letter_pdf_path)[0].split())
+    assert "which aligns directly with my recent systems work" in exhausted_text
+    assert "connects well with my recent engineering work" not in exhausted_text
+
+
 def _pool_dossier() -> CandidateDossier:
     """Dossier with 2 experiences and a 5-project pool (2 featured frontend/mobile, 3 non-featured ML/data)."""
     base = _sample_dossier()

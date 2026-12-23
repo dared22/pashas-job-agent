@@ -16,6 +16,7 @@ from job_crawler.tailor.generators import (
     generate_cover_letter,
     generate_cv_plan,
     generate_qa_answers,
+    humanize_cover_letter,
 )
 from job_crawler.tailor.matching import (
     RankedProject,
@@ -47,6 +48,7 @@ __all__ = [
     "generate_cover_letter",
     "generate_cv_plan",
     "generate_qa_answers",
+    "humanize_cover_letter",
     "match_dossier_to_requirements",
     "panel_verdict",
     "rank_projects_for_job",

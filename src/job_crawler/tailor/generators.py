@@ -19,6 +19,7 @@ from job_crawler.documents.models import (
     RenderPublication,
     RenderSkillGroup,
 )
+from job_crawler.documents.renderer import sanitize_cover_letter_sign_off
 from job_crawler.models import (
     JobRequirements,
     LLMClient,
@@ -27,6 +28,7 @@ from job_crawler.models import (
     QAAnswer,
     TailoredCoverLetter,
     TailoredCVPlan,
+    VerificationIssue,
 )
 from job_crawler.models.dossier import CandidateDossier
 from job_crawler.tailor.matching import (
@@ -55,6 +57,82 @@ _LETTER_SYSTEM_PROMPT = (
     "Write 180–240 words across 4–5 short paragraphs (<75 words each, distinct purpose, separate JSON array elements, varied openings/rhythm) for an intelligent non-specialist colleague. Use at most one memorable result with scope. Avoid CV recaps, tool lists, shorthand, slogans, aphorisms, inflated praise, metaphors, artificial contrasts, self-conscious hooks, lifted ad phrases, clipped asides, invented causality, or claims about 'every'/'each' output without evidence. On revision, edit only sentences that need it and remove repetition.\n"
     "Use only documented facts; preserve team vs individual credit and publication status; never import voice-sample addressees/stale facts, infer work from membership/titles, or invent motives, anecdotes, dates, or availability. Name the company naturally. State confirmed application preferences in one simple sentence near the end if provided; omit unspecified details silently. Close in a full sentence; the renderer adds the candidate's name—never sign it yourself or put a closing in the body. Return only JSON with salutation, paragraphs (array of strings), and sign_off."
 )
+
+_MAX_DESCRIPTION_CHARS = 10_000
+
+_NORWEGIAN_LANGS = frozenset({"nb", "no", "nn"})
+_NORWEGIAN_SAMPLE_RE = re.compile(
+    r"\b(?:jeg|og|som|hos|med|til|fra|på|å|en|et|forrige|søknaden|virksomheten|maskinlæring)\b|[æøåÆØÅ]",
+    re.IGNORECASE,
+)
+
+_HUMANIZER_SYSTEM_PROMPT = """\
+You are a meticulous human copy-editor applying anti-AI-slop principles (human-writer, unslop, humanizer) to polish a draft cover letter so it reads unmistakably like the author of `<voice_samples>` — never like an LLM.
+
+HARD FACT-LOCK (non-negotiable):
+- Do NOT invent or alter ANY number, percentage, metric, date, employer, project, publication, tool, scale figure, or company detail.
+- Every factual claim in your edited output MUST already be present in the Draft or explicitly supported by the Target Posting context.
+- Preserve the candidate's verified technical terms and the employer's matched keywords naturally.
+- Never copy company names from `<voice_samples>` into the letter (those samples are STYLE-ONLY references from past applications).
+- Keep `sign_off` as ONLY the closing phrase (e.g. `"Sincerely,"`, `"Best regards,"`, or `"Med vennlig hilsen,"`) with NO candidate name attached.
+
+DE-SLOPPING & HUMANIZING CHECKLIST (fix every instance you find):
+1. Kill staging instead of stating:
+   - Remove contrast frames ("not just X, but Y", "it's not X, it's Y", "X rather than Y" when staged, "This does not mean X. It means Y.", Norwegian "ikke bare X, men også Y"). State the concrete point directly.
+   - Remove aphorisms and thesis-statement openers ("My rule is...", "Making X defensible is...", "At its core...", "What really matters...", "The real challenge is...", "Here's the thing"). Start paragraphs with concrete facts, roles, or projects.
+   - Remove moralizing one-line closers that explain what an example already showed ("This shows the importance of...", "Ultimately, ...", "Overall, ...").
+2. Enforce the author's exact punctuation & rhythm DNA from `<voice_samples>`:
+   - ZERO em-dashes (—), ZERO en-dashes (–) in prose, ZERO double hyphens (--), ZERO semicolons (;), and ZERO rhetorical mid-sentence colons (:). Use plain periods and commas.
+   - Avoid contractions in formal English ("I am", "I have", "I would") unless matching an explicitly casual sample.
+   - Vary sentence length naturally (burstiness): break dense 30+ word jargon chains into cleaner ~18–22 word sentences paired with occasional crisp 8–14 word reflective sentences.
+   - Never start 3 consecutive sentences with the same word ("I ...", "Jeg ...").
+3. Strip inflation, shallow tails, and AI vocabulary:
+   - Cut bolted-on participial tails (", highlighting...", ", underscoring...", ", showcasing...", ", fostering...", ", ensuring...", ", reflecting...", ", demonstrating...").
+   - Replace fancy "is/has" substitutes ("serves as", "stands as", "boasts", "features") with "is", "has", or concrete verbs.
+   - Replace stock AI words (delve, pivotal, leverage, utilize, landscape, tapestry, meticulous, intricate, vibrant, cutting-edge, spearheaded, orchestrated, synergies, results-driven, testament; Norwegian: brenner for, lidenskap for, resultatorientert, dynamisk miljø, umiddelbar verdi, fremragende resultater, ideell kandidat, med stor entusiasme) with plain human wording.
+   - Break forced groups of three (tricolons) unless three distinct real items are genuinely needed.
+4. Calibrate Nordic/European understated warmth:
+   - Replace pushy US sales closers ("which model I could own first", "bring immediate impact") with Pavel's calm, warm, direct closing style shown in `<voice_samples>`.
+   - Target ~300–400 words across 4–5 clean paragraphs.
+
+Return ONLY a single valid JSON object matching the requested schema.
+"""
+
+
+def _is_norwegian_text(text: str) -> bool:
+    return bool(_NORWEGIAN_SAMPLE_RE.search(text))
+
+
+def _select_language_voice_samples(
+    voice_samples: Sequence[str],
+    posting_language: str,
+) -> list[str]:
+    """Prefer voice samples matching the posting language, falling back to all samples."""
+    cleaned = [s.strip() for s in voice_samples if s and s.strip()]
+    if not cleaned:
+        return []
+    is_no = posting_language.strip().casefold() in _NORWEGIAN_LANGS
+    matched = [s for s in cleaned if _is_norwegian_text(s) == is_no]
+    return matched if matched else cleaned
+
+
+def _format_voice_samples_block(voice_samples: Sequence[str], posting_language: str) -> str:
+    selected = _select_language_voice_samples(voice_samples, posting_language)
+    if not selected:
+        return ""
+    lines = [
+        '<voice_samples note="STYLE-ONLY excerpts from the candidate\'s past accepted letters. Mirror their sentence length, calm tone, directness, and plain punctuation. NEVER copy old company names from these excerpts.">'
+    ]
+    for idx, sample in enumerate(selected, start=1):
+        lines.append(f"[Sample {idx}]\n{sample}")
+    lines.append("</voice_samples>")
+    return "\n\n".join(lines)
+
+
+def _sanitize_sign_off(sign_off: str, candidate_name: str) -> str:
+    """Strip any trailing candidate name (standalone, inline, or punctuated) from sign_off."""
+    return sanitize_cover_letter_sign_off(sign_off, candidate_name, default_if_empty="Sincerely,")
+
 
 _QA_SYSTEM_PROMPT = (
     "You answer job application screening questions concisely and truthfully using ONLY the candidate dossier.\n"
@@ -334,6 +412,7 @@ def build_render_cv_data(
             venue=p.venue,
             date=p.date,
             status=p.status,
+            url=p.url,
         )
         for p in sel_pubs
     )
@@ -377,6 +456,7 @@ def build_render_cv_data(
         RenderProject(
             name=p.name,
             tagline=p.tagline,
+            url=p.url,
             dates=_format_dates(p.start_date, p.end_date),
             bullets=tuple(
                 RenderBullet(id=b.id, text=edit_map.get(b.id, b.text), priority=b.priority)
@@ -475,6 +555,66 @@ def _build_top_evidence_matches(
     ]
 
 
+def _build_humanizer_user_prompt(
+    dossier: CandidateDossier,
+    snapshot: PostingSnapshot,
+    reqs: JobRequirements,
+    draft: TailoredCoverLetter,
+    *,
+    feedback: str = "",
+    verifier_issues: Sequence[VerificationIssue] = (),
+    true_gaps: Sequence[str] = (),
+) -> str:
+    is_no = reqs.posting_language.strip().casefold() in _NORWEGIAN_LANGS
+    parts: list[str] = []
+    voice_block = _format_voice_samples_block(dossier.style.voice_samples, reqs.posting_language)
+    if voice_block:
+        parts.append(voice_block)
+
+    context = {
+        "candidate_name": dossier.identity.name,
+        "target_company": snapshot.company,
+        "target_role": snapshot.title,
+        "posting_language": reqs.posting_language,
+        "banned_phrases": list(dossier.style.banned_phrases),
+        "true_gaps_do_not_claim": list(true_gaps),
+        "company_specifics": list(reqs.company_specifics),
+        "posting_description_excerpt": snapshot.description[:_MAX_DESCRIPTION_CHARS],
+    }
+    parts.append(
+        "Target Context (fact-check reference only):\n"
+        + json.dumps(context, ensure_ascii=False, indent=2)
+    )
+    parts.append(
+        "Draft Cover Letter to Humanize:\n"
+        + json.dumps(draft.model_dump(mode="json"), ensure_ascii=False, indent=2)
+    )
+
+    issue_lines = [
+        f"- [{issue.category}/{issue.severity}] {issue.location}: {issue.detail}"
+        for issue in verifier_issues
+        if issue.location.startswith("cover_letter")
+    ]
+    if issue_lines:
+        parts.append(
+            "DETERMINISTIC LINTER FINDINGS ON DRAFT (fix every single one while preserving verified facts):\n"
+            + "\n".join(issue_lines)
+        )
+    if feedback.strip():
+        parts.append("ADDITIONAL REVISION FEEDBACK:\n" + feedback.strip())
+
+    schema_hint = {
+        "salutation": draft.salutation,
+        "paragraphs": ["polished paragraph 1", "polished paragraph 2", "..."],
+        "sign_off": "Med vennlig hilsen," if is_no else "Sincerely,",
+    }
+    parts.append(
+        "Return a JSON object matching this schema:\n"
+        + json.dumps(schema_hint, ensure_ascii=False, indent=2)
+    )
+    return "\n\n".join(parts)
+
+
 def generate_cover_letter(
     dossier: CandidateDossier,
     snapshot: PostingSnapshot,
@@ -484,6 +624,7 @@ def generate_cover_letter(
     *,
     feedback: str = "",
     cv_data: RenderCVData | None = None,
+    current_date: str = "",
 ) -> TailoredCoverLetter:
     """Generate a grounded, voice-matched TailoredCoverLetter."""
     ev = _dossier_evidence(dossier)
@@ -494,7 +635,15 @@ def generate_cover_letter(
         "additional": list(dossier.additional),
         "confirmed_preferences": ev["confirmed_preferences"],
         "experiences": ev["experience"],
-        "projects": ev["projects"],
+        "projects": [
+            {
+                "name": project.name,
+                "tagline": project.tagline,
+                "dates": f"{project.start_date} - {project.end_date}".strip(" -"),
+                "bullets": [bullet.text for bullet in project.bullets],
+            }
+            for project in dossier.projects
+        ],
         "publications": ev["publications"],
         "education": ev["education"],
         "verified_skills": list(dossier.all_skills()),
@@ -511,6 +660,7 @@ def generate_cover_letter(
         "title": snapshot.title,
         "company": snapshot.company,
         "location": snapshot.location,
+        "current_date": current_date or datetime.now(timezone.utc).strftime("%B %d, %Y"),
         "posting_language": reqs.posting_language,
         "role_themes": list(reqs.role_themes),
         "company_specifics": list(reqs.company_specifics),
@@ -551,16 +701,62 @@ def generate_cover_letter(
     )
     if not (name := dossier.identity.name.strip()):
         return letter
-    sig_re = re.compile(r"(?:^|(?<=\s)|(?<=,))" + re.escape(name) + r"\s*$", re.IGNORECASE)
     paragraphs = list(letter.paragraphs)
     while paragraphs and paragraphs[-1].strip().casefold() == name.casefold():
         paragraphs.pop()
     return letter.model_copy(
         update={
             "paragraphs": tuple(paragraphs),
-            "sign_off": sig_re.sub("", letter.sign_off).strip(),
+            "sign_off": sanitize_cover_letter_sign_off(letter.sign_off, name),
         }
     )
+
+
+def humanize_cover_letter(
+    dossier: CandidateDossier,
+    snapshot: PostingSnapshot,
+    reqs: JobRequirements,
+    draft: TailoredCoverLetter,
+    llm_client: LLMClient,
+    *,
+    feedback: str = "",
+    verifier_issues: Sequence[VerificationIssue] = (),
+    true_gaps: Sequence[str] = (),
+) -> TailoredCoverLetter:
+    """Optional Stage 2: Fact-locked humanizer / unslop copy-editor pass matching the candidate's real voice.
+
+    Freezes salutation and sanitized sign_off from the verified Stage 1 draft so Stage 2 can
+    never inject unverified names or metrics outside the body paragraphs.
+    """
+    raw = llm_client.complete_json(
+        _HUMANIZER_SYSTEM_PROMPT,
+        _build_humanizer_user_prompt(
+            dossier,
+            snapshot,
+            reqs,
+            draft,
+            feedback=feedback,
+            verifier_issues=verifier_issues,
+            true_gaps=true_gaps,
+        ),
+        TailoredCoverLetter,
+    )
+    frozen_sign_off = _sanitize_sign_off(draft.sign_off, dossier.identity.name)
+    return raw.model_copy(
+        update={
+            "salutation": draft.salutation,
+            "sign_off": frozen_sign_off,
+        }
+    )
+
+
+def _format_subject_line(role: str, posting_language: str) -> str:
+    cleaned = role.strip()
+    if not cleaned:
+        return ""
+    if posting_language.strip().casefold() in _NORWEGIAN_LANGS:
+        return f"Søknad på stilling som {cleaned}"
+    return f"Application for {cleaned}"
 
 
 def build_render_cover_letter_data(
@@ -569,23 +765,26 @@ def build_render_cover_letter_data(
     letter: TailoredCoverLetter,
     *,
     date_str: str = "",
+    posting_language: str = "en",
 ) -> RenderCoverLetterData:
-    """Assemble RenderCoverLetterData with identity and recipient facts injected deterministically."""
-    ident = dossier.identity
+    """Assemble RenderCoverLetterData with identity, recipient, subject line, and sanitized sign-off."""
+    resolved_date = date_str.strip() or datetime.now(timezone.utc).strftime("%B %d, %Y")
+    sanitized_sign_off = _sanitize_sign_off(letter.sign_off, dossier.identity.name)
     return RenderCoverLetterData(
-        name=ident.name,
-        location=ident.location,
-        phone=ident.phone,
-        email=ident.email,
-        linkedin=ident.linkedin,
-        github=ident.github,
-        date_str=date_str.strip() or datetime.now(timezone.utc).strftime("%B %d, %Y"),
+        name=dossier.identity.name,
+        location=dossier.identity.location,
+        phone=dossier.identity.phone,
+        email=dossier.identity.email,
+        linkedin=dossier.identity.linkedin,
+        github=dossier.identity.github,
+        date_str=resolved_date,
         recipient_company=snapshot.company,
         recipient_role=snapshot.title,
+        subject_line=_format_subject_line(snapshot.title, posting_language),
         salutation=letter.salutation,
         paragraphs=letter.paragraphs,
-        sign_off=letter.sign_off,
-        signature_name=ident.name,
+        sign_off=sanitized_sign_off,
+        signature_name=dossier.identity.name,
     )
 
 

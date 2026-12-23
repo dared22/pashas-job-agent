@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -20,8 +21,11 @@ from job_crawler.models import (
     AdversarialCritique,
     ApplicationPacketResult,
     DocumentReview,
+    JobRequirements,
     LLMClient,
+    MatchReport,
     PostingSnapshot,
+    TailoredCoverLetter,
     TailoredCVPlan,
     TailorRoundRecord,
     VerificationReport,
@@ -40,6 +44,7 @@ from job_crawler.tailor.generators import (
     generate_cover_letter,
     generate_cv_plan,
     generate_qa_answers,
+    humanize_cover_letter,
 )
 from job_crawler.tailor.matching import (
     extract_job_requirements,
@@ -51,7 +56,7 @@ from job_crawler.tailor.packet import (
     safe_filename_segment as safe_filename_segment,
     write_application_packet,
 )
-from job_crawler.tailor.verifier import verify_tailored_content
+from job_crawler.tailor.verifier import verify_humanizer_fact_preservation, verify_tailored_content
 from job_crawler.tracker.store import ApplicationStore
 
 
@@ -203,6 +208,46 @@ def _validate_tailor_args(
         raise ValueError("A custom target requires a review panel and a score from 8.5 to 10.")
 
 
+def _polish_cover_letter(
+    dossier: CandidateDossier,
+    snapshot: PostingSnapshot,
+    requirements: JobRequirements,
+    match_report: MatchReport,
+    writer: LLMClient,
+    draft: TailoredCoverLetter,
+    verify: Callable[[TailoredCoverLetter], VerificationReport],
+    *,
+    feedback: str,
+) -> TailoredCoverLetter:
+    draft_issues = tuple(
+        issue for issue in verify(draft).issues if issue.location.startswith("cover_letter")
+    )
+    try:
+        polished = humanize_cover_letter(
+            dossier,
+            snapshot,
+            requirements,
+            draft,
+            writer,
+            feedback=feedback,
+            verifier_issues=draft_issues,
+            true_gaps=match_report.true_gaps,
+        )
+    except LLMError:
+        return draft
+
+    draft_errors = sum(issue.severity == "error" for issue in draft_issues)
+    polished_errors = sum(
+        issue.severity == "error" and issue.location.startswith("cover_letter")
+        for issue in verify(polished).issues
+    )
+    if polished_errors > draft_errors or verify_humanizer_fact_preservation(
+        draft, polished, dossier, match_report, snapshot=snapshot
+    ):
+        return draft
+    return polished
+
+
 def tailor_application_packet(
     dossier: CandidateDossier,
     snapshot: PostingSnapshot,
@@ -213,6 +258,7 @@ def tailor_application_packet(
     tracker_store: ApplicationStore | None = None,
     max_rounds: int = 3,
     enable_critic: bool = True,
+    enable_humanizer: bool = False,
     review_notes: str = "",
     reviewers: tuple[LLMClient, ...] = (),
     letter_client: LLMClient | None = None,
@@ -248,6 +294,8 @@ def tailor_application_packet(
         else ""
     )
     cv_fb, letter_fb, plan, letter = "", "", None, None
+    draft_letter: TailoredCoverLetter | None = None
+    writer = letter_client or llm_client
 
     with tempfile.TemporaryDirectory(prefix="tailor_gan_") as tmp_name:
         tmp_dir = Path(tmp_name)
@@ -264,25 +312,54 @@ def tailor_application_packet(
                     dossier, snapshot, reqs, match_report, llm_client, feedback=cv_notes + cv_fb
                 )
             cv_data = build_render_cv_data(dossier, plan, fallback_project_ids=fallback_pids)
+
+            def verify_letter(
+                candidate: TailoredCoverLetter,
+                current_plan: TailoredCVPlan = plan,
+                current_cv: RenderCVData = cv_data,
+            ) -> VerificationReport:
+                return verify_tailored_content(
+                    dossier,
+                    current_plan,
+                    current_cv,
+                    candidate,
+                    snapshot=snapshot,
+                    extra_grounding_text=case_response,
+                )
+
             if letter is None or letter_fb:
                 if letter is not None:
                     letter_fb += (
                         "\nPrior letter to revise (retain unaffected text):\n"
                         + letter.model_dump_json()
                     )
-                letter = generate_cover_letter(
+                feedback = letter_notes + case_ctx + letter_fb
+                draft_letter = generate_cover_letter(
                     dossier,
                     snapshot,
                     reqs,
                     match_report,
-                    letter_client or llm_client,
-                    feedback=letter_notes + case_ctx + letter_fb,
+                    writer,
+                    feedback=feedback,
                     cv_data=cv_data,
+                    current_date=date_str,
                 )
+                letter = draft_letter
+                if enable_humanizer and enable_critic:
+                    letter = _polish_cover_letter(
+                        dossier,
+                        snapshot,
+                        reqs,
+                        match_report,
+                        writer,
+                        draft_letter,
+                        verify_letter,
+                        feedback=feedback,
+                    )
             letter_data = build_render_cover_letter_data(
-                dossier, snapshot, letter, date_str=date_str
+                dossier, snapshot, letter, date_str=date_str, posting_language=reqs.posting_language
             )
-            ver = verify_tailored_content(dossier, plan, cv_data, letter, snapshot=snapshot)
+            ver = verify_letter(letter)
 
             r_cv_pdf, r_cl_pdf = (
                 tmp_dir / f"round_{rnum}_cv.pdf",
@@ -368,9 +445,41 @@ def tailor_application_packet(
             )
             rounds.append(rec)
             if ver.passed:
-                cand = _RoundCandidate(rec, plan, r_cv_pdf.read_bytes(), r_cl_pdf.read_bytes())
-                if best is None or _candidate_rank(rec) > _candidate_rank(best.round_record):
-                    best = cand
+                publish_path: Path | None = r_cl_pdf
+                publish_record = rec
+                if (
+                    draft_letter is not None
+                    and letter is not draft_letter
+                    and (crit is None or crit.verdict != "pass")
+                ):
+                    publish_path = None
+                    draft_verification = verify_letter(draft_letter)
+                    if draft_verification.passed:
+                        draft_data = build_render_cover_letter_data(
+                            dossier,
+                            snapshot,
+                            draft_letter,
+                            date_str=date_str,
+                            posting_language=reqs.posting_language,
+                        )
+                        draft_path = tmp_dir / f"round_{rnum}_draft_cover_letter.pdf"
+                        try:
+                            render_cover_letter_pdf(draft_data, draft_path, max_pages=1)
+                        except DocumentRenderError:
+                            pass
+                        else:
+                            publish_path = draft_path
+                            publish_record = rec.model_copy(
+                                update={"verification": draft_verification}
+                            )
+
+                if publish_path is not None and (
+                    best is None
+                    or _candidate_rank(publish_record) > _candidate_rank(best.round_record)
+                ):
+                    best = _RoundCandidate(
+                        publish_record, plan, r_cv_pdf.read_bytes(), publish_path.read_bytes()
+                    )
 
             if (
                 ver.passed

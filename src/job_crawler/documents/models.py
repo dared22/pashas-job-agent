@@ -41,6 +41,7 @@ class RenderPublication(_FrozenModel):
     venue: str = ""
     date: str = ""
     status: str = ""
+    url: str = ""
 
 
 class RenderEducation(_FrozenModel):
@@ -56,6 +57,7 @@ class RenderProject(_FrozenModel):
     tagline: str = ""
     dates: str = ""
     bullets: tuple[RenderBullet, ...] = ()
+    url: str = ""
 
 
 class RenderSkillGroup(_FrozenModel):
@@ -78,7 +80,8 @@ class RenderCoverLetterData(_ContactFields):
     date_str: str = ""
     recipient_company: str = ""
     recipient_role: str = ""
-    salutation: str = "Dear Hiring Team,"
+    subject_line: str = ""
+    salutation: str = ""
     paragraphs: tuple[str, ...] = ()
     sign_off: str = "Sincerely,"
     signature_name: str = ""

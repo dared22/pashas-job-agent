@@ -19,6 +19,8 @@ _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 DEFAULT_CV_TEMPLATE = _TEMPLATES_DIR / "academic_quant_cv.typ"
 DEFAULT_COVER_LETTER_TEMPLATE = _TEMPLATES_DIR / "clean_cover_letter.typ"
 _A4_HEIGHT_PT, _PT_PER_IN, _TARGET_FILL_MIN, _TARGET_FILL_MAX = 841.88976378, 72.0, 0.88, 0.96
+_MM_PER_IN = 25.4
+_CL_TARGET_FILL_MIN, _CL_TARGET_FILL_MAX = 0.72, 0.90
 _SVG_TRANSFORM_RE = re.compile(r"(translate|scale|matrix|rotate)\(([^)]+)\)")
 _SVG_NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 _SVG_PATH_TOKEN_RE = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
@@ -66,6 +68,99 @@ _CV_LAYOUT_PROFILES: tuple[_CVLayoutProfile, ...] = (
     _CVLayoutProfile("compact_9", 8.4, 0.42, 5.0, 3.0, 1.5, 0.38, 0.48, 2),
 )
 _DEFAULT_PROFILE_INDEX = 5
+
+
+class _CoverLetterLayoutProfile(NamedTuple):
+    """Continuous typographic parameter set for rendering the Rystad-inspired cover letter."""
+
+    name: str
+    font_size_pt: float
+    leading_em: float
+    par_spacing_em: float
+    block_gap_pt: float
+    margin_y_mm: float
+    margin_x_mm: float
+    compact_level: int
+
+    @property
+    def margin_y_in(self) -> float:
+        return self.margin_y_mm / _MM_PER_IN
+
+    def to_sys_inputs(self, data_json: str) -> dict[str, str]:
+        return {
+            "data": data_json,
+            "compact_level": str(self.compact_level),
+            "font_size_pt": f"{self.font_size_pt:g}",
+            "leading_em": f"{self.leading_em:g}",
+            "par_spacing_em": f"{self.par_spacing_em:g}",
+            "block_gap_pt": f"{self.block_gap_pt:g}",
+            "margin_y_mm": f"{self.margin_y_mm:g}",
+            "margin_x_mm": f"{self.margin_x_mm:g}",
+        }
+
+
+# Strictly monotonic spectrum from Rystad flagship spacious (index 0) to tightest readable (index 10).
+_COVER_LETTER_LAYOUT_PROFILES: tuple[_CoverLetterLayoutProfile, ...] = (
+    _CoverLetterLayoutProfile("spacious_2", 11.2, 0.72, 1.15, 13.0, 26.0, 25.0, 0),
+    _CoverLetterLayoutProfile("spacious_1", 11.0, 0.69, 1.10, 12.0, 25.0, 24.5, 0),
+    _CoverLetterLayoutProfile("balanced", 10.8, 0.66, 1.05, 11.0, 24.0, 24.0, 0),
+    _CoverLetterLayoutProfile("compact_1", 10.5, 0.62, 0.98, 10.2, 22.0, 22.5, 1),
+    _CoverLetterLayoutProfile("compact_2", 10.2, 0.59, 0.92, 9.6, 20.0, 21.0, 1),
+    _CoverLetterLayoutProfile("compact_3", 9.9, 0.56, 0.86, 9.0, 18.0, 19.5, 1),
+    _CoverLetterLayoutProfile("compact_4", 9.6, 0.54, 0.80, 8.4, 16.5, 18.5, 1),
+    _CoverLetterLayoutProfile("compact_5", 9.4, 0.52, 0.76, 7.8, 15.0, 17.5, 2),
+    _CoverLetterLayoutProfile("compact_6", 9.2, 0.50, 0.72, 7.2, 14.0, 16.5, 2),
+    _CoverLetterLayoutProfile("compact_7", 9.0, 0.48, 0.68, 6.8, 13.0, 15.5, 2),
+    _CoverLetterLayoutProfile("compact_8", 8.8, 0.46, 0.64, 6.4, 12.0, 15.0, 2),
+)
+_DEFAULT_CL_PROFILE_INDEX = 2
+
+
+def sanitize_cover_letter_sign_off(
+    sign_off: str,
+    *names: str,
+    default_if_empty: str | None = None,
+) -> str:
+    """Strip duplicate candidate names from sign_off (standalone lines, inline tails, or punctuated)."""
+    raw = (sign_off or "").strip()
+    if not raw:
+        return default_if_empty if default_if_empty is not None else ""
+
+    clean_names = [n.strip() for n in names if n and n.strip()]
+    if not clean_names:
+        return raw
+
+    def _norm(val: str) -> str:
+        return re.sub(r"[\s,.;:!?]+", " ", val.strip()).strip().casefold()
+
+    name_norms = {_norm(n) for n in clean_names if _norm(n)}
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    while lines and _norm(lines[-1]) in name_norms:
+        lines.pop()
+
+    if lines:
+        last = lines[-1]
+        for name in clean_names:
+            inline_re = re.compile(
+                rf"(?:,\s*|\s+){re.escape(name)}[\s,.;:!?]*$",
+                re.IGNORECASE,
+            )
+            if inline_re.search(last):
+                stripped = inline_re.sub("", last).strip().rstrip(".;:!")
+                if stripped:
+                    last = stripped if stripped.endswith(",") else f"{stripped},"
+                else:
+                    last = ""
+                break
+        if last:
+            lines[-1] = last
+        else:
+            lines.pop()
+
+    cleaned = "\n".join(lines).strip()
+    if not cleaned:
+        return default_if_empty if default_if_empty is not None else ""
+    return cleaned
 
 
 class DocumentRenderError(RuntimeError):
@@ -379,17 +474,20 @@ def _finalize(
     )
 
 
-def render_cv_pdf(
-    data: RenderCVData,
+def _render_fitted_pdf(
+    data: RenderCVData | RenderCoverLetterData,
     output_pdf_path: Path,
     *,
-    max_pages: int = 1,
-    template_path: Path | None = None,
+    max_pages: int,
+    template_path: Path | None,
+    default_template: Path,
+    profiles: tuple[_CVLayoutProfile | _CoverLetterLayoutProfile, ...],
+    default_profile_index: int,
+    fill_band: tuple[float, float],
 ) -> RenderResult:
-    """Compile RenderCVData into an atomic PDF with monotonic binary-search typographic auto-fitting."""
-    template, compiler = _prepare_compiler(template_path, DEFAULT_CV_TEMPLATE, max_pages)
+    template, compiler = _prepare_compiler(template_path, default_template, max_pages)
     data_json = json.dumps(data.model_dump(mode="json"), ensure_ascii=False)
-    profiles = _CV_LAYOUT_PROFILES
+    fill_min, fill_max = fill_band
     probe_cache: dict[int, tuple[int, float | None]] = {}
 
     def _probe(idx: int) -> tuple[int, float | None]:
@@ -420,24 +518,25 @@ def render_cv_pdf(
         if (
             first_fit is not None
             and (sel_fill := _probe(first_fit)[1]) is not None
-            and sel_fill > _TARGET_FILL_MAX
+            and sel_fill > fill_max
         ):
-            pen = lambda r: max(0.0, _TARGET_FILL_MIN - r, r - _TARGET_FILL_MAX)  # noqa: E731
             for cand_idx in range(first_fit + 1, min(first_fit + 3, len(profiles))):
                 cand_pages, cand_fill = _probe(cand_idx)
                 if cand_pages > 1 or cand_fill is None:
                     continue
-                if _TARGET_FILL_MIN <= cand_fill <= _TARGET_FILL_MAX:
+                if fill_min <= cand_fill <= fill_max:
                     selected_idx = cand_idx
                     break
-                if pen(cand_fill) < pen(sel_fill):
+                penalty = max(0.0, fill_min - cand_fill, cand_fill - fill_max)
+                selected_penalty = max(0.0, fill_min - sel_fill, sel_fill - fill_max)
+                if penalty < selected_penalty:
                     selected_idx, sel_fill = cand_idx, cand_fill
-                if cand_fill < _TARGET_FILL_MIN:
+                if cand_fill < fill_min:
                     break
-    elif _probe(_DEFAULT_PROFILE_INDEX)[0] <= max_pages:
-        selected_idx = _DEFAULT_PROFILE_INDEX
+    elif _probe(default_profile_index)[0] <= max_pages:
+        selected_idx = default_profile_index
     else:
-        fit = _first_fit(_DEFAULT_PROFILE_INDEX + 1, len(profiles) - 1)
+        fit = _first_fit(default_profile_index + 1, len(profiles) - 1)
         selected_idx = fit if fit is not None else len(profiles) - 1
 
     while True:
@@ -453,7 +552,7 @@ def render_cv_pdf(
         [
             f"typographic_fit:{profile.name}(font={profile.font_size_pt:g}pt,leading={profile.leading_em:g}em)"
         ]
-        if selected_idx > _DEFAULT_PROFILE_INDEX
+        if selected_idx > default_profile_index
         else []
     )
     return _finalize(
@@ -468,6 +567,26 @@ def render_cv_pdf(
     )
 
 
+def render_cv_pdf(
+    data: RenderCVData,
+    output_pdf_path: Path,
+    *,
+    max_pages: int = 1,
+    template_path: Path | None = None,
+) -> RenderResult:
+    """Render a CV PDF with typographic auto-fitting."""
+    return _render_fitted_pdf(
+        data,
+        output_pdf_path,
+        max_pages=max_pages,
+        template_path=template_path,
+        default_template=DEFAULT_CV_TEMPLATE,
+        profiles=_CV_LAYOUT_PROFILES,
+        default_profile_index=_DEFAULT_PROFILE_INDEX,
+        fill_band=(_TARGET_FILL_MIN, _TARGET_FILL_MAX),
+    )
+
+
 def render_cover_letter_pdf(
     data: RenderCoverLetterData,
     output_pdf_path: Path,
@@ -475,22 +594,17 @@ def render_cover_letter_pdf(
     max_pages: int = 1,
     template_path: Path | None = None,
 ) -> RenderResult:
-    """Compile RenderCoverLetterData into an atomic PDF, tightening compact_level if over max_pages."""
-    template, compiler = _prepare_compiler(template_path, DEFAULT_COVER_LETTER_TEMPLATE, max_pages)
-    data_json, steps = json.dumps(data.model_dump(mode="json"), ensure_ascii=False), []
-    for level in (0, 1, 2):
-        if level > 0:
-            steps.append(f"compact_level={level}")
-        pdf_bytes, text, page_count = _compile_pdf(
-            compiler, template.name, {"data": data_json, "compact_level": str(level)}
-        )
-        if page_count <= max_pages:
-            break
-    return _finalize(
-        Path(output_pdf_path),
-        pdf_bytes,
-        extracted_text=text,
-        page_count=page_count,
+    """Render a cover letter PDF with typographic auto-fitting."""
+    sign_off = sanitize_cover_letter_sign_off(data.sign_off, data.signature_name, data.name)
+    if sign_off != data.sign_off:
+        data = data.model_copy(update={"sign_off": sign_off})
+    return _render_fitted_pdf(
+        data,
+        output_pdf_path,
         max_pages=max_pages,
-        compaction_steps=steps,
+        template_path=template_path,
+        default_template=DEFAULT_COVER_LETTER_TEMPLATE,
+        profiles=_COVER_LETTER_LAYOUT_PROFILES,
+        default_profile_index=_DEFAULT_CL_PROFILE_INDEX,
+        fill_band=(_CL_TARGET_FILL_MIN, _CL_TARGET_FILL_MAX),
     )

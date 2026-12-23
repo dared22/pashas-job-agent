@@ -169,7 +169,7 @@ class TailoredCVPlan(FrozenModel):
 
 
 class TailoredCoverLetter(FrozenModel):
-    salutation: ReqStr
+    salutation: OptStr = ""
     paragraphs: ParagraphTuple = ()
     sign_off: OptStr = "Best regards,"
 
