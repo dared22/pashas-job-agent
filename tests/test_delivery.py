@@ -19,10 +19,10 @@ from urllib.parse import quote
 
 import httpx
 import pytest
-from _helpers import json_response, make_http_client, write_json
 from pydantic import SecretStr
 
 import job_crawler.delivery.store as delivery_store_mod
+from _helpers import json_response, make_http_client, write_json
 from job_crawler.config import AppPaths, SecretsConfig
 from job_crawler.delivery import (
     DEFAULT_MAX_CHUNK_CHARS,

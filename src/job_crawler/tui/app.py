@@ -41,10 +41,10 @@ from job_crawler.config import (
 from job_crawler.delivery.schedule import ScheduleFormat
 from job_crawler.models import (
     APPLICATION_STATUSES,
-    ATSBoardsConfig,
     ApplicationPacketResult,
     ApplicationRecord,
     ApplicationStatus,
+    ATSBoardsConfig,
     BindeleddetSourceConfig,
     BoardTarget,
     BraveSearchConfig,

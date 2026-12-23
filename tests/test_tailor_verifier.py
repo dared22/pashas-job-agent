@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from job_crawler.documents.models import RenderSkillGroup
-from job_crawler.models import PostingSnapshot
+from job_crawler.models import (
+    PostingSnapshot,
+    TailoredBulletEdit,
+    TailoredCoverLetter,
+    TailoredCVPlan,
+)
 from job_crawler.models.dossier import (
     CandidateDossier,
     EducationEntry,
@@ -14,11 +19,6 @@ from job_crawler.models.dossier import (
     SkillGroup,
     StyleConfig,
     VerifiedBullet,
-)
-from job_crawler.models import (
-    TailoredBulletEdit,
-    TailoredCVPlan,
-    TailoredCoverLetter,
 )
 from job_crawler.tailor.generators import build_render_cv_data
 from job_crawler.tailor.verifier import verify_tailored_content

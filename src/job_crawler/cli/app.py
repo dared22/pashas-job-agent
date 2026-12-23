@@ -18,8 +18,7 @@ from urllib.parse import parse_qsl, urlsplit
 import typer
 from pydantic import ValidationError
 from rich.console import Console
-from typer.core import TyperCommand, TyperGroup
-from typer.core import _main as typer_core_main
+from typer.core import TyperCommand, TyperGroup, _main as typer_core_main
 
 from job_crawler import __version__
 from job_crawler.apply import AssistedApplyResult, run_assisted_apply

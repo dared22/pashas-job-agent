@@ -907,6 +907,7 @@ def test_renderer_ignores_whitespace_only_bullets_without_dropping_visible_bulle
 
 def test_sparse_cv_expands_typography_for_higher_vertical_fill(tmp_path: Path) -> None:
     import json
+
     import typst
 
     from job_crawler.documents import DEFAULT_CV_TEMPLATE
@@ -999,6 +1000,7 @@ def test_extreme_impossible_cv_raises_without_writing_multipage_pdf(tmp_path: Pa
 
 def test_cv_template_accepts_continuous_parameters_and_compact_level_fallback() -> None:
     import json
+
     import typst
 
     from job_crawler.documents import DEFAULT_CV_TEMPLATE
@@ -1058,6 +1060,7 @@ def test_cv_template_accepts_continuous_parameters_and_compact_level_fallback() 
 
 def test_svg_fill_ratio_measures_exact_glyph_and_path_bounds_under_transforms() -> None:
     import json
+
     import typst
 
     from job_crawler.documents import DEFAULT_CV_TEMPLATE
@@ -1494,6 +1497,7 @@ def _svg_max_glyph_x(svg_text: str) -> float:
 
 def test_long_unbroken_tokens_wrap_within_page_bounds_and_keep_email_intact(tmp_path: Path) -> None:
     import json
+
     import typst
 
     from job_crawler.documents import DEFAULT_COVER_LETTER_TEMPLATE, DEFAULT_CV_TEMPLATE
@@ -1582,6 +1586,7 @@ def test_long_unbroken_tokens_wrap_within_page_bounds_and_keep_email_intact(tmp_
 
 def test_oversized_blocks_break_across_pages_instead_of_clipping(tmp_path: Path) -> None:
     import json
+
     import typst
 
     from job_crawler.documents import DEFAULT_COVER_LETTER_TEMPLATE, DEFAULT_CV_TEMPLATE
@@ -1666,6 +1671,7 @@ def test_directory_fsync_failure_reports_published_state(
 
 def test_additional_section_punctuation_join_avoids_period_semicolon(tmp_path: Path) -> None:
     import json
+
     import typst
 
     from job_crawler.documents import DEFAULT_CV_TEMPLATE

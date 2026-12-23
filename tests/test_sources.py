@@ -48,8 +48,8 @@ from job_crawler.sources import (
     parse_finn_search_html,
     strip_html,
 )
-from job_crawler.sources.nordic import _parse_finn_timestamp
 from job_crawler.sources.ats import _parse_lever_posting
+from job_crawler.sources.nordic import _parse_finn_timestamp
 
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
 

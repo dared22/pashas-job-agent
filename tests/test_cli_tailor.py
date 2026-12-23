@@ -27,7 +27,15 @@ from job_crawler.config import (
 )
 from job_crawler.documents.models import ATSParseCheck, KeywordCoverageReport
 from job_crawler.dossier import load_dossier, save_dossier
-from job_crawler.models import PostingSnapshot
+from job_crawler.models import (
+    AdversarialCritique,
+    ApplicationPacketResult,
+    PostingSnapshot,
+    SourceAttempt,
+    TailorRoundRecord,
+    VerificationReport,
+    VerifiedCandidate,
+)
 from job_crawler.models.dossier import (
     CandidateDossier,
     EducationEntry,
@@ -36,14 +44,6 @@ from job_crawler.models.dossier import (
     SkillGroup,
     StyleConfig,
     VerifiedBullet,
-)
-from job_crawler.models import VerifiedCandidate
-from job_crawler.models import SourceAttempt
-from job_crawler.models import (
-    AdversarialCritique,
-    ApplicationPacketResult,
-    TailorRoundRecord,
-    VerificationReport,
 )
 from job_crawler.pipeline.postings import list_posting_snapshots, save_posting_snapshot
 from job_crawler.tracker.store import ApplicationStore

@@ -486,8 +486,7 @@ def test_delivery_and_source_models() -> None:
 
 
 def test_bounded_float_coercion_and_json_schema() -> None:
-    from job_crawler.models import FullTextTriageResult, MetadataTriageResult
-    from job_crawler.models import JevConfig
+    from job_crawler.models import FullTextTriageResult, JevConfig, MetadataTriageResult
 
     assert JevConfig(reject_threshold=True).reject_threshold == 1.0
     with pytest.raises(ValidationError):

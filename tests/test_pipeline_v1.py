@@ -38,13 +38,13 @@ from job_crawler.pipeline import (
     load_ledger,
     promote_pending_delivery,
     run_pipeline,
+    runner as runner_mod,
     save_ledger,
     score_job,
     select_diverse,
     validate_coverage,
     validate_digest,
 )
-from job_crawler.pipeline import runner as runner_mod
 from job_crawler.pipeline.normalize import clean_text, content_hash
 
 NOW = datetime(2026, 10, 15, 12, 0, tzinfo=timezone.utc)

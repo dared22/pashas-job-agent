@@ -20,9 +20,15 @@ from job_crawler.cli.app import create_app
 from job_crawler.cli.services import RuntimeFactories, build_default_services
 from job_crawler.config import load_profile, load_sources, save_profile, save_sources
 from job_crawler.delivery import DeliveryStore, TelegramDeliveryChannel
-from job_crawler.models import PostingEvidence
-from job_crawler.models import CandidateProfile, DeliveryConfig, LimitsConfig, TrackConfig
-from job_crawler.models import LinkedInStagingConfig, SourcesConfig
+from job_crawler.models import (
+    CandidateProfile,
+    DeliveryConfig,
+    LimitsConfig,
+    LinkedInStagingConfig,
+    PostingEvidence,
+    SourcesConfig,
+    TrackConfig,
+)
 from job_crawler.onboarding.wizard import OnboardingCVAnalysis, OnboardingSuggestedTrack
 
 T = TypeVar("T", bound=BaseModel)
@@ -709,6 +715,7 @@ def test_round2_regressions_outbox_recovery_strict_records_flush_latest_and_repo
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from rich.console import Console
+
     from job_crawler.cli import app as cli_app_mod, services as services_mod
     from job_crawler.pipeline import update_ledger
 

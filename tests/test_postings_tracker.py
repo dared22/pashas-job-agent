@@ -13,10 +13,15 @@ import pytest
 from pydantic import ValidationError
 
 from job_crawler.config.io import legacy_default_profile
-from job_crawler.models import ApplicationRecord, PostingSnapshot, StatusTransition
-from job_crawler.models import LedgerRecord, VerifiedCandidate
-from job_crawler.models import CoverageConfig
-from job_crawler.models import SourceAttempt
+from job_crawler.models import (
+    ApplicationRecord,
+    CoverageConfig,
+    LedgerRecord,
+    PostingSnapshot,
+    SourceAttempt,
+    StatusTransition,
+    VerifiedCandidate,
+)
 from job_crawler.pipeline.postings import (
     detect_ats_platform,
     job_id_for_url,
@@ -1125,14 +1130,6 @@ def test_runner_postings_dir_hook_is_best_effort_on_write_error(
 ) -> None:
     profile = legacy_default_profile().model_copy(update={"coverage": CoverageConfig(mode="warn")})
     sources = [SourceAttempt(id="finn", country="NO", status="ok", fetched_count=1, new_count=1)]
-    good = _sample_candidate(
-        url="https://boards.greenhouse.io/nordicai/jobs/202",
-        company="SINTEF",
-        description="PyTorch time series forecasting research engineering.",
-        posted_at="2026-10-12T10:00:00Z",
-        deadline="2026-11-20",
-    )
-
     # Test write-failure retry with an initially unscored candidate retains computed score on backfill
     unscored_good = _sample_candidate(
         url="https://boards.greenhouse.io/nordicai/jobs/202",

@@ -25,6 +25,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=8.0,<10.0",
+    "ruff>=0.17.8,<0.18",
 ]
 
 [project.scripts]
@@ -42,3 +43,10 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E4", "E9", "F", "I"]
+
+[tool.ruff.lint.isort]
+combine-as-imports = true

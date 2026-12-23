@@ -1,6 +1,7 @@
 """CV text extraction, pre-LLM privacy disclosure, and onboarding wizard."""
 
 from __future__ import annotations
+
 from job_crawler.onboarding.cv_extract import (
     DEFAULT_MAX_CV_BYTES,
     SUPPORTED_CV_EXTENSIONS,

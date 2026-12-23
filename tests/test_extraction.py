@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import gzip
 import json
-import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -23,6 +22,7 @@ from job_crawler.extraction import (
     extract_lead_evidence,
     extract_verified_candidates,
     fetch_posting_page,
+    fetcher as fetcher_mod,
     has_positive_evidence,
     html_to_text,
     is_obvious_senior_title,
@@ -33,7 +33,6 @@ from job_crawler.extraction import (
     run_extraction_pipeline,
     validate_fetch_url,
 )
-from job_crawler.extraction import fetcher as fetcher_mod
 from job_crawler.extraction.fetcher import (
     _FETCH_CLOCK,
     _FETCH_DEADLINE,

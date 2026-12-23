@@ -15,7 +15,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 import httpx
 from pydantic import BaseModel, SecretStr, ValidationError
 
-from job_crawler._common import format_hostport, strip_url_userinfo, suppress_sdk_logs
+from job_crawler._common import format_hostport, suppress_sdk_logs
 from job_crawler.config.settings import DEFAULT_OPENAI_MODEL, SecretsConfig
 
 T = TypeVar("T", bound=BaseModel)

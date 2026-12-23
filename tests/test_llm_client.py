@@ -10,9 +10,9 @@ from typing import Any
 
 import httpx
 import pytest
-from _helpers import json_response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from _helpers import json_response
 from job_crawler.config.settings import SecretsConfig
 from job_crawler.llm import (
     DEFAULT_OPENAI_BASE_URL,

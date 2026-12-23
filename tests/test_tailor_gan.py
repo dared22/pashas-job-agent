@@ -7,13 +7,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TypeVar
 
-from pydantic import BaseModel
 import pytest
+from pydantic import BaseModel
 
 from job_crawler.config.settings import SecretsConfig
 from job_crawler.documents.ats_check import extract_pdf_text
 from job_crawler.documents.models import RenderSkillGroup
-from job_crawler.models import PostingSnapshot
+from job_crawler.models import (
+    AdversarialCritique,
+    CriticFlaggedSpan,
+    DocumentReview,
+    JobRequirements,
+    PostingSnapshot,
+    TailoredBulletEdit,
+    TailoredCoverLetter,
+    TailoredCVPlan,
+)
 from job_crawler.models.dossier import (
     CandidateDossier,
     EducationEntry,
@@ -25,24 +34,15 @@ from job_crawler.models.dossier import (
     StyleConfig,
     VerifiedBullet,
 )
-from job_crawler.models import (
-    AdversarialCritique,
-    CriticFlaggedSpan,
-    DocumentReview,
-    JobRequirements,
-    TailoredBulletEdit,
-    TailoredCVPlan,
-    TailoredCoverLetter,
-)
 from job_crawler.tailor.critic import (
     build_critic_client,
     critique_application,
     panel_verdict,
     review_panel,
 )
+from job_crawler.tailor.generators import generate_qa_answers
 from job_crawler.tailor.matching import match_dossier_to_requirements
 from job_crawler.tailor.pipeline import TailorVerificationError, tailor_application_packet
-from job_crawler.tailor.generators import generate_qa_answers
 from job_crawler.tracker.store import ApplicationStore
 
 T = TypeVar("T", bound=BaseModel)

@@ -10,9 +10,9 @@ from typing import Any
 
 import httpx
 import pytest
-from _helpers import json_response, make_lead
 from pydantic import ValidationError
 
+from _helpers import json_response, make_lead
 from job_crawler.config.settings import (
     DEFAULT_JEV_MODEL,
     OPENROUTER_BASE_URL,

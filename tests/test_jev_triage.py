@@ -15,8 +15,7 @@ from job_crawler.cli.app import CLIContext, RunOptions
 from job_crawler.cli.services import RuntimeFactories, build_default_services
 from job_crawler.cli.theme import build_console
 from job_crawler.config.io import save_profile, save_sources
-from job_crawler.config.settings import resolve_paths
-from job_crawler.config.settings import OPENROUTER_DECISIONS_URL, SecretsConfig
+from job_crawler.config.settings import OPENROUTER_DECISIONS_URL, SecretsConfig, resolve_paths
 from job_crawler.extraction import (
     pipeline as triage_mod,
     prefilter_leads_detailed,
@@ -24,6 +23,7 @@ from job_crawler.extraction import (
 )
 from job_crawler.llm import NO_TRACK_MATCH, JevAuthenticationError, JevError
 from job_crawler.models import (
+    BindeleddetSourceConfig,
     CandidateInfo,
     CandidateProfile,
     FinnSourceConfig,
@@ -35,9 +35,9 @@ from job_crawler.models import (
     MetadataTriageResult,
     PostingEvidence,
     RawLead,
+    SourcesConfig,
     TrackConfig,
 )
-from job_crawler.models import BindeleddetSourceConfig, SourcesConfig
 from job_crawler.sources import BINDELEDDET_API_URL
 from job_crawler.sources.external import build_brave_queries
 from job_crawler.sources.nordic import build_finn_queries

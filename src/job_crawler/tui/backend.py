@@ -56,6 +56,7 @@ from job_crawler.delivery.schedule import (
 from job_crawler.dossier import load_dossier
 from job_crawler.llm import OpenAICompatClient
 from job_crawler.models import (
+    SAFE_JOB_ID_RE,
     ApplicationPacketResult,
     ApplicationRecord,
     ApplicationStatus,
@@ -65,14 +66,13 @@ from job_crawler.models import (
     DeliveryRecord,
     DeliveryResult,
     PostingSnapshot,
-    SAFE_JOB_ID_RE,
     SelectedJob,
     SourcesConfig,
 )
 from job_crawler.onboarding import (
     MAX_CV_PROMPT_CHARS,
-    PrivacyDisclosure,
     SUPPORTED_CV_EXTENSIONS,
+    PrivacyDisclosure,
     extract_cv_text,
     run_onboarding_wizard,
 )
@@ -968,7 +968,7 @@ class TUIBackend:
                         "text": "✅ PashasJobAgent Telegram bot connected!\nYou will receive verified job digests in this chat.",
                     },
                 )
-                if r.status_code != 200 or not (d := r.json()).get("ok"):
+                if r.status_code != 200 or not r.json().get("ok"):
                     try:
                         det = str(r.json().get("description") or "")
                     except Exception:

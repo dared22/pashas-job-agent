@@ -113,8 +113,10 @@ For a single posting, prefix a custom answer with `job:JOB_ID:`. For example, `j
 
 Check `packets/JOB_ID/critic_report.json` and `qa_answers.json` in the state directory before applying. The best available draft can still have a `revise` verdict or questions marked `needs_user_input` when the round limit is reached.
 
-## Testing
+## Development checks
 
 ```bash
+uv run ruff check .
+uv run ruff format --check .
 uv run pytest -v
 ```

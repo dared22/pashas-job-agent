@@ -37,10 +37,10 @@ from job_crawler.llm import DEFAULT_OPENAI_BASE_URL
 from job_crawler.models import (
     ATSBoardsConfig,
     BoardTarget,
-    CVAnalysisResult,
     CandidateInfo,
     CandidateProfile,
     CoverageConfig,
+    CVAnalysisResult,
     DeliveryConfig,
     FrozenModel,
     GeographyConfig,

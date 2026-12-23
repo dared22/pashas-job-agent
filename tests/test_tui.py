@@ -16,7 +16,6 @@ from typer.testing import CliRunner
 
 from _helpers import json_response, make_http_client
 from job_crawler.cli.app import (
-    CLIContext,
     CLIServices,
     DeliverOptions,
     RunOptions,
@@ -25,16 +24,18 @@ from job_crawler.cli.app import (
     create_app,
 )
 from job_crawler.cli.components import DoctorCheck
-from job_crawler.config.io import default_sources_config, legacy_default_profile
-from job_crawler.config.io import load_profile, load_sources, save_profile, save_sources
-from job_crawler.config.settings import resolve_paths
-from job_crawler.config.settings import OPENROUTER_BASE_URL, load_secrets
-from job_crawler.delivery.store import build_delivery_record
-from job_crawler.delivery.store import DeliveryStore
+from job_crawler.config.io import (
+    default_sources_config,
+    legacy_default_profile,
+    load_profile,
+    load_sources,
+    save_profile,
+    save_sources,
+)
+from job_crawler.config.settings import OPENROUTER_BASE_URL, load_secrets, resolve_paths
+from job_crawler.delivery.store import DeliveryStore, build_delivery_record
 from job_crawler.llm import OpenAICompatClient
-from job_crawler.models import DeliveryResult
-from job_crawler.models import DigestArtifact, SelectedJob
-from job_crawler.models import SourceAttempt
+from job_crawler.models import DeliveryResult, DigestArtifact, SelectedJob, SourceAttempt
 from job_crawler.tui.app import PashasJobAgentApp, ViewId
 from job_crawler.tui.backend import (
     TUIBackend,
