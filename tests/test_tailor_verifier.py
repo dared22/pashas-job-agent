@@ -344,7 +344,7 @@ def test_cover_letter_verifier_catches_canned_flattery_bridges_and_norwegian_cli
     assert any("canned closer" in d for d in no_details)
 
 
-def test_cover_letter_verifier_warns_on_verbatim_cv_regurgitation_missing_company_and_wall_of_text() -> None:
+def test_cover_letter_verifier_rejects_wall_of_text_and_warns_on_copied_bullets_and_missing_company() -> None:
     dossier = _sample_dossier()
     plan = _valid_plan()
     cv_data = build_render_cv_data(dossier, plan)
@@ -373,11 +373,11 @@ def test_cover_letter_verifier_warns_on_verbatim_cv_regurgitation_missing_compan
         sign_off="Best regards,",
     )
     report = verify_tailored_content(dossier, plan, cv_data, wall_letter, snapshot=snapshot)
-    assert report.passed is True  # warnings do not hard-fail verification
+    assert report.passed is False
+    assert any(i.severity == "error" and "single long paragraph" in i.detail for i in report.issues)
     warnings = [i.detail.lower() for i in report.issues if i.category == "structure" and i.severity == "warning"]
     assert any("verbatim" in w and "nai_b1" in w for w in warnings)
     assert any("never mentions target company" in w for w in warnings)
-    assert any("1 paragraph(s)" in w for w in warnings)
 
     # Mentioning core company name without legal suffix ("Fjord Analytics") suppresses company warning
     grounded_letter = _valid_cover_letter().model_copy(

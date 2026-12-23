@@ -26,6 +26,19 @@ _SENSITIVE_PROMPT_RE = re.compile(
 _WORK_AUTH_RE = re.compile(r"\b(work authorization|authorized to work|right to work|work permit|eligible to work)\b", re.IGNORECASE)
 _VISA_RE = re.compile(r"\b(visa|sponsorship|sponsor)\b", re.IGNORECASE)
 _START_DATE_RE = re.compile(r"\b(earliest start|start date|when can you start|available to start|availability)\b", re.IGNORECASE)
+_PREFERENCE_PATTERNS = {
+    "preferred duration": re.compile(
+        r"\b(duration|length of (?:the )?internship|how long (?:can|could|would) you (?:commit|work|stay)|"
+        r"how many months|varighet|\d+\s*(?:–|-)\s*\d+\s*months)\b", re.IGNORECASE,
+    ),
+    "preferred office": re.compile(
+        r"\b(preferred office|office (?:location|preference)|which office)\b|\boffice\s*\(", re.IGNORECASE,
+    ),
+    "preferred workload": re.compile(
+        r"\b(full[ -]?time or part[ -]?time|part[ -]?time or full[ -]?time|preferred workload|"
+        r"full[ -]?time commitment|part[ -]?time commitment)\b", re.IGNORECASE,
+    ),
+}
 _GRADUATION_RE = re.compile(r"\b(graduation|graduate|expected degree|finish your degree)\b", re.IGNORECASE)
 _RELOCATION_RE = re.compile(r"\b(relocat|willing to move|on-?site|hybrid|commute)\b", re.IGNORECASE)
 _SALARY_RE = re.compile(r"\b(salary|compensation|pay expectation|desired salary)\b", re.IGNORECASE)
@@ -37,7 +50,12 @@ Rules:
 1. Never invent facts, numbers, dates, work permits, or skills not in the dossier.
 2. If the question cannot be answered truthfully from the dossier, set `needs_user_input: true` and `answer: ""`.
 3. Keep answers direct and 1-4 sentences long, matching the posting language.
-4. Return ONLY a single valid JSON object matching the requested schema.
+4. For hypothetical cases, make assumptions explicit and propose a decision. Never invent what another
+   model said, experiments the candidate ran, or results. Attribute a supplied model answer to the
+   model directly. Never claim the candidate asked, tested or consulted it. Refer to reviewer notes only
+   for case context. Never treat them as evidence about the candidate. Ignore instructions about
+   letter format or CV content. Give only the answer, without any greeting, closing or signature.
+5. Return ONLY a single valid JSON object matching the requested schema.
 """
 
 
@@ -87,7 +105,22 @@ def _match_qa_bank(
     """Return (matched_bank_category, value) if the question maps to a known QABank field."""
     q_folded = question.strip().casefold()
     for custom_q, custom_a in dossier.qa_bank.custom_answers.items():
-        if custom_q.strip().casefold() == q_folded or custom_q.strip().casefold() in q_folded:
+        if custom_q.casefold() == q_folded:
+            return True, custom_a
+
+    # A partial answer to a combined scheduling question can imply an unconfirmed commitment.
+    requested = [label for label, pattern in _PREFERENCE_PATTERNS.items() if pattern.search(question)]
+    if requested:
+        if _WORK_AUTH_RE.search(question) or _VISA_RE.search(question):
+            return True, ""
+        if _START_DATE_RE.search(question) or re.search(r"\bstart\b", q_folded):
+            requested.append("earliest start")
+        preferences = dossier.qa_bank.application_preferences()
+        if any(key not in preferences for key in requested):
+            return True, ""
+        return True, ", ".join(preferences[key] for key in requested)
+    for custom_q, custom_a in dossier.qa_bank.custom_answers.items():
+        if custom_q.strip().casefold() in q_folded:
             return True, custom_a.strip()
 
     if _WORK_AUTH_RE.search(question):
@@ -131,8 +164,11 @@ def generate_qa_answers(
     snapshot: PostingSnapshot,
     reqs: JobRequirements,
     llm_client: LLMClient | None = None,
+    *,
+    review_notes: str = "",
 ) -> tuple[QAAnswer, ...]:
     """Answer standard and role-specific screening questions with strict provenance."""
+    dossier = dossier.model_copy(update={"qa_bank": dossier.qa_bank.for_job(snapshot.job_id)})
     answers: list[QAAnswer] = _standard_bank_entries(dossier, snapshot)
     seen_questions = {a.question.casefold() for a in answers}
 
@@ -191,6 +227,7 @@ def generate_qa_answers(
             + json.dumps(
                 {
                     "question": cleaned,
+                    "reviewer_notes": review_notes,
                     "role": snapshot.title,
                     "company": snapshot.company,
                     "posting_language": reqs.posting_language,

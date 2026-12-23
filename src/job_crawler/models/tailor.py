@@ -232,6 +232,13 @@ class AdversarialCritique(_TailorFrozenModel):
         return () if value is None else value
 
 
+class DocumentReview(AdversarialCritique):
+    """Independent grades so an excellent CV cannot conceal a weak letter."""
+
+    cv_score: RubricScoreFloat
+    cover_letter_score: RubricScoreFloat
+
+
 class TailorRoundRecord(_TailorFrozenModel):
     """Audit record for one round of the Generator -> Verifier -> Render -> Critic loop."""
 
@@ -240,6 +247,7 @@ class TailorRoundRecord(_TailorFrozenModel):
     ats_parse: ATSParseCheck
     keyword_coverage: KeywordCoverageReport
     critique: AdversarialCritique | None = None
+    reviews: dict[str, DocumentReview] = Field(default_factory=dict)
 
 
 class ApplicationPacketResult(_TailorFrozenModel):
@@ -267,6 +275,7 @@ __all__ = [
     "CriticDocument",
     "CriticFlaggedSpan",
     "CriticVerdict",
+    "DocumentReview",
     "JobRequirements",
     "MatchBand",
     "MatchReport",

@@ -29,14 +29,14 @@
   )
 } else {
   (
-    margin_x: 20mm,
-    margin_y: 18mm,
-    font_size: 10.5pt,
-    name_size: 18pt,
-    contact_size: 9.2pt,
-    leading: 0.62em,
-    par_spacing: 0.95em,
-    block_gap: 12pt,
+    margin_x: 24mm,
+    margin_y: 22mm,
+    font_size: 11.5pt,
+    name_size: 19pt,
+    contact_size: 10pt,
+    leading: 0.72em,
+    par_spacing: 1.15em,
+    block_gap: 15pt,
   )
 }
 
@@ -166,10 +166,13 @@
 
 // --- Body Paragraphs ---
 #let paragraphs = data.at("paragraphs", default: ()).map(p => str(p).trim()).filter(non-empty)
-#for para in paragraphs [
-  #breakable-text(para)
-
-]
+// Keep a visible gap beyond normal line leading, even when the previous
+// paragraph ends on a full line. Avoid adding extra space at page breaks.
+#for para in paragraphs {
+  block(above: cfg.leading + cfg.par_spacing, below: 0pt, breakable: true)[
+    #breakable-text(para)
+  ]
+}
 
 // --- Sign-off ---
 #let sign-off = str(data.at("sign_off", default: "")).trim()
@@ -177,8 +180,7 @@
 #let final-sig = if sig-name != "" { sig-name } else { candidate-name }
 
 #if sign-off != "" or final-sig != "" [
-  #v(cfg.block_gap * 0.4)
-  #block[
+  #block(above: cfg.leading + cfg.par_spacing)[
     #if sign-off != "" [
       #breakable-text(sign-off)
       #v(cfg.block_gap * 0.8)

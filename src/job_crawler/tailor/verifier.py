@@ -219,7 +219,7 @@ def _collect_dossier_numeric_tokens(dossier: CandidateDossier) -> set[str]:
     texts: list[str] = [
         dossier.profile_summary,
         *dossier.additional,
-        dossier.qa_bank.earliest_start,
+        *dossier.qa_bank.application_preferences().values(),
         dossier.qa_bank.graduation_date,
         dossier.qa_bank.salary_expectation,
         dossier.qa_bank.notice_period,
@@ -896,32 +896,40 @@ def verify_tailored_content(
                             location="cover_letter",
                             detail=(
                                 f"Cover letter never mentions target company {snapshot.company!r}; "
-                                "anchor the hook and 'Why this company?' paragraph in specific company context."
+                                "Name the employer and explain a specific reason for choosing this work."
                             ),
                             severity="warning",
                         )
                     )
 
             word_count = len(re.findall(r"\b\w+\b", " ".join(cover_letter.paragraphs)))
-            if word_count < 120 or word_count > 480:
+            if word_count < 120 or word_count > 300:
                 issues.append(
                     VerificationIssue(
                         category="structure",
                         location="cover_letter",
-                        detail=f"Cover letter body word count ({word_count}) is outside the recommended 120-480 word range.",
+                        detail=f"Cover letter body word count ({word_count}) is outside the recommended 120-300 word range.",
                         severity="warning",
                     )
                 )
 
             para_count = len(cover_letter.paragraphs)
-            if (para_count == 1 and word_count >= 120) or para_count > 6:
+            if para_count == 1 and word_count >= 120:
+                issues.append(
+                    VerificationIssue(
+                        category="structure",
+                        location="cover_letter",
+                        detail="Split the single long paragraph into 3–5 distinct entries in the paragraphs array.",
+                        severity="error",
+                    )
+                )
+            elif para_count > 6:
                 issues.append(
                     VerificationIssue(
                         category="structure",
                         location="cover_letter",
                         detail=(
-                            f"Cover letter has {para_count} paragraph(s); aim for 3-5 focused, scannable paragraphs "
-                            "(hook + summary, top 2 evidence stories, why this company, crisp closer)."
+                            f"Cover letter has {para_count} paragraph(s); aim for 3-5 focused, scannable paragraphs."
                         ),
                         severity="warning",
                     )

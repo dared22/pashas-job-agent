@@ -120,6 +120,7 @@ def write_application_packet(
     qa_answers: Sequence[QAAnswer],
     best_round: int,
     rounds: Sequence[TailorRoundRecord],
+    writers: dict[str, str] | None = None,
     ats_before: KeywordCoverageReport,
     ats_after: KeywordCoverageReport,
     now: datetime | None = None,
@@ -173,11 +174,15 @@ def write_application_packet(
             "job_id": snapshot.job_id,
             "best_round": best_round,
             "critique": winning_critique.model_dump(mode="json") if winning_critique is not None else None,
+            "reviews": {model: review.model_dump(mode="json") for model, review in winning_record.reviews.items()},
             "rounds": [
                 {
                     "round_number": r.round_number,
+                    "reviews": {model: review.model_dump(mode="json") for model, review in r.reviews.items()},
                     "verification_passed": r.verification.passed,
+                    "verification_issues": [issue.model_dump(mode="json") for issue in r.verification.issues],
                     "ats_parse_passed": r.ats_parse.passed,
+                    "ats_parse_issues": list(r.ats_parse.issues),
                     "keyword_weighted_score": r.keyword_coverage.weighted_score,
                     "critique": r.critique.model_dump(mode="json") if r.critique is not None else None,
                 }
@@ -203,6 +208,7 @@ def write_application_packet(
             "generated_at": ts,
             "best_round": best_round,
             "total_rounds": len(rounds),
+            "writers": writers or {},
             "files": {
                 "cv_pdf": cv_pdf_path.name,
                 "cover_letter_pdf": cover_letter_pdf_path.name,

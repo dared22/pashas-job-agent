@@ -28,12 +28,13 @@ from job_crawler.models.dossier import (
 from job_crawler.models.tailor import (
     AdversarialCritique,
     CriticFlaggedSpan,
+    DocumentReview,
     JobRequirements,
     TailoredBulletEdit,
     TailoredCVPlan,
     TailoredCoverLetter,
 )
-from job_crawler.tailor.critic import build_critic_client, critique_application
+from job_crawler.tailor.critic import build_critic_client, critique_application, panel_verdict, review_panel
 from job_crawler.tailor.matcher import match_dossier_to_requirements
 from job_crawler.tailor.pipeline import TailorVerificationError, tailor_application_packet
 from job_crawler.tailor.qa_filler import generate_qa_answers
@@ -258,6 +259,65 @@ def test_matcher_assigns_confidence_bands_and_separates_reframeable_vs_gaps() ->
     assert 0.0 <= report.overall_fit <= 100.0
 
 
+def test_qa_custom_answer_and_combined_authorization_question() -> None:
+    bank = QABank(visa_sponsorship="Yes", custom_answers={"visa for this role": "No"})
+    dossier = _sample_dossier().model_copy(update={"qa_bank": bank})
+    reqs = _sample_reqs().model_copy(update={"screening_prompts": (
+        "Do you need a visa for this role?", "Do you need a visa and what is your preferred duration?",
+    )})
+    custom, combined = generate_qa_answers(dossier, _sample_snapshot(), reqs)[-2:]
+    assert custom.answer == "No"
+    assert combined.needs_user_input and not combined.answer
+
+
+def test_job_preferences_override_defaults_and_stay_private() -> None:
+    bank = QABank(earliest_start="July 2026", custom_answers={
+        "Preferred office": "Paris", "Preferred workload": "full-time",
+        "job:one:Preferred office": "Oslo", "job:one:Earliest start": "fall 2027",
+        "job:one:Preferred duration": "Flexible from 6 to 12 months",
+        "job:two:Preferred office": "Berlin",
+    })
+    scoped = bank.for_job("one")
+    assert "Berlin" not in scoped.model_dump_json()
+    assert "Paris" not in scoped.model_dump_json()
+    assert bank.for_job("other").earliest_start == "July 2026"
+    assert "preferred duration" not in bank.for_job("two").application_preferences()
+    question = "Indicate office (Oslo or Munich), start, duration (6–12 months) and full-time or part-time."
+    reqs = _sample_reqs().model_copy(update={"screening_prompts": (question,)})
+    dossier = _sample_dossier().model_copy(update={"qa_bank": bank})
+    answer = generate_qa_answers(dossier, _sample_snapshot().model_copy(update={"job_id": "one"}), reqs)[-1]
+    assert set(answer.answer.split(", ")) == {"Oslo", "fall 2027", "full-time", "Flexible from 6 to 12 months"}
+    assert answer.source == "qa_bank" and not answer.needs_user_input
+
+
+def test_combined_duration_question_requires_confirmation() -> None:
+    reqs = _sample_reqs().model_copy(update={
+        "screening_prompts": ("Give your start date, duration (6–12 months) and preferred office.",)
+    })
+    llm = _ScriptedLLMClient({})
+    answer = generate_qa_answers(_sample_dossier(), _sample_snapshot(), reqs, llm)[-1]
+    assert answer.needs_user_input and not answer.answer
+    assert not llm.calls
+    bank = QABank(earliest_start="August 2026", custom_answers={
+        "Preferred office": "Oslo", "Preferred duration": "6 months", "Preferred workload": "full-time",
+    })
+    dossier = _sample_dossier().model_copy(update={"qa_bank": bank})
+    answer = generate_qa_answers(dossier, _sample_snapshot(), reqs, llm)[-1]
+    assert not answer.needs_user_input
+    assert set(answer.answer.split(", ")) == {"Oslo", "6 months", "August 2026"}
+
+
+@pytest.mark.parametrize("axis", ["voice_match", "keyword_naturalness", "specificity"])
+def test_weak_individual_axis_prevents_a_pass(axis: str) -> None:
+    scores = dict.fromkeys(
+        ("human_authenticity", "voice_match", "keyword_naturalness", "claim_plausibility", "specificity", "overall_score"),
+        9.5,
+    )
+    scores[axis] = 5.0
+    critic = _ScriptedLLMClient({AdversarialCritique: [AdversarialCritique(**scores, verdict="pass")]})
+    assert critique_application("CV", "Letter", _sample_snapshot(), (), critic).verdict == "revise"
+
+
 def test_qa_filler_maps_bank_sensitive_and_generated_answers() -> None:
     dossier = _sample_dossier()
     snapshot = _sample_snapshot()
@@ -424,12 +484,17 @@ def test_tailor_gan_converges_round2_builds_atomic_packet_and_updates_tracker(tm
     # Verify Round 2 cover letter generator prompt received Critic's flagged span
     letter_calls = [u for m, _, u in gen_client.calls if m is TailoredCoverLetter]
     assert len(letter_calls) == 2
+    assert plan_r1.profile_summary in letter_calls[0]
+    assert plan_r2.profile_summary in letter_calls[1]
+    assert dossier.identity.phone not in letter_calls[0]
     assert "caught my attention because of its focus" in letter_calls[1]
 
     # Verify Round 2 CV generator prompt received missed reframeable keywords
     cv_calls = [u for m, _, u in gen_client.calls if m is TailoredCVPlan]
     assert len(cv_calls) == 2
     assert "PostgreSQL" in cv_calls[1]
+    assert plan_r1.model_dump_json() in cv_calls[1]
+    assert _clean_letter_round1().model_dump_json() in letter_calls[1]
 
     # Verify all packet artifacts exist and PDFs are valid 1-page ATS-parseable PDFs
     for path in (
@@ -472,6 +537,126 @@ def test_tailor_gan_converges_round2_builds_atomic_packet_and_updates_tracker(tm
     assert tracked.ats_score_before == result.ats_before.weighted_score
     assert tracked.ats_score_after == result.ats_after.weighted_score
     assert tracked.critic_score == 8.9
+
+
+def test_letter_only_revision_preserves_cv_and_cannot_reroll_identical_reviews(tmp_path: Path) -> None:
+    reqs = _sample_reqs().model_copy(update={
+        "must_have_skills": ("Python",), "nice_to_have_skills": (), "screening_prompts": (),
+    })
+    generator = _ScriptedLLMClient({
+        JobRequirements: [reqs],
+        TailoredCVPlan: [_clean_plan_round1()],
+        TailoredCoverLetter: [_clean_letter_round1(), _clean_letter_round1(), _clean_letter_round2()],
+    })
+    passing = AdversarialCritique(
+        human_authenticity=9, voice_match=9, keyword_naturalness=9, claim_plausibility=9,
+        specificity=9, overall_score=9, verdict="pass",
+    )
+    issue = CriticFlaggedSpan(
+        document="cover_letter", quoted_text="caught my attention", tell_category="generic",
+        fix_instruction="Explain the reason for choosing this team.",
+    )
+    critic = _ScriptedLLMClient({
+        AdversarialCritique: [passing.model_copy(update={"flagged_spans": (issue,)}), passing],
+    })
+    result = tailor_application_packet(
+        _sample_dossier(), _sample_snapshot(), generator, output_root=tmp_path, critic_client=critic,
+        review_notes="Review the forecast baseline.",
+    )
+    assert result.best_round == 3
+    assert [r.critique.verdict for r in result.rounds] == ["revise", "revise", "pass"]
+    assert len(critic.calls) == 2
+    assert all("Review the forecast baseline." not in user for _, _, user in critic.calls)
+    for model, _, user in generator.calls:
+        if model in (TailoredCVPlan, TailoredCoverLetter):
+            assert "Review the forecast baseline." in user
+    assert sum(model is TailoredCVPlan for model, _, _ in generator.calls) == 1
+
+
+def _panel_grade(**overrides: Any) -> DocumentReview:
+    scores = dict.fromkeys((
+        "cv_score", "cover_letter_score", "overall_score", "human_authenticity",
+        "voice_match", "keyword_naturalness", "claim_plausibility", "specificity",
+    ), 9.5)
+    return DocumentReview(**{**scores, "verdict": "pass", **overrides})
+
+
+def test_panel_revises_weaker_letter_blindly_and_keeps_individual_scores(tmp_path: Path) -> None:
+    reqs = _sample_reqs().model_copy(update={
+        "must_have_skills": ("Python",), "nice_to_have_skills": (), "screening_prompts": (),
+    })
+    generator = _ScriptedLLMClient({
+        JobRequirements: [reqs], TailoredCVPlan: [_clean_plan_round1()],
+    })
+    editor = _ScriptedLLMClient({
+        TailoredCoverLetter: [_clean_letter_round1(), _clean_letter_round2()],
+    }, model="editor")
+    first = _ScriptedLLMClient({DocumentReview: [_panel_grade(), _panel_grade()]}, model="first")
+    second = _ScriptedLLMClient({DocumentReview: [
+        _panel_grade(cover_letter_score=8.7, summary="Discuss a decision on the ship."),
+        _panel_grade(cv_score=9.2),
+    ]}, model="second")
+    dossier = _sample_dossier()
+    packet = tailor_application_packet(
+        dossier, _sample_snapshot(), generator, output_root=tmp_path,
+        reviewers=(first, second), letter_client=editor, target_score=9.0, max_rounds=3,
+        case_response="A fixed share with a holdout.",
+        review_notes="Private editorial advice.\n## CV\nKeep bullet B.\n## Cover letter\nRetain opening A.",
+    )
+    assert len(packet.rounds) == packet.best_round == 2
+    assert len(first.calls) == len(second.calls) == 2
+    assert first.calls == second.calls
+    for _, _, payload in first.calls:
+        assert "A fixed share with a holdout." in payload
+        assert "Private editorial advice." not in payload
+        assert "Discuss a decision on the ship." not in payload
+        assert dossier.identity.email not in payload
+    assert sum(model is TailoredCVPlan for model, _, _ in generator.calls) == 1
+    assert len(editor.calls) == 2
+    cv_prompt = next(user for model, _, user in generator.calls if model is TailoredCVPlan)
+    assert "Keep bullet B." in cv_prompt and "Retain opening A." not in cv_prompt
+    for _, _, user in editor.calls:
+        assert "Keep bullet B." not in user
+        assert "Retain opening A." in user and "Private editorial advice." in user
+    assert "Discuss a decision on the ship." in editor.calls[-1][2]
+    assert json.loads(packet.manifest_path.read_text())["writers"] == {
+        "cv": generator.model, "cover_letter": "editor",
+    }
+    report = json.loads(packet.critic_report_path.read_text())
+    assert report["rounds"][0]["reviews"]["second"]["cover_letter_score"] == 8.7
+    assert report["reviews"]["first"]["cv_score"] == 9.5
+    assert report["critique"]["overall_score"] == 9.2
+
+
+@pytest.mark.parametrize("reviewer", ["writer", "editor"])
+def test_panel_rejects_writer_reviewing_own_work(tmp_path: Path, reviewer: str) -> None:
+    writer = _ScriptedLLMClient({}, model="writer")
+    editor = _ScriptedLLMClient({}, model="editor")
+    with pytest.raises(ValueError, match="independent"):
+        tailor_application_packet(
+            _sample_dossier(), _sample_snapshot(), writer, output_root=tmp_path,
+            letter_client=editor,
+            reviewers=(_ScriptedLLMClient({}, model=reviewer), _ScriptedLLMClient({}, model="other")),
+        )
+    assert not writer.calls and not editor.calls
+
+
+def test_panel_never_averages_away_a_weak_or_missing_review() -> None:
+    grades = {"a": _panel_grade(), "b": _panel_grade(cover_letter_score=6)}
+    assert panel_verdict(grades).verdict == "revise"
+    assert panel_verdict(grades).overall_score == 6
+    with pytest.raises(ValueError):
+        panel_verdict({"a": _panel_grade()})
+    first = _ScriptedLLMClient({DocumentReview: [_panel_grade()]}, model="first")
+    with pytest.raises(ValueError):
+        review_panel("cv", "letter", _sample_snapshot(), _sample_dossier(), [first, first])
+    assert not first.calls
+    from job_crawler.llm.openai_client import LLMError
+    broken = _FailingCriticClient()
+    broken.model = "unavailable"
+    with pytest.raises(LLMError):
+        review_panel("cv", "letter", _sample_snapshot(), _sample_dossier(), [first, broken])
+    assert broken.calls == 1
 
 
 def test_tailor_gan_retains_best_verified_round_when_max_rounds_reached(tmp_path: Path) -> None:
@@ -850,25 +1035,28 @@ def test_tailor_gan_degrades_gracefully_when_all_critics_fail(tmp_path: Path) ->
     assert result.cover_letter_pdf_path.exists()
 
 
-def test_cover_letter_generator_builds_two_column_requirement_evidence_table_and_framework_prompt() -> None:
+def test_cover_letter_generator_uses_evidence_and_removes_duplicate_signatures() -> None:
     from job_crawler.tailor.cover_letter import generate_cover_letter
 
     dossier = _sample_dossier()
     snapshot = _sample_snapshot()
     reqs = _sample_reqs()
     match_report = match_dossier_to_requirements(dossier, reqs)
-    llm = _ScriptedLLMClient({TailoredCoverLetter: [_clean_letter_round2()]})
+    letter = _clean_letter_round2()
+    signed = letter.model_copy(update={
+        "sign_off": "Best regards,\nAda Lovelace",
+        "paragraphs": (*letter.paragraphs, "Ada Lovelace"),
+    })
+    llm = _ScriptedLLMClient({TailoredCoverLetter: [signed]})
 
-    generate_cover_letter(dossier, snapshot, reqs, match_report, llm)
+    assert generate_cover_letter(dossier, snapshot, reqs, match_report, llm) == letter
 
     assert len(llm.calls) == 1
     _, system_prompt, user_prompt = llm.calls[0]
 
-    # System prompt encodes the killer cover letter framework
-    assert "targeted marketing pitch" in system_prompt
     assert "top_requirement_evidence_table" in system_prompt
-    assert "4-beat narrative proof" in system_prompt
-    assert 'Genuine "Why This Company?"' in system_prompt
+    assert "August 2026" in user_prompt
+    assert dossier.qa_bank.work_authorization["NO"] not in user_prompt
 
     # User prompt passes structured two-column requirement -> evidence table without leaking true gaps
     marker = "Target Role & Posting Context:\n"
@@ -923,7 +1111,7 @@ def test_cover_letter_generator_builds_two_column_requirement_evidence_table_and
     assert [row["jd_requirement"] for row in ranked] == ["PyTorch", "Distributed Systems"]
 
 
-def test_critic_prompt_enforces_cover_letter_narrative_and_anti_regurgitation_rubric() -> None:
+def test_critic_receives_full_posting_and_source_evidence_without_a_passing_example() -> None:
     snapshot = _sample_snapshot()
     critic = _ScriptedLLMClient(
         {
@@ -943,12 +1131,16 @@ def test_critic_prompt_enforces_cover_letter_narrative_and_anti_regurgitation_ru
         model="fake-critic",
     )
 
-    critique_application("CV text", "Letter text", snapshot, ("sample",), critic)
+    dossier = _sample_dossier()
+    snapshot = snapshot.model_copy(update={"description": "a" * 2500 + "A dilemma at the very end."})
+    critique_application("CV text", "Letter text", snapshot, ("sample",), critic, dossier=dossier)
     assert len(critic.calls) == 1
-    _, system_prompt, _ = critic.calls[0]
-    assert "resume-regurgitation" in system_prompt
-    assert "theme -> context -> specific action -> why it matters" in system_prompt
-    assert "Why this company?" in system_prompt
+    _, system, user = critic.calls[0]
+    assert "case or postscript" in system
+    assert "A dilemma at the very end." in user
+    assert dossier.experiences[0].bullets[0].text in user
+    assert dossier.qa_bank.work_authorization["NO"] not in user
+    assert '"verdict": "pass"' not in user
 
 
 def _pool_dossier() -> CandidateDossier:
@@ -1132,6 +1324,24 @@ def test_build_render_cv_data_preserves_all_experiences_and_bullets_even_when_ll
     empty_exp_cv = build_render_cv_data(dossier, incomplete_plan.model_copy(update={"experience_ids": ()}))
     assert len(empty_exp_cv.experiences) == 2
     assert verify_tailored_content(dossier, incomplete_plan, cv_data).passed is True
+
+
+def test_experience_order_requires_a_complete_permutation() -> None:
+    from job_crawler.tailor.cv_tailor import build_render_cv_data
+    from job_crawler.tailor.verifier import verify_tailored_content
+
+    dossier = _pool_dossier()
+    plan = TailoredCVPlan(
+        experience_ids=("ntnu_ta", "nordic_ai"),
+        project_ids=("proj_ml_serve", "proj_dist_train"),
+    )
+    expected = [entry.organization for entry in dossier.experiences]
+    cv = build_render_cv_data(dossier, plan)
+    assert [entry.organization for entry in cv.experiences] == expected[::-1]
+    assert verify_tailored_content(dossier, plan, cv).passed
+    for invalid in [("ntnu_ta",), ("ntnu_ta", "unknown"), ("ntnu_ta", "ntnu_ta")]:
+        fallback = build_render_cv_data(dossier, plan.model_copy(update={"experience_ids": invalid}))
+        assert [entry.organization for entry in fallback.experiences] == expected
 
 
 def test_project_pool_ranking_slot_enforcement_and_prompt_contract() -> None:

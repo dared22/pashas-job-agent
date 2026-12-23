@@ -81,6 +81,38 @@ uv run python scripts/eval_jev.py --dataset path/to/labeled_postings.jsonl
 
 Pass `--plain` / `--no-color` (or set `NO_COLOR=1`) to disable banners, spinners, and ANSI colors.
 
+## Tailoring an application
+
+With a validated `dossier.yaml` in your config directory and a cached posting, generate a CV, cover letter, screening answers and review reports locally. The command updates the application tracker without submitting anything.
+
+```bash
+uv run job-crawler tailor JOB_ID --max-rounds 4 --feedback-file notes.txt
+```
+
+Use the optional UTF-8 notes file for editorial priorities for one posting. Text before the first heading or under `## Shared` goes to all writers, including screening answers. Use `## CV` and `## Cover letter` to direct feedback or a previous draft to just one writer. Reviewers see the resulting documents, posting, voice samples and candidate evidence. Keep secrets out of the notes and dossier. The configured model providers process these inputs.
+
+If an employer asks you to critique a model, put its name and actual response in a separate UTF-8 file. Both the letter writer and reviewers can then check what it said. You can also request independent reviews on the configured generator endpoint.
+
+```bash
+uv run job-crawler tailor JOB_ID --max-rounds 3 \
+  --case-answer-file answer.txt --feedback-file notes.txt \
+  --letter-model deepseek/deepseek-v4.1-flash \
+  --review-model google/gemini-4-neon --review-model openai/gpt-6.2-sol \
+  --target-score 9.5
+```
+
+The optional `--letter-model` selects a separate writer for the letter and its revisions. The configured generator still writes the CV and screening answers. The packet manifest records both writers.
+
+Each review model receives the same application independently. Choose at least two distinct reviewers, separate from both writers. These model IDs use the generator endpoint and credentials. Each distinct draft that clears verification and PDF checks costs one review per model, plus any retries. With panel review enabled, a failed reviewer stops the run without replacing the saved packet. The default single-critic behavior is unchanged.
+
+The panel must agree to pass. The reported score is the lowest overall or document score across reviewers. The optional target controls when to stop revising, across both documents and all five criteria. It does not change any reviewer's grades or the standard pass threshold. The best verified round is retained if the target is missed. Individual grades and objections are in `critic_report.json`.
+
+Put confirmed availability in `qa_bank.earliest_start` and any confirmed `Preferred office`, `Preferred workload` or `Preferred duration` in `qa_bank.custom_answers`. These settings apply across postings using that dossier.
+
+For a single posting, prefix a custom answer with `job:JOB_ID:`. For example, `job:abc123:Preferred duration` overrides the duration for job `abc123` only. Use `job:abc123:Earliest start` to override its start date. Tailoring removes other postings’ answers before passing the dossier to a writer or reviewer.
+
+Check `packets/JOB_ID/critic_report.json` and `qa_answers.json` in the state directory before applying. The best available draft can still have a `revise` verdict or questions marked `needs_user_input` when the round limit is reached.
+
 ## Testing
 
 ```bash

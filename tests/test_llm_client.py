@@ -72,6 +72,20 @@ def _client(
     return OpenAICompatClient(api_key=api_key, base_url=base_url, transport=transport, **kwargs)
 
 
+@pytest.mark.parametrize(("base", "limit"), [
+    (DEFAULT_OPENAI_BASE_URL, "max_completion_tokens"),
+    ("https://openrouter.ai/api/v1", "max_tokens"),
+])
+def test_client_bounds_review_completion(base: str, limit: str) -> None:
+    transport, requests = _mock_transport(
+        ['{"title":"Review","score":8}'], expected_url=base + "/chat/completions",
+    )
+    with _client(transport, base_url=base, max_completion_tokens=3000, reasoning_effort="low") as client:
+        client.complete_json("system", "user", _SamplePayload)
+    assert requests[0][limit] == 3000
+    assert requests[0]["reasoning_effort"] == "low"
+
+
 def test_client_implements_protocol_disallows_custom_sdk_client_and_never_leaks_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

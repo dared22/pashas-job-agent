@@ -22,13 +22,14 @@ from job_crawler.models.llm import LLMClient
 from job_crawler.models.tailor import (
     AdversarialCritique,
     ApplicationPacketResult,
+    DocumentReview,
     JobRequirements,
     TailorRoundRecord,
     TailoredCVPlan,
     VerificationReport,
 )
 from job_crawler.tailor.cover_letter import build_render_cover_letter_data, generate_cover_letter
-from job_crawler.tailor.critic import critique_application
+from job_crawler.tailor.critic import MIN_AXIS_SCORE, critique_application, panel_verdict, review_panel
 from job_crawler.tailor.cv_tailor import (
     build_baseline_cv_data,
     build_render_cv_data,
@@ -96,18 +97,49 @@ def _baseline_cv_text(dossier: CandidateDossier, tmp_dir: Path) -> str:
         return "\n".join(p for p in parts if p)
 
 
-def _candidate_rank(record: TailorRoundRecord) -> tuple[bool, bool, bool, float, float, int]:
-    error_count = sum(1 for issue in record.verification.issues if issue.severity == "error")
-    critic_passed = record.critique is not None and record.critique.verdict == "pass"
-    critic_score = record.critique.overall_score if record.critique is not None else -1.0
+def _candidate_rank(record: TailorRoundRecord) -> tuple[bool, bool, bool, float, float, int, float]:
+    """Prefer a balanced review over a higher aggregate hiding a weak dimension."""
+    critique = record.critique
+    weakest = -1.0
+    if critique:
+        weakest = min(
+            critique.human_authenticity,
+            critique.voice_match,
+            critique.keyword_naturalness,
+            critique.claim_plausibility,
+            critique.specificity,
+        )
+        if record.reviews:
+            weakest = min(weakest, critique.overall_score)
     return (
         record.verification.passed,
         record.ats_parse.passed,
-        critic_passed,
-        critic_score,
+        critique is not None and critique.verdict == "pass",
+        weakest,
+        critique.overall_score if critique else -1.0,
+        -len(record.verification.issues),
         record.keyword_coverage.weighted_score,
-        -error_count,
     )
+
+
+def _writer_notes(notes: str) -> tuple[str, str, str]:
+    """Route optional Markdown sections without leaking CV edits into the letter or Q&A."""
+    sections: dict[str, list[str]] = {"shared": [], "cv": [], "cover letter": []}
+    section = "shared"
+    for line in notes.splitlines():
+        label = line.strip().casefold()
+        if label.startswith("## ") and label[3:] in sections:
+            section = label[3:]
+        else:
+            sections[section].append(line)
+
+    def guidance(key: str) -> str:
+        content = "\n".join(sections["shared"] + sections.get(key, [])).strip()
+        if not content:
+            return ""
+        return "Reviewer notes for this role (never a source of candidate facts):\n" + content + "\n"
+
+    return guidance("cv"), guidance("cover letter"), guidance("qa")
 
 
 def _build_revision_feedback(
@@ -147,9 +179,14 @@ def _build_revision_feedback(
                 letter_lines.append(line)
             else:
                 cv_lines.append(line)
-        if not critique.flagged_spans and critique.summary:
-            cv_lines.append(f"- [critic] {critique.summary}")
-            letter_lines.append(f"- [critic] {critique.summary}")
+        if not critique.flagged_spans:
+            reason = critique.summary or "Review the weakest claims and make the fit more specific."
+            cv_lines.append(f"- [critic] {reason}")
+            letter_lines.append(f"- [critic] {reason}")
+        else:
+            for lines in (cv_lines, letter_lines):
+                if lines:
+                    lines.append("Treat proposed fixes as editorial advice only. Verify every fact against the dossier.")
 
     return "\n".join(cv_lines), "\n".join(letter_lines)
 
@@ -178,12 +215,26 @@ def tailor_application_packet(
     tracker_store: ApplicationStore | None = None,
     max_rounds: int = 3,
     enable_critic: bool = True,
+    review_notes: str = "",
+    reviewers: tuple[LLMClient, ...] = (),
+    letter_client: LLMClient | None = None,
+    case_response: str = "",
+    target_score: float = MIN_AXIS_SCORE,
     now: datetime | None = None,
 ) -> ApplicationPacketResult:
     """Run the bounded Generator -> Verifier -> Typst -> ATS -> Critic GAN loop and write packet."""
     if isinstance(max_rounds, bool) or not isinstance(max_rounds, int) or max_rounds < 1:
         raise ValueError("max_rounds must be a positive integer")
+    if reviewers and (not enable_critic or critic_client is not None):
+        raise ValueError("Use a review panel or a single critic, never both.")
+    if reviewers and (len(reviewers) < 2 or len({r.model for r in reviewers}) != len(reviewers)):
+        raise ValueError("Supply at least two distinct review models.")
+    if any(r.model in {llm_client.model, (letter_client or llm_client).model} for r in reviewers):
+        raise ValueError("Review models must be independent of both writers.")
+    if not MIN_AXIS_SCORE <= target_score <= 10 or (target_score != MIN_AXIS_SCORE and not reviewers):
+        raise ValueError("A custom target requires a review panel and a score from 8.5 to 10.")
 
+    dossier = dossier.model_copy(update={"qa_bank": dossier.qa_bank.for_job(snapshot.job_id)})
     ts = ensure_utc(now)
     date_str = ts.strftime("%B %d, %Y")
 
@@ -197,9 +248,18 @@ def tailor_application_packet(
     best_candidate: _RoundCandidate | None = None
     last_render_error: DocumentRenderError | None = None
     dedicated_critic_failed = False
+    reviews: dict[tuple[str, str], AdversarialCritique] = {}
+    panel_cache: dict[tuple[str, str], dict[str, DocumentReview]] = {}
 
+    # Keep external editorial direction across rounds, independent of the blind critic.
+    cv_notes, letter_notes, qa_notes = _writer_notes(review_notes)
+    case_context = ""
+    if case_response.strip():
+        case_context = "Actual response to the employer's case (reference only):\n" + case_response.strip() + "\n"
     cv_feedback = ""
     letter_feedback = ""
+    plan = None
+    letter = None
 
     with tempfile.TemporaryDirectory(prefix="tailor_gan_") as tmp_name:
         tmp_dir = Path(tmp_name)
@@ -214,27 +274,24 @@ def tailor_application_packet(
         )
 
         for round_num in range(1, max_rounds + 1):
-            plan = generate_cv_plan(
-                dossier,
-                snapshot,
-                reqs,
-                match_report,
-                llm_client,
-                feedback=cv_feedback,
-            )
+            if plan is None or cv_feedback:
+                if plan is not None:
+                    cv_feedback += "\nPrior CV plan to revise (retain unaffected choices):\n" + plan.model_dump_json()
+                plan = generate_cv_plan(
+                    dossier, snapshot, reqs, match_report, llm_client, feedback=cv_notes + cv_feedback,
+                )
             cv_data = build_render_cv_data(
                 dossier,
                 plan,
                 fallback_project_ids=fallback_project_ids,
             )
-            letter = generate_cover_letter(
-                dossier,
-                snapshot,
-                reqs,
-                match_report,
-                llm_client,
-                feedback=letter_feedback,
-            )
+            if letter is None or letter_feedback:
+                if letter is not None:
+                    letter_feedback += "\nPrior letter to revise (retain unaffected text):\n" + letter.model_dump_json()
+                letter = generate_cover_letter(
+                    dossier, snapshot, reqs, match_report, letter_client or llm_client,
+                    feedback=letter_notes + case_context + letter_feedback, cv_data=cv_data,
+                )
             letter_data = build_render_cover_letter_data(
                 dossier,
                 snapshot,
@@ -309,7 +366,18 @@ def tailor_application_packet(
 
             critique: AdversarialCritique | None = None
             critic_unavailable = False
-            if enable_critic and verification.passed and ats_parse.passed:
+            # Identical PDF text should never earn a different verdict by retrying.
+            review_key = (cv_render.extracted_text, letter_render.extracted_text)
+            can_review = enable_critic and verification.passed and ats_parse.passed
+            if can_review:
+                critique = reviews.get(review_key)
+            if can_review and critique is None and reviewers:
+                panel_cache[review_key] = review_panel(
+                    *review_key, snapshot, dossier, reviewers, case_response=case_response,
+                )
+                critique = panel_verdict(panel_cache[review_key])
+                reviews[review_key] = critique
+            elif can_review and critique is None:
                 if critic_client is not None and not dedicated_critic_failed:
                     try:
                         critique = critique_application(
@@ -318,6 +386,8 @@ def tailor_application_packet(
                             snapshot,
                             dossier.style.voice_samples,
                             critic_client,
+                            dossier=dossier,
+                            case_response=case_response,
                         )
                     except LLMError:
                         dedicated_critic_failed = True
@@ -329,9 +399,13 @@ def tailor_application_packet(
                             snapshot,
                             dossier.style.voice_samples,
                             llm_client,
+                            dossier=dossier,
+                            case_response=case_response,
                         )
                     except LLMError:
                         critic_unavailable = True
+                if critique is not None:
+                    reviews[review_key] = critique
 
             round_record = TailorRoundRecord(
                 round_number=round_num,
@@ -339,6 +413,7 @@ def tailor_application_packet(
                 ats_parse=ats_parse,
                 keyword_coverage=keyword_coverage,
                 critique=critique,
+                reviews=panel_cache.get(review_key, {}),
             )
             rounds.append(round_record)
 
@@ -355,7 +430,9 @@ def tailor_application_packet(
             if verification.passed and ats_parse.passed:
                 if not enable_critic or critic_unavailable:
                     break
-                if critique is not None and critique.verdict == "pass":
+                if critique is not None and critique.verdict == "pass" and (
+                    not reviewers or panel_verdict(round_record.reviews, target_score).verdict == "pass"
+                ):
                     break
 
             cv_feedback, letter_feedback = _build_revision_feedback(
@@ -364,6 +441,17 @@ def tailor_application_packet(
                 keyword_coverage,
                 critique,
             )
+            if round_record.reviews:
+                # Never show reviewers one another's scores or ask the writer to chase numbers.
+                for review in round_record.reviews.values():
+                    if review.summary:
+                        advice = "\nIndependent review. Preserve strengths and resolve evidence-backed issues only. " + review.summary
+                        if review.cv_score < target_score:
+                            cv_feedback += advice
+                        if review.cover_letter_score < target_score:
+                            letter_feedback += advice
+                if not cv_feedback and not letter_feedback:
+                    break
 
     if best_candidate is None:
         if any(not r.verification.passed for r in rounds):
@@ -380,7 +468,9 @@ def tailor_application_packet(
             raise last_render_error
         raise DocumentRenderError("Failed to render any valid CV/Cover Letter PDF across tailoring rounds.")
 
-    qa_answers = generate_qa_answers(dossier, snapshot, reqs, llm_client=llm_client)
+    qa_answers = generate_qa_answers(
+        dossier, snapshot, reqs, llm_client=llm_client, review_notes=qa_notes + case_context,
+    )
 
     result = write_application_packet(
         output_root=Path(output_root),
@@ -394,6 +484,7 @@ def tailor_application_packet(
         qa_answers=qa_answers,
         best_round=best_candidate.round_record.round_number,
         rounds=rounds,
+        writers={"cv": llm_client.model, "cover_letter": (letter_client or llm_client).model},
         ats_before=ats_before,
         ats_after=best_candidate.round_record.keyword_coverage,
         now=ts,
