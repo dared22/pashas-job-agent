@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from typing import Any
 
-from job_crawler.models.profile import CandidateProfile
+from job_crawler.models import CandidateProfile
 from job_crawler.pipeline.normalize import employer_key, normalize_job_country
 
 _MAX_RANK_NODES = 20_000

@@ -12,11 +12,11 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from job_crawler.config.defaults import legacy_default_profile
-from job_crawler.models.application import ApplicationRecord, PostingSnapshot, StatusTransition
-from job_crawler.models.job import LedgerRecord, VerifiedCandidate
-from job_crawler.models.profile import CoverageConfig
-from job_crawler.models.source import SourceAttempt
+from job_crawler.config.io import legacy_default_profile
+from job_crawler.models import ApplicationRecord, PostingSnapshot, StatusTransition
+from job_crawler.models import LedgerRecord, VerifiedCandidate
+from job_crawler.models import CoverageConfig
+from job_crawler.models import SourceAttempt
 from job_crawler.pipeline.postings import (
     detect_ats_platform,
     job_id_for_url,

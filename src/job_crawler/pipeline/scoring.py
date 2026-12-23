@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from job_crawler._common import ensure_utc
-from job_crawler.models.profile import CandidateProfile
+from job_crawler.models import CandidateProfile
 from job_crawler.pipeline.normalize import (
     combined_text,
     infer_lane,

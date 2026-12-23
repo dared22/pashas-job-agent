@@ -7,8 +7,8 @@ from collections.abc import Mapping
 from datetime import date, datetime
 from typing import Any
 from job_crawler._common import ensure_utc
-from job_crawler.models.application import ApplicationRecord, PostingSnapshot
-from job_crawler.models.job import LedgerRecord, SelectedJob, VerifiedCandidate
+from job_crawler.models import ApplicationRecord, PostingSnapshot
+from job_crawler.models import LedgerRecord, SelectedJob, VerifiedCandidate
 from job_crawler.pipeline.gates import _FINN_TZ, _is_finn_job
 from job_crawler.pipeline.normalize import parse_datetime
 

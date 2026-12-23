@@ -11,8 +11,8 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from job_crawler._common import ensure_utc
-from job_crawler.models.profile import CandidateProfile
-from job_crawler.models.source import SourceAttempt
+from job_crawler.models import CandidateProfile
+from job_crawler.models import SourceAttempt
 from job_crawler.pipeline.normalize import (
     canonicalize_url,
     clean_text,

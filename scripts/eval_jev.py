@@ -13,13 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from job_crawler.cli.app import _redact_secrets
-from job_crawler.config.defaults import legacy_default_profile
-from job_crawler.config.loader import load_profile
-from job_crawler.config.paths import resolve_paths
-from job_crawler.config.secrets import load_secrets
+from job_crawler.config.io import legacy_default_profile
+from job_crawler.config.io import load_profile
+from job_crawler.config.settings import resolve_paths
+from job_crawler.config.settings import load_secrets
 from job_crawler.llm import NO_TRACK_MATCH, JevError, LLMError, OpenRouterJevClient
-from job_crawler.models.profile import CandidateProfile
-from job_crawler.models.source import RawLead
+from job_crawler.models import CandidateProfile
+from job_crawler.models import RawLead
 
 _BOOL_FIELDS: tuple[tuple[str, str], ...] = (
     ("is_open", "is_open_prob"), ("phd_required", "phd_required_prob"),

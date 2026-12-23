@@ -6,7 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 from job_crawler.models.dossier import CandidateDossier
-from job_crawler.models.profile import _FrozenModel
+from job_crawler.models import _FrozenModel
 
 _EMAIL_RE = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"

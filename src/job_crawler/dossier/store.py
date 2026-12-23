@@ -8,7 +8,7 @@ import yaml
 from pydantic import ValidationError
 
 from job_crawler._common import atomic_write_text
-from job_crawler.config.loader import _YAML12SafeDumper, _YAML12SafeLoader
+from job_crawler.config.io import _YAML12SafeDumper, _YAML12SafeLoader
 from job_crawler.models.dossier import CandidateDossier
 
 

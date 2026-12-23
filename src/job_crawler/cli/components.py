@@ -18,10 +18,10 @@ from rich.text import Text
 from job_crawler.cli.theme import (
     AMBER_WARNING, CORAL_ERROR, CYAN_ACCENT, MINT_SUCCESS, MUTED_GRAY, ORCHID_ACCENT, PINK_PRIMARY, is_plain_console,
 )
-from job_crawler.models.delivery import DeliveryResult
-from job_crawler.models.job import DigestArtifact, SelectedJob
-from job_crawler.models.profile import CandidateProfile, TrackConfig
-from job_crawler.models.source import SourceAttempt, SourceStatus
+from job_crawler.models import DeliveryResult
+from job_crawler.models import DigestArtifact, SelectedJob
+from job_crawler.models import CandidateProfile, TrackConfig
+from job_crawler.models import SourceAttempt, SourceStatus
 
 DoctorStatus = Literal["ok", "warn", "error", "skip"]
 MessageLevel = Literal["info", "success", "warning", "error"]

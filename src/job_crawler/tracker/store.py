@@ -12,7 +12,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from job_crawler._common import atomic_write_text, ensure_utc, fsync_directory, interprocess_lock
-from job_crawler.models.application import (
+from job_crawler.models import (
     APPLICATION_STATUSES,
     ATSPlatform,
     ApplicationRecord,

@@ -13,13 +13,13 @@ import pytest
 from _helpers import json_response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from job_crawler.config.secrets import SecretsConfig
+from job_crawler.config.settings import SecretsConfig
 from job_crawler.llm import (
     DEFAULT_OPENAI_BASE_URL, LLMAuthenticationError, LLMError, LLMResponseError,
     OpenAICompatClient, extract_json_object, strip_url_userinfo,
 )
-from job_crawler.llm.openai_client import _extract_message_text
-from job_crawler.models.llm import CVAnalysisResult, LLMClient, PostingEvidence
+from job_crawler.llm.client import _extract_message_text
+from job_crawler.models import CVAnalysisResult, LLMClient, PostingEvidence
 
 _TEST_KEY = "sk-test-12345678"
 _DEFAULT_CHAT_URL = f"{DEFAULT_OPENAI_BASE_URL}/chat/completions"

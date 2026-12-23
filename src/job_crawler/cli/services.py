@@ -25,9 +25,9 @@ from job_crawler.cli.app import (
 )
 from job_crawler.cli.components import DoctorCheck, render_job_cards
 from job_crawler.cli.theme import QUESTIONARY_STYLE
-from job_crawler.config.defaults import REPO_ROOT
-from job_crawler.config.loader import load_profile, load_sources
-from job_crawler.config.secrets import SecretsConfig
+from job_crawler.config.io import REPO_ROOT
+from job_crawler.config.io import load_profile, load_sources
+from job_crawler.config.settings import SecretsConfig
 from job_crawler.delivery import (
     DeliveryChannel, DeliveryStore, TelegramDeliveryChannel, TerminalDeliveryChannel,
     build_delivery_record, install_httpx_token_redaction,
@@ -38,12 +38,12 @@ from job_crawler.dossier import (
 )
 from job_crawler.extraction import run_extraction_pipeline
 from job_crawler.llm import OpenAICompatClient, OpenRouterJevClient
-from job_crawler.llm.openai_client import _resolve_effective_base_url, _validate_and_split_base_url
-from job_crawler.models.delivery import DeliveryChannelType, DeliveryRecord, DeliveryResult
-from job_crawler.models.job import LedgerRecord
-from job_crawler.models.llm import LLMClient, TriageClient
-from job_crawler.models.profile import CandidateProfile
-from job_crawler.models.source import SourcesConfig
+from job_crawler.llm.client import resolve_effective_base_url, validate_and_split_base_url
+from job_crawler.models import DeliveryChannelType, DeliveryRecord, DeliveryResult
+from job_crawler.models import LedgerRecord
+from job_crawler.models import LLMClient, TriageClient
+from job_crawler.models import CandidateProfile
+from job_crawler.models import SourcesConfig
 from job_crawler.onboarding import (
     DisclosureDeclinedError, build_privacy_disclosure, display_privacy_disclosure,
     extract_cv, prepare_cv_text_for_llm, run_onboarding_wizard,
@@ -430,7 +430,7 @@ def _handle_doctor_network(
     try:
         if cli_ctx.secrets.has_llm:
             try:
-                clean_base, basic_auth = _validate_and_split_base_url(_resolve_effective_base_url(cli_ctx.secrets.effective_llm_base_url()))
+                clean_base, basic_auth = validate_and_split_base_url(resolve_effective_base_url(cli_ctx.secrets.effective_llm_base_url()))
             except Exception:
                 add("Network: LLM", "error", "Invalid OPENAI_BASE_URL configuration")
             else:
@@ -444,12 +444,12 @@ def _handle_doctor_network(
                     add("Network: LLM", "error", f"Connection failed: {type(exc).__name__}")
 
         if cli_ctx.secrets.has_jev:
-            from job_crawler.llm.jev_client import JevAuthenticationError, JevError, _parse_noul_answer, _validate_jev_api_url
-            from job_crawler.llm.openai_client import LLMResponseError
+            from job_crawler.llm.jev import JevAuthenticationError, JevError, parse_noul_answer, validate_jev_api_url
+            from job_crawler.llm.client import LLMResponseError
 
             raw_jev = cli_ctx.secrets.effective_jev_api_url()
             try:
-                _validate_jev_api_url(raw_jev)
+                validate_jev_api_url(raw_jev)
             except JevError:
                 add("Network: Jev (OpenRouter)", "error", "Invalid JEV_API_URL configuration")
             else:
@@ -467,7 +467,7 @@ def _handle_doctor_network(
                 except JevError as exc:
                     add("Network: Jev (OpenRouter)", "error", _redact_secrets(str(exc), cli_ctx.secrets))
                 else:
-                    add("Network: Jev (OpenRouter)", *(("ok", f"Decisions API reachable (HTTP 200, model={probe_model})") if _parse_noul_answer(ans, "ping") is not None else ("warn", "Decisions API returned HTTP 200 without a usable probe answer")))
+                    add("Network: Jev (OpenRouter)", *(("ok", f"Decisions API reachable (HTTP 200, model={probe_model})") if parse_noul_answer(ans, "ping") is not None else ("warn", "Decisions API returned HTTP 200 without a usable probe answer")))
 
         if cli_ctx.secrets.has_telegram:
             install_httpx_token_redaction()

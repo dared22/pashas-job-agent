@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 
-from job_crawler.models.application import PostingSnapshot
-from job_crawler.models.llm import LLMClient
-from job_crawler.models.tailor import JobRequirements
+from job_crawler.models import PostingSnapshot
+from job_crawler.models import LLMClient
+from job_crawler.models import JobRequirements
 
 _SYSTEM_PROMPT = """\
 You are a precise technical job-posting analyst.

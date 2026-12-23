@@ -25,25 +25,25 @@ from job_crawler.cli.app import (
 )
 from job_crawler.cli.components import DoctorCheck
 from job_crawler.cli.theme import build_console
-from job_crawler.config.defaults import default_sources_config, legacy_default_profile
-from job_crawler.config.loader import ConfigError, load_profile, load_sources, save_profile, save_sources
-from job_crawler.config.paths import AppPaths, resolve_paths
-from job_crawler.config.secrets import OPENROUTER_BASE_URL, SecretsConfig, load_secrets
+from job_crawler.config.io import default_sources_config, legacy_default_profile
+from job_crawler.config.io import ConfigError, load_profile, load_sources, save_profile, save_sources
+from job_crawler.config.settings import AppPaths, resolve_paths
+from job_crawler.config.settings import OPENROUTER_BASE_URL, SecretsConfig, load_secrets
 from job_crawler.delivery.store import DeliveryStore
-from job_crawler.delivery.telegram import (
+from job_crawler.delivery.channels import (
     DEFAULT_TELEGRAM_API_BASE_URL, _redact_bot_paths_str, install_httpx_token_redaction,
 )
 from job_crawler.documents.ats_check import extract_pdf_text
 from job_crawler.dossier.store import load_dossier
 from job_crawler.llm import OpenAICompatClient
-from job_crawler.models.application import (
+from job_crawler.models import (
     ApplicationRecord, ApplicationStatus, PostingSnapshot, SAFE_JOB_ID_RE,
 )
-from job_crawler.models.delivery import DeliveryChannelType, DeliveryRecord, DeliveryResult
-from job_crawler.models.job import SelectedJob
-from job_crawler.models.profile import CandidateProfile, DeliveryConfig
-from job_crawler.models.source import SourcesConfig
-from job_crawler.models.tailor import ApplicationPacketResult
+from job_crawler.models import DeliveryChannelType, DeliveryRecord, DeliveryResult
+from job_crawler.models import SelectedJob
+from job_crawler.models import CandidateProfile, DeliveryConfig
+from job_crawler.models import SourcesConfig
+from job_crawler.models import ApplicationPacketResult
 from job_crawler.onboarding.cv_extract import SUPPORTED_CV_EXTENSIONS, extract_cv_text
 from job_crawler.onboarding.prompts import MAX_CV_PROMPT_CHARS
 from job_crawler.onboarding.wizard import PrivacyDisclosure, run_onboarding_wizard

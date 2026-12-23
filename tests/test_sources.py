@@ -14,7 +14,7 @@ import pytest
 from pydantic import SecretStr
 
 from _helpers import html_response, json_response, make_http_client, make_lead, write_json
-from job_crawler.config.secrets import SecretsConfig
+from job_crawler.config.settings import SecretsConfig
 from job_crawler.models import (
     ATSBoardsConfig, BindeleddetSourceConfig, BoardTarget, BraveSearchConfig,
     CandidateProfile, FinnSourceConfig, GeographyConfig, HardGatesConfig,
@@ -26,8 +26,8 @@ from job_crawler.sources import (
     LinkedInStagingAdapter, build_brave_queries, build_finn_queries,
     canonical_finn_url, discover_leads, infer_country, parse_finn_search_html, strip_html,
 )
-from job_crawler.sources.finn import _parse_finn_timestamp
-from job_crawler.sources.lever import _parse_lever_posting
+from job_crawler.sources.nordic import _parse_finn_timestamp
+from job_crawler.sources.ats import _parse_lever_posting
 
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
 

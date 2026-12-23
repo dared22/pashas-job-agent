@@ -1,0 +1,60 @@
+{
+  "fit_rubric": [
+    "Unrelated: completely outside the candidate's target tracks or background",
+    "Weak match: minimal overlap with target tracks or clearly wrong focus",
+    "Plausible fit: partial overlap and worth reviewing further",
+    "Strong fit: clear alignment with the candidate's target tracks and skills",
+    "Ideal match: standout early-career fit directly matching candidate summary and tracks"
+  ],
+  "seniority": {
+    "internship": "Internship, summer intern, working student, or student placement.",
+    "graduate": "Graduate program, new grad, trainee, or entry-level university graduate role.",
+    "junior": "Junior or early-career role typically requiring 0-3 years of experience.",
+    "mid": "Mid-level individual contributor role typically requiring 3-5 years of experience.",
+    "senior_plus": "Senior, staff, principal, lead, manager, director, VP, or executive role.",
+    "unclear": "Seniority level is not stated or cannot be determined from the text."
+  },
+  "metadata_nouls": {
+    "is_plausible_match": [
+      "Based on this job title, company, location, and short snippet, could this plausibly be a relevant {seniority} role for one of the candidate's target tracks (even if phrased in Norwegian or using synonym job titles)?",
+      "Plausibly relevant to the candidate's domain/tracks or ambiguous enough to inspect the full page.",
+      "Clearly unrelated industry/profession (e.g. nurse, truck driver, retail, chef, HR, accounting)."
+    ],
+    "is_senior_or_irrelevant": [
+      "Is this listing clearly an executive/senior/managerial role (e.g. Senior, Staff, Principal, Director, VP, Lead, Erfaren/Fagansvarlig requiring many years) or obviously outside the candidate's target seniority and technical tracks?",
+      "Explicitly senior/managerial or clearly outside technical tracks.",
+      "Early-career, junior, intern, graduate, or seniority is unclear from metadata alone."
+    ]
+  },
+  "full_text_nouls": {
+    "is_valid_single_posting": [
+      "Is posting_text an individual job posting for a specific role (rather than a multi-job careers index/listing page, login/auth wall, cookie wall, or 404 error)?",
+      "Describes a single specific open or closed job vacancy.",
+      "Careers homepage, search listing with multiple jobs, login prompt, or error page."
+    ],
+    "is_open": [
+      "Is this job posting currently open and accepting applications (not closed, filled, expired, or inactive)?",
+      "Active posting accepting applications or no closure notice present.",
+      "Explicitly states the role is closed, filled, expired, or no longer accepting applications."
+    ],
+    "is_rolling": ["Does the posting state that applications are reviewed on a rolling/ongoing basis (e.g. 'rolling basis', 'fortløpende', 'løpende vurdering')?"],
+    "phd_required": [
+      "Does the posting explicitly REQUIRE a PhD / doctorate degree as mandatory (NOT merely 'PhD preferred', 'PhD is a plus', or 'MSc or PhD')?",
+      "PhD/doctorate is strictly required.",
+      "No PhD requirement, or PhD is optional/preferred/equivalent to MSc."
+    ],
+    "security_clearance": ["Does the posting explicitly require government/military security clearance (e.g. 'security clearance required', 'sikkerhetsklarering')?"],
+    "pure_frontend": ["Is this primarily a pure frontend / UI / web design engineering role (React/CSS/HTML/Figma focused with no backend, ML, data, or quantitative scope)?"],
+    "nontechnical_pm": ["Is this primarily a non-technical product manager, project manager, scrum master, or business/commercial management role rather than a hands-on engineering/science/quant role?"]
+  },
+  "years_zero": [
+    "Does the posting explicitly REQUIRE any prior professional work experience (> 0 years, including requirements expressed in months such as 6 months) from the applicant? Ignore company history statements like '10+ years in business' or merely preferred experience.",
+    "Applicant is explicitly required to have any positive prior professional experience (> 0 years, including requirements stated in months).",
+    "No prior work experience is required, 0 years accepted, or experience is only listed as preferred/company history."
+  ],
+  "years_n": [
+    "Does the posting explicitly REQUIRE {my} or more years of professional work experience from the applicant? Ignore company history statements like '10+ years in business' or merely preferred experience.",
+    "Applicant is explicitly required to have at least {my} years of experience.",
+    "Requires fewer than {my} years, no minimum years stated, or years are only listed as preferred/company history."
+  ]
+}

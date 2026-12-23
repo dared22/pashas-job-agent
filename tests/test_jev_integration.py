@@ -20,15 +20,15 @@ from job_crawler.cli.app import (
 )
 from job_crawler.cli.services import RuntimeFactories, build_default_services
 from job_crawler.cli.theme import build_console
-from job_crawler.config.defaults import default_sources_config, legacy_default_profile
-from job_crawler.config.loader import load_profile, save_profile, save_sources
-from job_crawler.config.paths import AppPaths, resolve_paths
-from job_crawler.config.secrets import OPENROUTER_BASE_URL, OPENROUTER_DECISIONS_URL, SecretsConfig
+from job_crawler.config.io import default_sources_config, legacy_default_profile
+from job_crawler.config.io import load_profile, save_profile, save_sources
+from job_crawler.config.settings import AppPaths, resolve_paths
+from job_crawler.config.settings import OPENROUTER_BASE_URL, OPENROUTER_DECISIONS_URL, SecretsConfig
 from job_crawler.llm import OpenRouterJevClient
-from job_crawler.models.job import DigestArtifact, SelectedJob
-from job_crawler.models.llm import FullTextTriageResult, PostingEvidence
-from job_crawler.models.profile import CoverageConfig, JevConfig
-from job_crawler.models.source import BindeleddetSourceConfig, FinnSourceConfig, SourcesConfig
+from job_crawler.models import DigestArtifact, SelectedJob
+from job_crawler.models import FullTextTriageResult, PostingEvidence
+from job_crawler.models import CoverageConfig, JevConfig
+from job_crawler.models import BindeleddetSourceConfig, FinnSourceConfig, SourcesConfig
 from job_crawler.sources import BINDELEDDET_API_URL, FINN_SEARCH_URL
 from job_crawler.tui.app import PashasJobAgentApp
 from job_crawler.tui.backend import TUIBackend

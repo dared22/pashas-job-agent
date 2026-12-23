@@ -1,0 +1,95 @@
+profile:
+  version: 1
+  candidate:
+    summary: "MSc AI & ML candidate targeting early-career research, engineering, quant ML, and selective data science roles in Europe."
+    graduation_year: 2027
+    languages: ["English", "Norwegian"]
+    work_authorization: ["EU/EEA"]
+    relocation: true
+  tracks:
+    - id: ai_research
+      name: AI research
+      icon: "🔬"
+      base_points: 27
+      description: "ML/AI research engineering, applied science, and time-series / scientific ML"
+      title_keywords: ["research engineer", "research scientist", "research software", "applied scientist"]
+      body_keywords: ["research engineer", "research scientist", "research software", "applied scientist", "scientific machine learning", "time series", "time-series", "forecasting", "state space", "state-space", "sequential model", "neural sde", "stochastic", "probabilistic forecasting", "spatiotemporal", "signal processing"]
+      search_queries: ["research engineer intern", "applied scientist graduate", "time series forecasting machine learning"]
+    - id: ai_engineering
+      name: AI engineering
+      icon: "🤖"
+      base_points: 24
+      description: "Machine learning engineering, foundation models, and production AI systems"
+      title_keywords: ["ai engineer", "machine learning engineer", "ml engineer", "llm engineer"]
+      body_keywords: ["machine learning", "deep learning", "pytorch", "transformer", "llm", "foundation model", "artificial intelligence"]
+      search_queries: ["machine learning engineer intern", "AI engineer graduate", "LLM engineer junior"]
+    - id: quant_ml
+      name: "quant + ML"
+      icon: "📈"
+      base_points: 27
+      description: "Quantitative research, systematic trading, and ML in finance"
+      title_keywords: ["quantitative researcher", "quant developer", "quantitative analyst"]
+      body_keywords: ["quantitative", "quant developer", "systematic trading", "trading research", "market making", "asset management", "hedge fund", "pricing model"]
+      search_queries: ["quantitative researcher intern", "quant developer graduate", "machine learning trading junior"]
+    - id: data_science
+      name: data science
+      icon: "📊"
+      base_points: 24
+      require_priority_employer: true
+      description: "Selective statistical, experimentation, and ML data science roles at priority employers"
+      title_keywords: ["data scientist", "data science", "decision scientist", "product scientist"]
+      body_keywords: ["experimentation", "causal inference", "a/b test", "statistical model", "data science"]
+      search_queries: ["data scientist intern", "data science graduate", "decision scientist junior"]
+  skill_signals:
+    - label: time series
+      points: 10
+      terms: ["time series", "time-series", "forecasting", "state space", "state-space", "sequential model", "neural sde", "stochastic", "probabilistic forecasting", "spatiotemporal", "anomaly detection", "signal processing"]
+    - label: PyTorch
+      points: 5
+      terms: ["pytorch"]
+    - label: foundation models
+      points: 5
+      terms: ["transformer", "hugging face", "foundation model", " llm"]
+    - label: GPU/distributed
+      points: 4
+      terms: ["cuda", " gpu", "distributed training", "training infrastructure"]
+    - label: Python
+      points: 3
+      terms: ["python"]
+    - label: statistical/ML work
+      points: 6
+      only_tracks: ["data_science"]
+      terms: ["experimentation", "causal inference", "a/b test", "statistical model", "machine learning", "optimization", "forecasting"]
+  cross_bonuses:
+    - label: "ML∩quant"
+      points: 10
+      flag_name: ml_quant
+      group_a_terms: ["quantitative", "trading", "finance", "asset management", "pricing", "market making"]
+      group_b_terms: ["machine learning", "deep learning", "pytorch", "transformer", " llm", "artificial intelligence"]
+  geography:
+    primary_countries: ["NO", "IE", "NL", "CH"]
+    secondary_countries: ["UK"]
+    preferred_cities: ["oslo", "amsterdam", "zurich", "zürich", "dublin"]
+    remote_ok: true
+  seniority_targets: ["internship", "graduate", "junior"]
+  coverage:
+    mode: error
+    minimum_per_country: {NO: 2, NL: 2, CH: 2, IE: 2, UK: 1}
+  delivery:
+    default_channel: telegram
+sources:
+  version: 1
+  bindeleddet: {enabled: true, country: "NO"}
+  finn: {enabled: true, country: "NO"}
+  greenhouse:
+    enabled: true
+    boards:
+      - {slug: optiverus, company: Optiver, default_country: NL}
+      - {slug: anthropic, company: Anthropic, default_country: UK}
+      - {slug: stripe, company: Stripe, default_country: IE}
+  lever:
+    enabled: true
+    boards:
+      - {slug: apolloresearch, company: Apollo Research, default_country: UK}
+  brave_search: {enabled: true, max_queries_per_run: 12, max_results_per_query: 10}
+  linkedin_staging: {enabled: false, path: state/linkedin_candidates.json, max_age_hours: 24}

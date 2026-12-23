@@ -12,7 +12,7 @@ from pathlib import Path
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
-from job_crawler.llm.openai_client import _suppress_sdk_logs
+from job_crawler.llm.client import suppress_sdk_logs
 
 SUPPORTED_CV_EXTENSIONS = frozenset({".pdf", ".md", ".txt"})
 DEFAULT_MAX_CV_BYTES = 20 * 1024 * 1024
@@ -59,7 +59,7 @@ def _suppress_pypdf_logs() -> Iterator[None]:
     if last_resort is not None:
         last_resort.addFilter(drop_filter)
     try:
-        with _suppress_sdk_logs(("pypdf",), logging.CRITICAL):
+        with suppress_sdk_logs(("pypdf",), logging.CRITICAL):
             yield
     finally:
         if last_resort is not None:

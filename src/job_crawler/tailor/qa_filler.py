@@ -7,10 +7,10 @@ import re
 
 from pydantic import BaseModel, ConfigDict
 
-from job_crawler.models.application import PostingSnapshot
+from job_crawler.models import PostingSnapshot
 from job_crawler.models.dossier import CandidateDossier
-from job_crawler.models.llm import LLMClient
-from job_crawler.models.tailor import JobRequirements, QAAnswer
+from job_crawler.models import LLMClient
+from job_crawler.models import JobRequirements, QAAnswer
 
 _SENSITIVE_PROMPT_RE = re.compile(
     r"\b("

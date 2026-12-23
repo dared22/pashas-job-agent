@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from job_crawler.config.defaults import legacy_default_profile
+from job_crawler.config.io import legacy_default_profile
 from job_crawler.models import (
     CandidateProfile, CoverageConfig, CrossBonus, EmployerTarget, GeographyConfig,
     HardGatesConfig, JevConfig, LimitsConfig, SkillSignal, SourceAttempt, TrackConfig,

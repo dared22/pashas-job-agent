@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from job_crawler._common import atomic_write_text, ensure_utc, fsync_directory
-from job_crawler.models.application import ApplicationRecord
+from job_crawler.models import ApplicationRecord
 from job_crawler.tracker.store import ApplicationStore
 
 OpenBrowserFn = Callable[[str], bool]

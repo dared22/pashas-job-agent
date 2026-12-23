@@ -13,10 +13,10 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, DirectoryTree, Input, Select, Static, Switch
 from textual.worker import Worker, WorkerState
 
-from job_crawler.models.application import APPLICATION_STATUSES, ApplicationRecord, ApplicationStatus
-from job_crawler.models.delivery import DeliveryChannelType
-from job_crawler.models.profile import TrackConfig, normalize_country_code
-from job_crawler.models.source import BoardTarget
+from job_crawler.models import APPLICATION_STATUSES, ApplicationRecord, ApplicationStatus
+from job_crawler.models import DeliveryChannelType
+from job_crawler.models import TrackConfig, normalize_country_code
+from job_crawler.models import BoardTarget
 from job_crawler.onboarding.cv_extract import SUPPORTED_CV_EXTENSIONS
 from job_crawler.tui.backend import (
     MODEL_PRESETS, ModelPreset, TUIBackend, normalize_dropped_path, resolve_user_path, split_csv as _split_csv,

@@ -20,9 +20,9 @@ from job_crawler.cli.app import create_app
 from job_crawler.cli.services import RuntimeFactories, build_default_services
 from job_crawler.config import load_profile, load_sources, save_profile, save_sources
 from job_crawler.delivery import DeliveryStore, TelegramDeliveryChannel
-from job_crawler.models.llm import PostingEvidence
-from job_crawler.models.profile import CandidateProfile, DeliveryConfig, LimitsConfig, TrackConfig
-from job_crawler.models.source import LinkedInStagingConfig, SourcesConfig
+from job_crawler.models import PostingEvidence
+from job_crawler.models import CandidateProfile, DeliveryConfig, LimitsConfig, TrackConfig
+from job_crawler.models import LinkedInStagingConfig, SourcesConfig
 from job_crawler.onboarding.wizard import OnboardingCVAnalysis, OnboardingSuggestedTrack
 
 T = TypeVar("T", bound=BaseModel)

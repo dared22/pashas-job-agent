@@ -10,7 +10,7 @@ import pytest
 from pydantic import SecretStr
 
 from job_crawler.config import AppPaths, SecretsConfig, load_secrets, resolve_paths
-from job_crawler.config.secrets import DEFAULT_OPENAI_MODEL, OPENROUTER_BASE_URL
+from job_crawler.config.settings import DEFAULT_OPENAI_MODEL, OPENROUTER_BASE_URL
 
 
 def test_typst_dependency_importable() -> None:

@@ -26,16 +26,16 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from job_crawler._common import interprocess_lock
-from job_crawler.config.defaults import default_sources_config, load_default_employer_targets
-from job_crawler.config.loader import save_profile, save_sources
-from job_crawler.config.paths import AppPaths
-from job_crawler.llm.openai_client import DEFAULT_OPENAI_BASE_URL, strip_url_userinfo
-from job_crawler.models.llm import CVAnalysisResult, LLMClient, SuggestedTrack
-from job_crawler.models.profile import (
+from job_crawler.config.io import default_sources_config, load_default_employer_targets
+from job_crawler.config.io import save_profile, save_sources
+from job_crawler.config.settings import AppPaths
+from job_crawler.llm.client import DEFAULT_OPENAI_BASE_URL, strip_url_userinfo
+from job_crawler.models import CVAnalysisResult, LLMClient, SuggestedTrack
+from job_crawler.models import (
     CandidateInfo, CandidateProfile, CoverageConfig, DeliveryConfig, GeographyConfig,
     HardGatesConfig, SkillSignal, TrackConfig, _FrozenModel, normalize_country_code,
 )
-from job_crawler.models.source import ATSBoardsConfig, BoardTarget, SourcesConfig
+from job_crawler.models import ATSBoardsConfig, BoardTarget, SourcesConfig
 from job_crawler.onboarding.cv_extract import ExtractedCV, extract_cv
 from job_crawler.onboarding.prompts import (
     CV_ANALYSIS_SYSTEM_PROMPT, MAX_CV_PROMPT_CHARS,

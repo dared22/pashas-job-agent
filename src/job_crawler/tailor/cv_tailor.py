@@ -23,10 +23,10 @@ from job_crawler.documents.models import (
     RenderPublication,
     RenderSkillGroup,
 )
-from job_crawler.models.application import PostingSnapshot
+from job_crawler.models import PostingSnapshot
 from job_crawler.models.dossier import CandidateDossier, ProjectEntry
-from job_crawler.models.llm import LLMClient
-from job_crawler.models.tailor import JobRequirements, MatchReport, TailoredCVPlan
+from job_crawler.models import LLMClient
+from job_crawler.models import JobRequirements, MatchReport, TailoredCVPlan
 from job_crawler.tailor.matcher import _content_tokens
 
 _SYSTEM_PROMPT = """\

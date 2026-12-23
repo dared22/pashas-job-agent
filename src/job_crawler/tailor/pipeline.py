@@ -15,11 +15,11 @@ from job_crawler.documents.renderer import (
     render_cover_letter_pdf,
     render_cv_pdf,
 )
-from job_crawler.llm.openai_client import LLMError
-from job_crawler.models.application import PostingSnapshot
+from job_crawler.llm.client import LLMError
+from job_crawler.models import PostingSnapshot
 from job_crawler.models.dossier import CandidateDossier
-from job_crawler.models.llm import LLMClient
-from job_crawler.models.tailor import (
+from job_crawler.models import LLMClient
+from job_crawler.models import (
     AdversarialCritique,
     ApplicationPacketResult,
     DocumentReview,

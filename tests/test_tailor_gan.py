@@ -10,10 +10,10 @@ from typing import Any, TypeVar
 from pydantic import BaseModel
 import pytest
 
-from job_crawler.config.secrets import SecretsConfig
+from job_crawler.config.settings import SecretsConfig
 from job_crawler.documents.ats_check import extract_pdf_text
 from job_crawler.documents.models import RenderSkillGroup
-from job_crawler.models.application import PostingSnapshot
+from job_crawler.models import PostingSnapshot
 from job_crawler.models.dossier import (
     CandidateDossier,
     EducationEntry,
@@ -25,7 +25,7 @@ from job_crawler.models.dossier import (
     StyleConfig,
     VerifiedBullet,
 )
-from job_crawler.models.tailor import (
+from job_crawler.models import (
     AdversarialCritique,
     CriticFlaggedSpan,
     DocumentReview,
@@ -651,7 +651,7 @@ def test_panel_never_averages_away_a_weak_or_missing_review() -> None:
     with pytest.raises(ValueError):
         review_panel("cv", "letter", _sample_snapshot(), _sample_dossier(), [first, first])
     assert not first.calls
-    from job_crawler.llm.openai_client import LLMError
+    from job_crawler.llm.client import LLMError
     broken = _FailingCriticClient()
     broken.model = "unavailable"
     with pytest.raises(LLMError):
@@ -946,7 +946,7 @@ class _FailingCriticClient:
     """Fake critic client that always raises LLMError (e.g. HTTP 400 invalid CRITIC_MODEL)."""
 
     def __init__(self, message: str = "LLM rejected the request for model 'bad/critic-model' (HTTP 400).") -> None:
-        from job_crawler.llm.openai_client import LLMError
+        from job_crawler.llm.client import LLMError
 
         self._err = LLMError(message)
         self.calls = 0
@@ -999,7 +999,7 @@ def test_tailor_gan_falls_back_to_primary_llm_when_dedicated_critic_fails(tmp_pa
 
 
 def test_tailor_gan_degrades_gracefully_when_all_critics_fail(tmp_path: Path) -> None:
-    from job_crawler.llm.openai_client import LLMError
+    from job_crawler.llm.client import LLMError
 
     dossier = _sample_dossier()
     snapshot = _sample_snapshot()
@@ -1081,7 +1081,7 @@ def test_cover_letter_generator_uses_evidence_and_removes_duplicate_signatures()
     assert "Must have Python" in posting_ctx["requirements_excerpt"]
 
     # Higher-confidence bullet-backed nice-to-have outranks lower-confidence bulletless must-have
-    from job_crawler.models.tailor import MatchReport, RequirementMatch
+    from job_crawler.models import MatchReport, RequirementMatch
     from job_crawler.tailor.cover_letter import _build_top_evidence_matches
 
     custom_report = MatchReport(

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from job_crawler._common import atomic_write_text, ensure_utc
-from job_crawler.models.job import VerifiedCandidate
+from job_crawler.models import VerifiedCandidate
 from job_crawler.pipeline.normalize import (
     candidate_to_dict,
     canonicalize_url,

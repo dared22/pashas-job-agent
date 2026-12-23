@@ -12,8 +12,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from job_crawler._common import ensure_utc
-from job_crawler.models.profile import CandidateProfile, _FrozenModel
-from job_crawler.models.source import RawLead
+from job_crawler.models import CandidateProfile, _FrozenModel
+from job_crawler.models import RawLead
 from job_crawler.sources._utils import TRACKING_QUERY_PARAMS, clean_text, infer_country, parse_iso_datetime, try_normalize_country
 
 SUPPRESSED_LEDGER_STATUSES = frozenset({"reported", "legacy_seen", "pending_delivery"})

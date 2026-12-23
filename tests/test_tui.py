@@ -19,16 +19,16 @@ from job_crawler.cli.app import (
     CLIContext, CLIServices, DeliverOptions, RunOptions, RunResult, _redact_secrets, create_app,
 )
 from job_crawler.cli.components import DoctorCheck
-from job_crawler.config.defaults import default_sources_config, legacy_default_profile
-from job_crawler.config.loader import load_profile, load_sources, save_profile, save_sources
-from job_crawler.config.paths import resolve_paths
-from job_crawler.config.secrets import OPENROUTER_BASE_URL, load_secrets
-from job_crawler.delivery.splitter import build_delivery_record
+from job_crawler.config.io import default_sources_config, legacy_default_profile
+from job_crawler.config.io import load_profile, load_sources, save_profile, save_sources
+from job_crawler.config.settings import resolve_paths
+from job_crawler.config.settings import OPENROUTER_BASE_URL, load_secrets
+from job_crawler.delivery.store import build_delivery_record
 from job_crawler.delivery.store import DeliveryStore
 from job_crawler.llm import OpenAICompatClient
-from job_crawler.models.delivery import DeliveryResult
-from job_crawler.models.job import DigestArtifact, SelectedJob
-from job_crawler.models.source import SourceAttempt
+from job_crawler.models import DeliveryResult
+from job_crawler.models import DigestArtifact, SelectedJob
+from job_crawler.models import SourceAttempt
 from job_crawler.tui.app import PashasJobAgentApp, ViewId
 from job_crawler.tui.backend import (
     TUIBackend, detect_pasted_api_key, inspect_path_input, normalize_dropped_path,

@@ -16,7 +16,7 @@ from job_crawler import __version__
 from job_crawler.cli.theme import (
     BRAND_NAME, CYAN_ACCENT, MUTED_GRAY, ORCHID_ACCENT, PINK_PRIMARY, is_plain_console,
 )
-from job_crawler.config.secrets import DEFAULT_OPENAI_MODEL
+from job_crawler.config.settings import DEFAULT_OPENAI_MODEL
 
 DEFAULT_SUBTITLE = "Early-career job discovery & verified digest agent"
 

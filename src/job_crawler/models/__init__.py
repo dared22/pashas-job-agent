@@ -1,33 +1,41 @@
-"""Shared frozen Pydantic data contracts for job-crawler v1."""
+"""Shared frozen Pydantic data contracts for job-crawler (apply models lazily loaded)."""
 
 from __future__ import annotations
 
-from job_crawler.models.delivery import (
-    ChunkStatus, DeliveryChannelType, DeliveryChunk, DeliveryRecord, DeliveryResult, DeliveryStatus,
+from typing import Any
+
+from job_crawler.models._types import (
+    SAFE_JOB_ID_RE, VALID_COUNTRY_CODES, FrozenModel, _FrozenModel, normalize_country_code,
 )
-from job_crawler.models.job import DigestArtifact, LedgerRecord, LedgerStatus, SelectedJob, VerifiedCandidate
-from job_crawler.models.llm import (
-    CVAnalysisResult, FullTextTriageResult, LLMClient, MetadataTriageResult,
-    PostingEvidence, SuggestedTrack, TriageClient,
+from job_crawler.models.config import (
+    ATSBoardsConfig, BindeleddetSourceConfig, BoardTarget, BraveSearchConfig, CandidateInfo,
+    CandidateProfile, CoverageConfig, CrossBonus, DeliveryConfig, EmployerTarget, FinnSourceConfig,
+    GeographyConfig, HardGatesConfig, JevConfig, LimitsConfig, LinkedInStagingConfig, RawLead,
+    SkillSignal, SourceAttempt, SourcesConfig, SourceStatus, TrackConfig,
 )
-from job_crawler.models.profile import (
-    CandidateInfo, CandidateProfile, CoverageConfig, CrossBonus, DeliveryConfig, EmployerTarget,
-    GeographyConfig, HardGatesConfig, JevConfig, LimitsConfig, SkillSignal, TrackConfig,
-    normalize_country_code,
+from job_crawler.models.dossier import (
+    CandidateDossier, EducationEntry, ExperienceEntry, IdentityInfo, ProjectEntry,
+    PublicationEntry, QABank, SkillGroup, StyleConfig, VerifiedBullet,
 )
-from job_crawler.models.source import (
-    ATSBoardsConfig, BindeleddetSourceConfig, BoardTarget, BraveSearchConfig, FinnSourceConfig,
-    LinkedInStagingConfig, RawLead, SourceAttempt, SourcesConfig, SourceStatus,
+from job_crawler.models.pipeline import (
+    ChunkStatus, CompBasis, CVAnalysisResult, DeliveryChannelType, DeliveryChunk, DeliveryRecord,
+    DeliveryResult, DeliveryStatus, DigestArtifact, FullTextTriageResult, LedgerRecord,
+    LedgerStatus, LLMClient, MetadataTriageResult, PostingEvidence, SelectedJob, SuggestedTrack,
+    TriageClient, VerifiedCandidate,
 )
 
-__all__ = [
-    "ATSBoardsConfig", "BindeleddetSourceConfig", "BoardTarget", "BraveSearchConfig",
-    "CVAnalysisResult", "CandidateInfo", "CandidateProfile", "ChunkStatus", "CoverageConfig",
-    "CrossBonus", "DeliveryChannelType", "DeliveryChunk", "DeliveryConfig", "DeliveryRecord",
-    "DeliveryResult", "DeliveryStatus", "DigestArtifact", "EmployerTarget", "FinnSourceConfig",
-    "FullTextTriageResult", "GeographyConfig", "HardGatesConfig", "JevConfig", "LLMClient",
-    "LedgerRecord", "LedgerStatus", "LimitsConfig", "LinkedInStagingConfig", "MetadataTriageResult",
-    "PostingEvidence", "RawLead", "SelectedJob", "SkillSignal", "SourceAttempt", "SourceStatus",
-    "SourcesConfig", "SuggestedTrack", "TrackConfig", "TriageClient", "VerifiedCandidate",
-    "normalize_country_code",
-]
+_APPLY_EXPORTS = frozenset({
+    "APPLICATION_STATUSES", "ATSPlatform", "AdversarialCritique", "ApplicationPacketResult",
+    "ApplicationRecord", "ApplicationStatus", "CriticDocument", "CriticFlaggedSpan", "CriticVerdict",
+    "DocumentReview", "JobRequirements", "MatchBand", "MatchReport", "PostingSnapshot", "QAAnswer",
+    "QASource", "RequirementMatch", "RequirementPriority", "StatusTransition", "TailorRoundRecord",
+    "TailoredBulletEdit", "TailoredCVPlan", "TailoredCoverLetter", "VerificationCategory",
+    "VerificationIssue", "VerificationReport", "VerificationSeverity",
+})
+
+
+def __getattr__(name: str) -> Any:
+    if name in _APPLY_EXPORTS:
+        from job_crawler.models import apply
+        return getattr(apply, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

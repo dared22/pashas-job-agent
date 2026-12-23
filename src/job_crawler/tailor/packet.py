@@ -14,9 +14,9 @@ from pathlib import Path
 
 from job_crawler._common import atomic_write_text, ensure_utc, fsync_directory
 from job_crawler.documents.models import KeywordCoverageReport
-from job_crawler.models.application import PostingSnapshot
+from job_crawler.models import PostingSnapshot
 from job_crawler.models.dossier import CandidateDossier
-from job_crawler.models.tailor import (
+from job_crawler.models import (
     ApplicationPacketResult,
     JobRequirements,
     MatchReport,

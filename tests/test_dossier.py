@@ -23,7 +23,7 @@ from job_crawler.dossier import (
     save_dossier,
     validate_dossier,
 )
-from job_crawler.llm.openai_client import OpenAICompatClient
+from job_crawler.llm.client import OpenAICompatClient
 from job_crawler.models.dossier import (
     CandidateDossier,
     EducationEntry,

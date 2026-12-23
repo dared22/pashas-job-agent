@@ -6,12 +6,12 @@ import json
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 
-from job_crawler.config.secrets import SecretsConfig
-from job_crawler.llm.openai_client import DEFAULT_OPENAI_BASE_URL, OpenAICompatClient
-from job_crawler.models.application import PostingSnapshot
+from job_crawler.config.settings import SecretsConfig
+from job_crawler.llm.client import DEFAULT_OPENAI_BASE_URL, OpenAICompatClient
+from job_crawler.models import PostingSnapshot
 from job_crawler.models.dossier import CandidateDossier
-from job_crawler.models.llm import LLMClient
-from job_crawler.models.tailor import AdversarialCritique, DocumentReview
+from job_crawler.models import LLMClient
+from job_crawler.models import AdversarialCritique, DocumentReview
 
 MIN_OVERALL_PASS_SCORE = 8.5
 MIN_HUMAN_AUTHENTICITY_PASS_SCORE = 8.5

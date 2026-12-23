@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from job_crawler.models.dossier import CandidateDossier
-from job_crawler.models.llm import LLMClient
+from job_crawler.models import LLMClient
 from job_crawler.onboarding.cv_extract import extract_cv
 from job_crawler.onboarding.prompts import MAX_CV_PROMPT_CHARS, prepare_cv_text_for_llm
 

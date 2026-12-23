@@ -39,10 +39,10 @@ from job_crawler.extraction.triage import (
     format_jev_triage_summary,
     run_jev_triage,
 )
-from job_crawler.models.job import VerifiedCandidate
-from job_crawler.models.llm import FullTextTriageResult, LLMClient, PostingEvidence, TriageClient
-from job_crawler.models.profile import CandidateProfile, _FrozenModel
-from job_crawler.models.source import RawLead
+from job_crawler.models import VerifiedCandidate
+from job_crawler.models import FullTextTriageResult, LLMClient, PostingEvidence, TriageClient
+from job_crawler.models import CandidateProfile, _FrozenModel
+from job_crawler.models import RawLead
 from job_crawler.sources._utils import DEFAULT_HTTP_TIMEOUT, infer_country, try_normalize_country
 
 DEFAULT_MAX_PROMPT_TEXT_CHARS = 16_000

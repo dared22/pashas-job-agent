@@ -13,9 +13,9 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from job_crawler._common import ensure_utc
-from job_crawler.models.job import DigestArtifact, SelectedJob, VerifiedCandidate
-from job_crawler.models.profile import CandidateProfile, normalize_country_code
-from job_crawler.models.source import SourceAttempt, SourceStatus
+from job_crawler.models import DigestArtifact, SelectedJob, VerifiedCandidate
+from job_crawler.models import CandidateProfile, normalize_country_code
+from job_crawler.models import SourceAttempt, SourceStatus
 from job_crawler.pipeline.gates import hard_gate, validate_coverage
 from job_crawler.pipeline.ledger import coalesce_candidates, previous_record, update_ledger
 from job_crawler.pipeline.normalize import (

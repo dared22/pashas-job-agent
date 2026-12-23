@@ -14,19 +14,19 @@ from _helpers import FakeLLMClient, html_response, json_response, make_http_clie
 from job_crawler.cli.app import CLIContext, RunOptions
 from job_crawler.cli.services import RuntimeFactories, build_default_services
 from job_crawler.cli.theme import build_console
-from job_crawler.config.loader import save_profile, save_sources
-from job_crawler.config.paths import resolve_paths
-from job_crawler.config.secrets import OPENROUTER_DECISIONS_URL, SecretsConfig
+from job_crawler.config.io import save_profile, save_sources
+from job_crawler.config.settings import resolve_paths
+from job_crawler.config.settings import OPENROUTER_DECISIONS_URL, SecretsConfig
 from job_crawler.extraction import prefilter_leads_detailed, run_extraction_pipeline, triage as triage_mod
 from job_crawler.llm import NO_TRACK_MATCH, JevAuthenticationError, JevError
 from job_crawler.models import (
     CandidateInfo, CandidateProfile, FinnSourceConfig, FullTextTriageResult, GeographyConfig,
     HardGatesConfig, JevConfig, LimitsConfig, MetadataTriageResult, PostingEvidence, RawLead, TrackConfig,
 )
-from job_crawler.models.source import BindeleddetSourceConfig, SourcesConfig
+from job_crawler.models import BindeleddetSourceConfig, SourcesConfig
 from job_crawler.sources import BINDELEDDET_API_URL
-from job_crawler.sources.brave_search import build_brave_queries
-from job_crawler.sources.finn import build_finn_queries
+from job_crawler.sources.external import build_brave_queries
+from job_crawler.sources.nordic import build_finn_queries
 
 _EV = PostingEvidence(open=True, lane="ai_engineering", seniority="junior", skills=("Python", "PyTorch"), why="Strong match.")
 _META = MetadataTriageResult(is_plausible_match_prob=0.85, is_senior_or_irrelevant_prob=0.1, coarse_track="ai_engineering", coarse_track_confidence=0.8)

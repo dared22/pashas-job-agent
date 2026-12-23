@@ -2,415 +2,173 @@
 
 from __future__ import annotations
 
-import math
-import re
-from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Annotated, Any
 
-from pydantic import (
-    BaseModel,
-    BeforeValidator,
-    ConfigDict,
-    Field,
-    field_serializer,
-    field_validator,
-    model_validator,
+from pydantic import BeforeValidator, Field, ValidationInfo, field_validator, model_validator
+
+from job_crawler.models._types import (
+    AliasMap, CleanStrTuple, OptDateStr, OptScalarStr, OptStr, OptTrueBool, ReqStr, SlugId,
+    StrictArbitraryModel, StrictFrozenModel, StrictPosInt, StrMap, _no_bool, none_to_empty,
 )
 
-_SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
+_Bullets = Annotated[tuple["VerifiedBullet", ...], BeforeValidator(none_to_empty)]
 
 
-class _StrictFrozenModel(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+class IdentityInfo(StrictFrozenModel):
+    name: OptStr = ""
+    location: OptStr = ""
+    phone: OptStr = ""
+    email: OptStr = ""
+    linkedin: OptStr = ""
+    github: OptStr = ""
+    website: OptStr = ""
 
 
-def _coerce_optional_str(value: Any) -> str:
-    if value is None:
-        return ""
-    if not isinstance(value, str):
-        raise ValueError(f"expected string, got {type(value).__name__}")
-    return value.strip()
-
-
-def _coerce_optional_date_str(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bool):
-        raise ValueError("expected date string, got bool")
-    if isinstance(value, int):
-        return str(value)
-    if not isinstance(value, str):
-        raise ValueError(f"expected string, got {type(value).__name__}")
-    return value.strip()
-
-
-def _coerce_optional_scalar_str(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bool):
-        raise ValueError("expected string, got bool")
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError("numeric value must be finite")
-        return str(value)
-    if not isinstance(value, str):
-        raise ValueError(f"expected string, got {type(value).__name__}")
-    return value.strip()
-
-
-def _validate_required_str(value: Any) -> str:
-    if not isinstance(value, str):
-        raise ValueError(f"expected non-empty string, got {type(value).__name__}")
-    cleaned = value.strip()
-    if not cleaned:
-        raise ValueError("value must be a non-empty string")
-    return cleaned
-
-
-def _validate_slug(value: Any) -> str:
-    if not isinstance(value, str):
-        raise ValueError(f"id must be a string, got {type(value).__name__}")
-    slug = _SLUG_CLEAN_RE.sub("_", value.strip().lower()).strip("_-")
-    if not slug or not any(ch.isalnum() for ch in slug):
-        raise ValueError("id must be a non-empty slug containing at least one alphanumeric character")
-    return slug
-
-
-def _coerce_str_tuple(value: Any) -> tuple[str, ...]:
-    if value is None:
-        return ()
-    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
-        raise ValueError("expected a sequence of strings")
-    cleaned: list[str] = []
-    for item in value:
-        if not isinstance(item, str):
-            raise ValueError(f"expected string item, got {type(item).__name__}")
-        stripped = item.strip()
-        if stripped:
-            cleaned.append(stripped)
-    return tuple(dict.fromkeys(cleaned))
-
-
-def _reject_bool_int(value: Any) -> Any:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"expected integer, got {type(value).__name__}")
-    return value
-
-
-def _coerce_optional_true_bool(value: Any) -> bool:
-    if value is None:
-        return True
-    if not isinstance(value, bool):
-        raise ValueError(f"expected boolean, got {type(value).__name__}")
-    return value
-
-
-def _validate_str_mapping(value: Any, *, field_name: str) -> MappingProxyType[str, str]:
-    if value is None:
-        return MappingProxyType({})
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{field_name} must be a mapping")
-    out: dict[str, str] = {}
-    for k, v in value.items():
-        if not isinstance(k, str):
-            raise ValueError(f"{field_name} key must be a string, got {k!r}")
-        key = k.strip()
-        if not key:
-            raise ValueError(f"{field_name} keys must be non-empty strings")
-        if v is None:
-            val = ""
-        elif isinstance(v, str):
-            val = v.strip()
-        else:
-            raise ValueError(f"{field_name} value for {key!r} must be a string, got {type(v).__name__}")
-        if key in out:
-            raise ValueError(f"duplicate {field_name} key after trimming: {key!r}")
-        out[key] = val
-    return MappingProxyType(out)
-
-
-def _validate_alias_mapping(value: Any) -> MappingProxyType[str, tuple[str, ...]]:
-    if value is None:
-        return MappingProxyType({})
-    if not isinstance(value, Mapping):
-        raise ValueError("skill_aliases must be a mapping")
-    out: dict[str, tuple[str, ...]] = {}
-    for k, v in value.items():
-        if not isinstance(k, str):
-            raise ValueError(f"skill_aliases key must be a string, got {k!r}")
-        key = k.strip()
-        if not key:
-            raise ValueError("skill_aliases keys must be non-empty strings")
-        if key in out:
-            raise ValueError(f"duplicate skill_aliases key after trimming: {key!r}")
-        aliases = _coerce_str_tuple(v)
-        out[key] = aliases
-    return MappingProxyType(out)
-
-
-OptionalText = Annotated[str, BeforeValidator(_coerce_optional_str)]
-OptionalDateText = Annotated[str, BeforeValidator(_coerce_optional_date_str)]
-OptionalScalarText = Annotated[str, BeforeValidator(_coerce_optional_scalar_str)]
-RequiredText = Annotated[str, BeforeValidator(_validate_required_str)]
-SlugId = Annotated[str, BeforeValidator(_validate_slug)]
-CleanStrTuple = Annotated[tuple[str, ...], BeforeValidator(_coerce_str_tuple)]
-StrictPositiveInt = Annotated[int, BeforeValidator(_reject_bool_int), Field(ge=1)]
-
-
-class IdentityInfo(_StrictFrozenModel):
-    name: OptionalText = ""
-    location: OptionalText = ""
-    phone: OptionalText = ""
-    email: OptionalText = ""
-    linkedin: OptionalText = ""
-    github: OptionalText = ""
-    website: OptionalText = ""
-
-
-class VerifiedBullet(_StrictFrozenModel):
+class VerifiedBullet(StrictFrozenModel):
     id: SlugId
-    text: RequiredText
+    text: ReqStr
     metrics: CleanStrTuple = ()
     skills: CleanStrTuple = ()
     tracks: CleanStrTuple = ()
-    priority: StrictPositiveInt = 1
+    priority: StrictPosInt = 1
 
 
-class ExperienceEntry(_StrictFrozenModel):
+class ExperienceEntry(StrictFrozenModel):
     id: SlugId
-    role: RequiredText
-    organization: RequiredText
-    location: OptionalText = ""
-    start_date: OptionalDateText = ""
-    end_date: OptionalDateText = ""
-    bullets: tuple[VerifiedBullet, ...] = ()
-
-    @field_validator("bullets", mode="before")
-    @classmethod
-    def _coerce_none_bullets(cls, value: Any) -> Any:
-        return () if value is None else value
+    role: ReqStr
+    organization: ReqStr
+    location: OptStr = ""
+    start_date: OptDateStr = ""
+    end_date: OptDateStr = ""
+    bullets: _Bullets = ()
 
 
-class PublicationEntry(_StrictFrozenModel):
+class PublicationEntry(StrictFrozenModel):
     id: SlugId
-    authors: RequiredText
-    highlight_author: OptionalText = ""
-    title: RequiredText
-    venue: OptionalText = ""
-    date: OptionalDateText = ""
-    status: OptionalText = ""
-    url: OptionalText = ""
+    authors: ReqStr
+    highlight_author: OptStr = ""
+    title: ReqStr
+    venue: OptStr = ""
+    date: OptDateStr = ""
+    status: OptStr = ""
+    url: OptStr = ""
 
 
-class EducationEntry(_StrictFrozenModel):
+class EducationEntry(StrictFrozenModel):
     id: SlugId
-    degree: RequiredText
-    institution: RequiredText
-    location: OptionalText = ""
-    start_date: OptionalDateText = ""
-    end_date: OptionalDateText = ""
-    gpa: OptionalScalarText = ""
-    thesis: OptionalText = ""
-    supervisors: OptionalText = ""
+    degree: ReqStr
+    institution: ReqStr
+    location: OptStr = ""
+    start_date: OptDateStr = ""
+    end_date: OptDateStr = ""
+    gpa: OptScalarStr = ""
+    thesis: OptStr = ""
+    supervisors: OptStr = ""
     highlights: CleanStrTuple = ()
 
 
-class ProjectEntry(_StrictFrozenModel):
+class ProjectEntry(StrictFrozenModel):
     id: SlugId
-    name: RequiredText
-    tagline: OptionalText = ""
-    url: OptionalText = ""
-    start_date: OptionalDateText = ""
-    end_date: OptionalDateText = ""
-    bullets: tuple[VerifiedBullet, ...] = ()
-    featured: Annotated[bool, BeforeValidator(_coerce_optional_true_bool)] = True
-
-    @field_validator("bullets", mode="before")
-    @classmethod
-    def _coerce_none_bullets(cls, value: Any) -> Any:
-        return () if value is None else value
+    name: ReqStr
+    tagline: OptStr = ""
+    url: OptStr = ""
+    start_date: OptDateStr = ""
+    end_date: OptDateStr = ""
+    bullets: _Bullets = ()
+    featured: OptTrueBool = True
 
 
-class SkillGroup(_StrictFrozenModel):
-    category: RequiredText
+class SkillGroup(StrictFrozenModel):
+    category: ReqStr
     items: CleanStrTuple = ()
 
 
-class QABank(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
-
-    work_authorization: MappingProxyType[str, str] = Field(default_factory=lambda: MappingProxyType({}))
-    visa_sponsorship: OptionalText = ""
-    earliest_start: OptionalDateText = ""
-    graduation_date: OptionalDateText = ""
-    relocation: OptionalText = ""
-    salary_expectation: OptionalText = ""
-    notice_period: OptionalText = ""
-    custom_answers: MappingProxyType[str, str] = Field(default_factory=lambda: MappingProxyType({}))
+class QABank(StrictArbitraryModel):
+    work_authorization: StrMap = Field(default_factory=lambda: MappingProxyType({}))
+    visa_sponsorship: OptStr = ""
+    earliest_start: OptDateStr = ""
+    graduation_date: OptDateStr = ""
+    relocation: OptStr = ""
+    salary_expectation: OptStr = ""
+    notice_period: OptStr = ""
+    custom_answers: StrMap = Field(default_factory=lambda: MappingProxyType({}))
 
     def for_job(self, job_id: str) -> QABank:
-        """Apply posting-specific answers and hide every other posting from the writers."""
-        if not any(key.startswith("job:") for key in self.custom_answers):
+        if not any(k.startswith("job:") for k in self.custom_answers):
             return self
         prefix = f"job:{job_id}:"
-        overrides = {
-            key.removeprefix(prefix).strip().casefold(): value
-            for key, value in self.custom_answers.items() if key.startswith(prefix)
-        }
+        overrides = {k.removeprefix(prefix).strip().casefold(): v for k, v in self.custom_answers.items() if k.startswith(prefix)}
         start = overrides.pop("earliest start", self.earliest_start)
-        shared = {
-            key: value for key, value in self.custom_answers.items()
-            if not key.startswith("job:") and key.casefold() not in overrides
-        }
-        return QABank.model_validate({
-            **self.model_dump(), "earliest_start": start, "custom_answers": {**shared, **overrides},
-        })
+        shared = {k: v for k, v in self.custom_answers.items() if not k.startswith("job:") and k.casefold() not in overrides}
+        return QABank.model_validate({**self.model_dump(), "earliest_start": start, "custom_answers": {**shared, **overrides}})
 
     def application_preferences(self) -> dict[str, str]:
-        """Expose just the candidate's confirmed scheduling and office preferences."""
-        preferences = {
-            key.casefold(): value for key, value in self.custom_answers.items()
-            if key.casefold() in {"preferred office", "preferred workload", "preferred duration"} and value
-        }
+        prefs = {k.casefold(): v for k, v in self.custom_answers.items() if k.casefold() in {"preferred office", "preferred workload", "preferred duration"} and v}
         if self.earliest_start:
-            preferences["earliest start"] = self.earliest_start
-        return preferences
-
-    @field_validator("work_authorization", mode="before")
-    @classmethod
-    def _validate_work_authorization(cls, value: Any) -> MappingProxyType[str, str]:
-        return _validate_str_mapping(value, field_name="work_authorization")
-
-    @field_validator("custom_answers", mode="before")
-    @classmethod
-    def _validate_custom_answers(cls, value: Any) -> MappingProxyType[str, str]:
-        return _validate_str_mapping(value, field_name="custom_answers")
-
-    @field_serializer("work_authorization", "custom_answers")
-    def _serialize_mapping(self, value: Mapping[str, str]) -> dict[str, str]:
-        return dict(value)
+            prefs["earliest start"] = self.earliest_start
+        return prefs
 
 
-class StyleConfig(_StrictFrozenModel):
-    max_pages: Annotated[int, BeforeValidator(_reject_bool_int), Field(ge=1, le=5)] = 1
-    project_slots: Annotated[int, BeforeValidator(_reject_bool_int), Field(ge=1, le=10)] = 2
-    locale: OptionalText = "en-US"
+class StyleConfig(StrictFrozenModel):
+    max_pages: Annotated[int, BeforeValidator(lambda v: _no_bool(v, require_int=True)), Field(ge=1, le=5)] = 1
+    project_slots: Annotated[int, BeforeValidator(lambda v: _no_bool(v, require_int=True)), Field(ge=1, le=10)] = 2
+    locale: OptStr = "en-US"
     banned_phrases: CleanStrTuple = ()
     voice_samples: CleanStrTuple = ()
 
     @field_validator("locale")
     @classmethod
-    def _default_locale_if_empty(cls, value: str) -> str:
+    def _default_locale(cls, value: str) -> str:
         return value or "en-US"
 
 
-class CandidateDossier(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
-
-    version: StrictPositiveInt = 1
+class CandidateDossier(StrictArbitraryModel):
+    version: StrictPosInt = 1
     identity: IdentityInfo = Field(default_factory=IdentityInfo)
-    profile_summary: OptionalText = ""
-    experiences: tuple[ExperienceEntry, ...] = ()
-    publications: tuple[PublicationEntry, ...] = ()
-    education: tuple[EducationEntry, ...] = ()
-    projects: tuple[ProjectEntry, ...] = ()
-    skills: tuple[SkillGroup, ...] = ()
-    skill_aliases: MappingProxyType[str, tuple[str, ...]] = Field(default_factory=lambda: MappingProxyType({}))
+    profile_summary: OptStr = ""
+    experiences: Annotated[tuple[ExperienceEntry, ...], BeforeValidator(none_to_empty)] = ()
+    publications: Annotated[tuple[PublicationEntry, ...], BeforeValidator(none_to_empty)] = ()
+    education: Annotated[tuple[EducationEntry, ...], BeforeValidator(none_to_empty)] = ()
+    projects: Annotated[tuple[ProjectEntry, ...], BeforeValidator(none_to_empty)] = ()
+    skills: Annotated[tuple[SkillGroup, ...], BeforeValidator(none_to_empty)] = ()
+    skill_aliases: AliasMap = Field(default_factory=lambda: MappingProxyType({}))
     additional: CleanStrTuple = ()
     qa_bank: QABank = Field(default_factory=QABank)
     style: StyleConfig = Field(default_factory=StyleConfig)
 
-    @field_validator("experiences", "publications", "education", "projects", "skills", mode="before")
+    @field_validator("identity", "qa_bank", "style", mode="before")
     @classmethod
-    def _coerce_none_sequences(cls, value: Any) -> Any:
-        return () if value is None else value
-
-    @field_validator("identity", mode="before")
-    @classmethod
-    def _coerce_none_identity(cls, value: Any) -> Any:
-        return IdentityInfo() if value is None else value
-
-    @field_validator("qa_bank", mode="before")
-    @classmethod
-    def _coerce_none_qa_bank(cls, value: Any) -> Any:
-        return QABank() if value is None else value
-
-    @field_validator("style", mode="before")
-    @classmethod
-    def _coerce_none_style(cls, value: Any) -> Any:
-        return StyleConfig() if value is None else value
-
-    @field_validator("skill_aliases", mode="before")
-    @classmethod
-    def _validate_skill_aliases(cls, value: Any) -> MappingProxyType[str, tuple[str, ...]]:
-        return _validate_alias_mapping(value)
-
-    @field_serializer("skill_aliases")
-    def _serialize_skill_aliases(self, value: Mapping[str, tuple[str, ...]]) -> dict[str, list[str]]:
-        return {k: list(v) for k, v in value.items()}
+    def _coerce_none_sections(cls, value: Any, info: ValidationInfo) -> Any:
+        return {"identity": IdentityInfo, "qa_bank": QABank, "style": StyleConfig}[info.field_name or "identity"]() if value is None else value
 
     @model_validator(mode="after")
     def _validate_unique_ids(self) -> CandidateDossier:
-        seen_entry_ids: set[str] = set()
-        for section_name, entries in (
-            ("experiences", self.experiences),
-            ("publications", self.publications),
-            ("education", self.education),
-            ("projects", self.projects),
-        ):
-            for entry in entries:
-                if entry.id in seen_entry_ids:
-                    raise ValueError(f"duplicate entry id {entry.id!r} (found again in {section_name})")
-                seen_entry_ids.add(entry.id)
-
-        seen_bullet_ids: set[str] = set()
-        for entry in (*self.experiences, *self.projects):
-            for bullet in entry.bullets:
-                if bullet.id in seen_bullet_ids:
-                    raise ValueError(f"duplicate bullet id {bullet.id!r} (found again in entry {entry.id!r})")
-                seen_bullet_ids.add(bullet.id)
+        seen_e: set[str] = set()
+        for name, entries in (("experiences", self.experiences), ("publications", self.publications), ("education", self.education), ("projects", self.projects)):
+            for e in entries:
+                if e.id in seen_e:
+                    raise ValueError(f"duplicate entry id {e.id!r} (found again in {name})")
+                seen_e.add(e.id)
+        seen_b: set[str] = set()
+        for e in (*self.experiences, *self.projects):
+            for b in e.bullets:
+                if b.id in seen_b:
+                    raise ValueError(f"duplicate bullet id {b.id!r} (found again in entry {e.id!r})")
+                seen_b.add(b.id)
         return self
 
     def bullet_map(self) -> dict[str, VerifiedBullet]:
-        """Return a mapping of bullet id -> VerifiedBullet across all experiences and projects."""
-        return {
-            bullet.id: bullet
-            for entry in (*self.experiences, *self.projects)
-            for bullet in entry.bullets
-        }
+        return {b.id: b for e in (*self.experiences, *self.projects) for b in e.bullets}
 
     def all_skills(self) -> tuple[str, ...]:
-        """Return unique verified skills across skill groups and bullets (case-insensitive dedup)."""
-        seen_lower: set[str] = set()
+        seen: set[str] = set()
         ordered: list[str] = []
-        sources = (
-            *(item for group in self.skills for item in group.items),
-            *(skill for entry in (*self.experiences, *self.projects) for b in entry.bullets for skill in b.skills),
-        )
-        for skill in sources:
-            key = skill.casefold()
-            if key not in seen_lower:
-                seen_lower.add(key)
-                ordered.append(skill)
+        for s in (*(i for g in self.skills for i in g.items), *(k for e in (*self.experiences, *self.projects) for b in e.bullets for k in b.skills)):
+            if (key := s.casefold()) not in seen:
+                seen.add(key)
+                ordered.append(s)
         return tuple(ordered)
 
     def alias_map(self) -> dict[str, tuple[str, ...]]:
-        """Return a plain dict copy of canonical skill -> alias tuples."""
         return {k: tuple(v) for k, v in self.skill_aliases.items()}
-
-
-__all__ = [
-    "CandidateDossier",
-    "EducationEntry",
-    "ExperienceEntry",
-    "IdentityInfo",
-    "ProjectEntry",
-    "PublicationEntry",
-    "QABank",
-    "SkillGroup",
-    "StyleConfig",
-    "VerifiedBullet",
-]

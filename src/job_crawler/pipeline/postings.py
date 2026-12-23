@@ -15,9 +15,9 @@ from urllib.parse import urlsplit
 from pydantic import ValidationError
 
 from job_crawler._common import atomic_write_text, ensure_utc, fsync_directory, interprocess_lock
-from job_crawler.models.application import ATSPlatform, PostingSnapshot, SAFE_JOB_ID_RE
-from job_crawler.models.job import VerifiedCandidate
-from job_crawler.models.profile import normalize_country_code
+from job_crawler.models import ATSPlatform, PostingSnapshot, SAFE_JOB_ID_RE
+from job_crawler.models import VerifiedCandidate
+from job_crawler.models import normalize_country_code
 from job_crawler.pipeline.normalize import (
     candidate_to_dict,
     canonicalize_date_value,

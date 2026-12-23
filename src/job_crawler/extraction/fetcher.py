@@ -20,7 +20,7 @@ from urllib.parse import urljoin, urlsplit
 import httpcore
 import httpx
 
-from job_crawler.models.profile import _FrozenModel
+from job_crawler.models import _FrozenModel
 from job_crawler.sources._utils import (
     _BLOCK_TAGS,
     _SKIP_CONTENT_TAGS,

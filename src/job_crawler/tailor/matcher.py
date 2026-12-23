@@ -13,7 +13,7 @@ from job_crawler.documents.ats_check import (
     _expand_variants,
 )
 from job_crawler.models.dossier import CandidateDossier, VerifiedBullet
-from job_crawler.models.tailor import (
+from job_crawler.models import (
     JobRequirements,
     MatchBand,
     MatchReport,

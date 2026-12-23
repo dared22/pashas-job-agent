@@ -8,9 +8,9 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from job_crawler.models.job import SelectedJob
-from job_crawler.models.profile import CandidateProfile
-from job_crawler.models.source import SourceAttempt
+from job_crawler.models import SelectedJob
+from job_crawler.models import CandidateProfile
+from job_crawler.models import SourceAttempt
 from job_crawler.pipeline.normalize import clean_text, country_flag, normalize_job_country, parse_datetime
 
 DEFAULT_MAX_DIGEST_CHARS = 12000

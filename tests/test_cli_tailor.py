@@ -18,14 +18,14 @@ from job_crawler.cli.services import RuntimeFactories, build_default_services
 from job_crawler.config import default_sources_config, legacy_default_profile, save_profile, save_sources
 from job_crawler.documents.models import ATSParseCheck, KeywordCoverageReport
 from job_crawler.dossier import load_dossier, save_dossier
-from job_crawler.models.application import PostingSnapshot
+from job_crawler.models import PostingSnapshot
 from job_crawler.models.dossier import (
     CandidateDossier, EducationEntry, ExperienceEntry, IdentityInfo, SkillGroup, StyleConfig,
     VerifiedBullet,
 )
-from job_crawler.models.job import VerifiedCandidate
-from job_crawler.models.source import SourceAttempt
-from job_crawler.models.tailor import (
+from job_crawler.models import VerifiedCandidate
+from job_crawler.models import SourceAttempt
+from job_crawler.models import (
     AdversarialCritique, ApplicationPacketResult, TailorRoundRecord, VerificationReport,
 )
 from job_crawler.pipeline.postings import list_posting_snapshots, save_posting_snapshot

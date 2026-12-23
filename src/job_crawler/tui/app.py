@@ -23,20 +23,20 @@ from textual.worker import Worker, WorkerState
 from job_crawler import __version__
 from job_crawler.cli.app import CLIServices, DeliverOptions, RunOptions, RunResult, ScheduleFormat
 from job_crawler.cli.components import DoctorCheck
-from job_crawler.config.paths import AppPaths
-from job_crawler.config.secrets import SecretsConfig
-from job_crawler.delivery.telegram import _redact_bot_paths_str
+from job_crawler.config.settings import AppPaths
+from job_crawler.config.settings import SecretsConfig
+from job_crawler.delivery.channels import _redact_bot_paths_str
 from job_crawler.documents.renderer import DocumentRenderError
-from job_crawler.llm.openai_client import LLMAuthenticationError
-from job_crawler.models.application import APPLICATION_STATUSES, ApplicationRecord, ApplicationStatus
+from job_crawler.llm.client import LLMAuthenticationError
+from job_crawler.models import APPLICATION_STATUSES, ApplicationRecord, ApplicationStatus
 from job_crawler.tailor.pipeline import TailorVerificationError
-from job_crawler.models.delivery import DeliveryChannelType, DeliveryRecord, DeliveryResult
-from job_crawler.models.profile import CandidateProfile, DeliveryConfig, TrackConfig, normalize_country_code
-from job_crawler.models.source import (
+from job_crawler.models import DeliveryChannelType, DeliveryRecord, DeliveryResult
+from job_crawler.models import CandidateProfile, DeliveryConfig, TrackConfig, normalize_country_code
+from job_crawler.models import (
     ATSBoardsConfig, BindeleddetSourceConfig, BoardTarget, BraveSearchConfig,
     FinnSourceConfig, LinkedInStagingConfig, SourcesConfig,
 )
-from job_crawler.models.tailor import ApplicationPacketResult
+from job_crawler.models import ApplicationPacketResult
 from job_crawler.tui.backend import (
     ApplyQueueItem, JobEntry, PacketView, SetupStatus, TUIBackend, TUIStateSnapshot, compute_setup_status,
     copy_text_to_system_clipboard, detect_pasted_api_key, inspect_path_input, open_url_in_browser,

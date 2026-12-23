@@ -13,7 +13,7 @@ import pytest
 from _helpers import json_response, make_lead
 from pydantic import ValidationError
 
-from job_crawler.config.secrets import (
+from job_crawler.config.settings import (
     DEFAULT_JEV_MODEL, OPENROUTER_BASE_URL, OPENROUTER_DECISIONS_URL, SecretsConfig, load_secrets,
 )
 from job_crawler.llm import (

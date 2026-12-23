@@ -11,13 +11,13 @@ from typing import Any
 
 from textual.widgets import Button, ContentSwitcher, DataTable, Input, Select, Static
 
-from job_crawler.config.defaults import default_sources_config, legacy_default_profile
-from job_crawler.config.loader import save_profile, save_sources
-from job_crawler.config.paths import AppPaths, resolve_paths
-from job_crawler.config.secrets import load_secrets
+from job_crawler.config.io import default_sources_config, legacy_default_profile
+from job_crawler.config.io import save_profile, save_sources
+from job_crawler.config.settings import AppPaths, resolve_paths
+from job_crawler.config.settings import load_secrets
 from job_crawler.documents.models import ATSParseCheck, KeywordCoverageReport
-from job_crawler.models.application import PostingSnapshot
-from job_crawler.models.tailor import (
+from job_crawler.models import PostingSnapshot
+from job_crawler.models import (
     AdversarialCritique,
     ApplicationPacketResult,
     TailorRoundRecord,

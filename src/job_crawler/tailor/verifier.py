@@ -7,9 +7,9 @@ from collections.abc import Iterable, Sequence
 
 from job_crawler.documents.ats_check import _build_synonym_lookup, _canonical_keyword
 from job_crawler.documents.models import RenderBullet, RenderCVData
-from job_crawler.models.application import PostingSnapshot
+from job_crawler.models import PostingSnapshot
 from job_crawler.models.dossier import CandidateDossier, ExperienceEntry, ProjectEntry, VerifiedBullet
-from job_crawler.models.tailor import (
+from job_crawler.models import (
     TailoredCVPlan,
     TailoredCoverLetter,
     VerificationIssue,

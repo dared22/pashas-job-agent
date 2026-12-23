@@ -14,7 +14,7 @@ from job_crawler.config import (
     ConfigError, candidate_env_files, default_sources_config, legacy_default_profile,
     load_profile, load_secrets, load_sources, resolve_paths, save_profile, save_sources,
 )
-from job_crawler.config.loader import _YAML12SafeLoader
+from job_crawler.config.io import _YAML12SafeLoader
 from job_crawler.models import (
     ATSBoardsConfig, BoardTarget, CandidateProfile, CoverageConfig, DeliveryChunk, DeliveryRecord,
     DigestArtifact, GeographyConfig, LedgerRecord, PostingEvidence, RawLead, SelectedJob,
@@ -305,8 +305,8 @@ def test_delivery_and_source_models() -> None:
 
 
 def test_bounded_float_coercion_and_json_schema() -> None:
-    from job_crawler.models.llm import FullTextTriageResult, MetadataTriageResult
-    from job_crawler.models.profile import JevConfig
+    from job_crawler.models import FullTextTriageResult, MetadataTriageResult
+    from job_crawler.models import JevConfig
 
     assert JevConfig(reject_threshold=True).reject_threshold == 1.0
     with pytest.raises(ValidationError):

@@ -7,10 +7,10 @@ import re
 from datetime import datetime, timezone
 
 from job_crawler.documents.models import RenderCoverLetterData, RenderCVData
-from job_crawler.models.application import PostingSnapshot
+from job_crawler.models import PostingSnapshot
 from job_crawler.models.dossier import CandidateDossier
-from job_crawler.models.llm import LLMClient
-from job_crawler.models.tailor import JobRequirements, MatchReport, TailoredCoverLetter
+from job_crawler.models import LLMClient
+from job_crawler.models import JobRequirements, MatchReport, TailoredCoverLetter
 
 _SYSTEM_PROMPT = """\
 Draft a short, personal application letter in the candidate's own voice. A hiring manager has already

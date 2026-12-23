@@ -40,17 +40,17 @@ from job_crawler.cli.theme import (
     AMBER_WARNING, BRAND_NAME, CORAL_ERROR, CYAN_ACCENT, MINT_SUCCESS, MUTED_GRAY,
     PINK_PRIMARY, build_console, should_use_plain,
 )
-from job_crawler.config.loader import ConfigError, load_profile, load_sources
-from job_crawler.config.paths import AppPaths, resolve_paths
-from job_crawler.config.secrets import SecretsConfig, candidate_env_files, load_secrets
+from job_crawler.config.io import ConfigError, load_profile, load_sources
+from job_crawler.config.settings import AppPaths, resolve_paths
+from job_crawler.config.settings import SecretsConfig, candidate_env_files, load_secrets
 from job_crawler.dossier import DossierError, DossierValidationResult, load_dossier, validate_dossier
-from job_crawler.models.application import APPLICATION_STATUSES, ApplicationStatus, PostingSnapshot
-from job_crawler.models.delivery import DeliveryChannelType, DeliveryRecord, DeliveryResult
+from job_crawler.models import APPLICATION_STATUSES, ApplicationStatus, PostingSnapshot
+from job_crawler.models import DeliveryChannelType, DeliveryRecord, DeliveryResult
 from job_crawler.models.dossier import CandidateDossier
-from job_crawler.models.job import DigestArtifact, LedgerRecord
-from job_crawler.models.profile import CandidateProfile, normalize_country_code
-from job_crawler.models.source import SourcesConfig
-from job_crawler.models.tailor import ApplicationPacketResult
+from job_crawler.models import DigestArtifact, LedgerRecord
+from job_crawler.models import CandidateProfile, normalize_country_code
+from job_crawler.models import SourcesConfig
+from job_crawler.models import ApplicationPacketResult
 from job_crawler.pipeline.postings import load_posting_snapshot
 from job_crawler.tracker.store import ApplicationStore, ApplicationStoreError
 
@@ -665,9 +665,9 @@ def run_builtin_doctor_checks(cli_ctx: CLIContext, *, check_network: bool = Fals
 
     jev_url_err: str | None = None
     if secrets.jev_api_url:
-        from job_crawler.llm.jev_client import JevError, _validate_jev_api_url
+        from job_crawler.llm.jev import JevError, validate_jev_api_url
         try:
-            _validate_jev_api_url(secrets.jev_api_url)
+            validate_jev_api_url(secrets.jev_api_url)
         except JevError as exc:
             jev_url_err = str(exc)
             add("JEV_API_URL", "error", jev_url_err)

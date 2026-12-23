@@ -12,8 +12,8 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from job_crawler._common import ensure_utc
-from job_crawler.models.job import VerifiedCandidate
-from job_crawler.models.profile import VALID_COUNTRY_CODES, CandidateProfile, EmployerTarget
+from job_crawler.models import VerifiedCandidate
+from job_crawler.models import VALID_COUNTRY_CODES, CandidateProfile, EmployerTarget
 from job_crawler.sources._utils import TRACKING_QUERY_PARAMS
 
 TRACKING_PARAMS = TRACKING_QUERY_PARAMS
