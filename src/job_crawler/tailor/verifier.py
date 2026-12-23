@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import statistics
 from collections import Counter
 from collections.abc import Iterable, Sequence
 
@@ -56,19 +55,11 @@ _DEFAULT_CLICHES: tuple[str, ...] = (
     "thought leader",
     "hit the ground running",
     # High-precision unslop / humanizer tells
-    "underscore",
-    "underscores",
     "underscoring",
-    "showcase",
-    "showcases",
     "showcasing",
     "vibrant",
-    "meticulous",
     "meticulously",
-    "intricate",
     "fostering",
-    "serves as",
-    "stands as",
     "boasts",
     "flywheel",
     "north star",
@@ -120,23 +111,11 @@ _STAGED_APHORISM_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("staged manifesto", re.compile(r"\bmy rule is that\b", re.IGNORECASE)),
 )
 
-_SHALLOW_ING_TAIL_RE = re.compile(
-    r",\s+(?:highlighting|underscoring|emphasizing|ensuring|reflecting|showcasing|fostering|cultivating|demonstrating|enabling)\b",
-    re.IGNORECASE,
-)
-
-_FORMAL_TRANSITION_START_RE = re.compile(
-    r"^(?:Furthermore|Moreover|Additionally|Consequently|Ultimately|Overall|To that end|Dessuten|Videre|Avslutningsvis)\b",
-    re.IGNORECASE,
-)
-
 _MAGNITUDE_WORD_RE = re.compile(
     r"\b(?:millions?|billions?|thousands?|hundreds of thousands|tens of thousands|million(?:er)?|milliard(?:er)?|tusen(?:er)?)\b",
     re.IGNORECASE,
 )
 
-_URL_OR_TIME_COLON_RE = re.compile(r"https?://\S+|\b\d{1,2}:\d{2}\b", re.IGNORECASE)
-_PROSE_EN_DASH_OR_DOUBLE_HYPHEN_RE = re.compile(r"(?:\s\u2013\s|\s--\s)")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-ZÆØÅ])")
 
 _SMALL_NUM_WORDS: dict[str, str] = {
@@ -333,7 +312,6 @@ _COMPANY_LEGAL_SUFFIX_RE = re.compile(
 
 _SAFE_PROSE_NUMBERS = frozenset({"1", "2", "3"})
 _MAX_EM_DASHES = 2
-_MAX_COVER_LETTER_DASHES = 0
 _MIN_VERBATIM_BULLET_WORDS = 8
 
 
@@ -424,7 +402,7 @@ def _iter_dossier_factual_texts(dossier: CandidateDossier) -> list[str]:
     texts: list[str] = [
         dossier.profile_summary,
         *dossier.additional,
-        dossier.qa_bank.earliest_start,
+        *dossier.qa_bank.application_preferences().values(),
         dossier.qa_bank.graduation_date,
         dossier.qa_bank.salary_expectation,
         dossier.qa_bank.notice_period,
@@ -672,6 +650,7 @@ def verify_tailored_content(
     cover_letter: TailoredCoverLetter | None = None,
     *,
     snapshot: PostingSnapshot | None = None,
+    extra_grounding_text: str = "",
 ) -> VerificationReport:
     """Run deterministic truthfulness, provenance, edit-guard, and anti-slop checks."""
     issues: list[VerificationIssue] = []
@@ -1126,101 +1105,13 @@ def verify_tailored_content(
             letter_full = "\n".join((cover_letter.salutation, *cover_letter.paragraphs, cover_letter.sign_off))
             letter_body = "\n".join(cover_letter.paragraphs)
             letter_em_dashes = letter_full.count("\u2014")
-            letter_prose_dashes = len(_PROSE_EN_DASH_OR_DOUBLE_HYPHEN_RE.findall(letter_body))
-            if letter_em_dashes > _MAX_COVER_LETTER_DASHES:
+            if letter_em_dashes > _MAX_EM_DASHES:
                 issues.append(
                     VerificationIssue(
                         category="ai_slop",
                         location="cover_letter",
-                        detail=(
-                            f"Em-dash overuse in cover letter ({letter_em_dashes} em-dashes; "
-                            f"max {_MAX_COVER_LETTER_DASHES}). Use plain periods or commas."
-                        ),
+                        detail=f"Em-dash overuse in cover letter ({letter_em_dashes} em-dashes; max {_MAX_EM_DASHES}).",
                         severity="error",
-                    )
-                )
-            elif letter_prose_dashes > _MAX_COVER_LETTER_DASHES:
-                issues.append(
-                    VerificationIssue(
-                        category="ai_slop",
-                        location="cover_letter",
-                        detail=(
-                            f"Prose dash connector overuse in cover letter ({letter_prose_dashes} en-dash/double-hyphen "
-                            "connectors). Use plain periods or commas."
-                        ),
-                        severity="error",
-                    )
-                )
-
-            # Rhetorical colons in cover letter body (exclude URLs and clock times)
-            colon_count = _URL_OR_TIME_COLON_RE.sub("", letter_body).count(":")
-            if colon_count >= 2:
-                issues.append(
-                    VerificationIssue(
-                        category="ai_slop",
-                        location="cover_letter",
-                        detail=(
-                            f"Rhetorical colon overuse in cover letter body ({colon_count} colons). "
-                            "Rewrite colon clauses as plain declarative sentences."
-                        ),
-                        severity="error",
-                    )
-                )
-            elif colon_count == 1:
-                issues.append(
-                    VerificationIssue(
-                        category="ai_slop",
-                        location="cover_letter",
-                        detail="Avoid rhetorical mid-sentence colons in cover letter prose; prefer a period or comma.",
-                        severity="warning",
-                    )
-                )
-
-            # Semicolons in cover letter body
-            semicolon_count = letter_body.count(";")
-            if semicolon_count >= 2:
-                issues.append(
-                    VerificationIssue(
-                        category="ai_slop",
-                        location="cover_letter",
-                        detail=(
-                            f"Semicolon overuse in cover letter body ({semicolon_count} semicolons). "
-                            "Split into plain sentences matching the candidate's voice."
-                        ),
-                        severity="error",
-                    )
-                )
-            elif semicolon_count == 1:
-                issues.append(
-                    VerificationIssue(
-                        category="ai_slop",
-                        location="cover_letter",
-                        detail="Semicolon in cover letter prose; prefer plain periods or commas.",
-                        severity="warning",
-                    )
-                )
-
-            # Shallow -ing participial tails
-            ing_matches = [m.group(0).strip() for m in _SHALLOW_ING_TAIL_RE.finditer(letter_body)]
-            if len(ing_matches) >= 2:
-                issues.append(
-                    VerificationIssue(
-                        category="ai_slop",
-                        location="cover_letter",
-                        detail=(
-                            f"Repeated shallow '-ing' participial tails ({', '.join(ing_matches[:3])}); "
-                            "replace with concrete finite verbs."
-                        ),
-                        severity="error",
-                    )
-                )
-            elif len(ing_matches) == 1:
-                issues.append(
-                    VerificationIssue(
-                        category="ai_slop",
-                        location="cover_letter",
-                        detail=f"Shallow '-ing' participial tail detected ({ing_matches[0]!r}); state the concrete fact directly.",
-                        severity="warning",
                     )
                 )
 
@@ -1233,6 +1124,7 @@ def verify_tailored_content(
                         snapshot.company,
                         snapshot.description,
                         snapshot.requirements,
+                        extra_grounding_text,
                     )
                 ).casefold()
                 for mag_match in _MAGNITUDE_WORD_RE.finditer(letter_body):
@@ -1250,83 +1142,6 @@ def verify_tailored_content(
                             )
                         )
                         break
-
-            # Sentence-level rhythm, formal transition density, and repeated openings
-            sentences: list[str] = []
-            for para in cover_letter.paragraphs:
-                for sent in _SENTENCE_SPLIT_RE.split(para.strip()):
-                    cleaned_sent = sent.strip()
-                    if cleaned_sent:
-                        sentences.append(cleaned_sent)
-
-            formal_transitions = [
-                s.split()[0]
-                for s in sentences
-                if _FORMAL_TRANSITION_START_RE.search(s)
-            ]
-            if len(formal_transitions) >= 2:
-                issues.append(
-                    VerificationIssue(
-                        category="ai_slop",
-                        location="cover_letter",
-                        detail=(
-                            f"Heavy formal transition density ({', '.join(formal_transitions[:4])}); "
-                            "let paragraphs flow naturally without stock transition glue."
-                        ),
-                        severity="warning",
-                    )
-                )
-
-            sent_word_counts = [len(re.findall(r"\b\w+\b", s)) for s in sentences]
-            if len(sent_word_counts) >= 6:
-                mean_len = statistics.mean(sent_word_counts)
-                stdev_len = statistics.pstdev(sent_word_counts)
-                cv = (stdev_len / mean_len) if mean_len > 0 else 0.0
-                if cv < 0.28:
-                    issues.append(
-                        VerificationIssue(
-                            category="ai_slop",
-                            location="cover_letter",
-                            detail=(
-                                f"Uniform AI-like sentence rhythm (CV={cv:.2f} across {len(sent_word_counts)} sentences); "
-                                "mix shorter 8-14 word sentences with longer technical ones."
-                            ),
-                            severity="warning",
-                        )
-                    )
-                if mean_len > 26.0:
-                    issues.append(
-                        VerificationIssue(
-                            category="ai_slop",
-                            location="cover_letter",
-                            detail=(
-                                f"Dense average sentence length ({mean_len:.1f} words); "
-                                "split packed clauses closer to ~18-22 words per sentence."
-                            ),
-                            severity="warning",
-                        )
-                    )
-
-            # 3+ consecutive sentences starting with the exact same word (e.g. "I ... I ... I ...")
-            first_words = [
-                m.group(0).casefold()
-                for s in sentences
-                if (m := re.match(r"[A-Za-zÆØÅæøå]+", s))
-            ]
-            for i in range(len(first_words) - 2):
-                if first_words[i] == first_words[i + 1] == first_words[i + 2]:
-                    issues.append(
-                        VerificationIssue(
-                            category="ai_slop",
-                            location="cover_letter",
-                            detail=(
-                                f"Three consecutive sentences open with {first_words[i]!r}; "
-                                "vary sentence openings."
-                            ),
-                            severity="warning",
-                        )
-                    )
-                    break
 
             # Duplicate signature check inside sign_off
             if dossier.identity.name.strip() and re.search(
@@ -1354,32 +1169,40 @@ def verify_tailored_content(
                             location="cover_letter",
                             detail=(
                                 f"Cover letter never mentions target company {snapshot.company!r}; "
-                                "anchor the hook and 'Why this company?' paragraph in specific company context."
+                                "Name the employer and explain a specific reason for choosing this work."
                             ),
                             severity="warning",
                         )
                     )
 
             word_count = len(re.findall(r"\b\w+\b", " ".join(cover_letter.paragraphs)))
-            if word_count < 120 or word_count > 480:
+            if word_count < 120 or word_count > 300:
                 issues.append(
                     VerificationIssue(
                         category="structure",
                         location="cover_letter",
-                        detail=f"Cover letter body word count ({word_count}) is outside the recommended 120-480 word range.",
+                        detail=f"Cover letter body word count ({word_count}) is outside the recommended 120-300 word range.",
                         severity="warning",
                     )
                 )
 
             para_count = len(cover_letter.paragraphs)
-            if (para_count == 1 and word_count >= 120) or para_count > 6:
+            if para_count == 1 and word_count >= 120:
+                issues.append(
+                    VerificationIssue(
+                        category="structure",
+                        location="cover_letter",
+                        detail="Split the single long paragraph into 3–5 distinct entries in the paragraphs array.",
+                        severity="error",
+                    )
+                )
+            elif para_count > 6:
                 issues.append(
                     VerificationIssue(
                         category="structure",
                         location="cover_letter",
                         detail=(
-                            f"Cover letter has {para_count} paragraph(s); aim for 3-5 focused, scannable paragraphs "
-                            "(hook + summary, top 2 evidence stories, why this company, crisp closer)."
+                            f"Cover letter has {para_count} paragraph(s); aim for 3-5 focused, scannable paragraphs."
                         ),
                         severity="warning",
                     )

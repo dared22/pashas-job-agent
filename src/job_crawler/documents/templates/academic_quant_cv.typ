@@ -343,6 +343,26 @@
   }
 ]
 
+// --- Projects ---
+#let projects = data.at("projects", default: ())
+#if projects.len() > 0 [
+  #section-heading("Projects")
+  #for (i, proj) in projects.enumerate() {
+    let pname = safe-str(proj.at("name", default: ""))
+    let tagline = safe-str(proj.at("tagline", default: ""))
+    let dates = safe-str(proj.at("dates", default: ""))
+    let purl = safe-str(proj.at("url", default: ""))
+    let bullets = proj.at("bullets", default: ()).map(b => safe-str(b.at("text", default: ""))).filter(non-empty)
+    let name-body = strong(breakable-text(pname, max-w: content-width * 0.62))
+    let left = {
+      if purl != "" { link-or-text(normalize-url(purl), name-body) } else { name-body }
+      if tagline != "" { [, ]; emph(text(fill: muted)[#breakable-text(tagline, max-w: content-width * 0.62)]) }
+    }
+    block(sticky: true, above: if i == 0 { 0pt } else { cfg.entry_gap }, below: 0pt)[#entry-header(left, dates)]
+    bullet-list(bullets)
+  }
+]
+
 // --- Publications ---
 #let publications = data.at("publications", default: ())
 #if publications.len() > 0 [
@@ -395,26 +415,6 @@
     }
     block(sticky: true, above: if i == 0 { 0pt } else { cfg.entry_gap }, below: 0pt)[#entry-header(left, dates)]
     bullet-list(highlights)
-  }
-]
-
-// --- Projects ---
-#let projects = data.at("projects", default: ())
-#if projects.len() > 0 [
-  #section-heading("Projects")
-  #for (i, proj) in projects.enumerate() {
-    let pname = safe-str(proj.at("name", default: ""))
-    let tagline = safe-str(proj.at("tagline", default: ""))
-    let dates = safe-str(proj.at("dates", default: ""))
-    let purl = safe-str(proj.at("url", default: ""))
-    let bullets = proj.at("bullets", default: ()).map(b => safe-str(b.at("text", default: ""))).filter(non-empty)
-    let name-body = strong(breakable-text(pname, max-w: content-width * 0.62))
-    let left = {
-      if purl != "" { link-or-text(normalize-url(purl), name-body) } else { name-body }
-      if tagline != "" { [, ]; emph(text(fill: muted)[#breakable-text(tagline, max-w: content-width * 0.62)]) }
-    }
-    block(sticky: true, above: if i == 0 { 0pt } else { cfg.entry_gap }, below: 0pt)[#entry-header(left, dates)]
-    bullet-list(bullets)
   }
 ]
 

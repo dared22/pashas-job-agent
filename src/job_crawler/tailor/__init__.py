@@ -7,7 +7,13 @@ from job_crawler.tailor.cover_letter import (
     generate_cover_letter,
     humanize_cover_letter,
 )
-from job_crawler.tailor.critic import build_critic_client, critique_application
+from job_crawler.tailor.critic import (
+    build_critic_client,
+    build_panel_client,
+    critique_application,
+    panel_verdict,
+    review_panel,
+)
 from job_crawler.tailor.cv_tailor import (
     build_baseline_cv_data,
     build_render_cv_data,
@@ -25,15 +31,18 @@ __all__ = [
     "build_baseline_cv_data",
     "build_critic_client",
     "build_cv_diff",
+    "build_panel_client",
     "build_render_cover_letter_data",
     "build_render_cv_data",
     "critique_application",
     "extract_job_requirements",
     "generate_cover_letter",
-    "humanize_cover_letter",
     "generate_cv_plan",
     "generate_qa_answers",
+    "humanize_cover_letter",
     "match_dossier_to_requirements",
+    "panel_verdict",
+    "review_panel",
     "safe_filename_segment",
     "tailor_application_packet",
     "verify_tailored_content",

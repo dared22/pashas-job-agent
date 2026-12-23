@@ -323,10 +323,13 @@
 
 // --- Body Paragraphs (Classic Book Serif) ---
 #let paragraphs = data.at("paragraphs", default: ()).map(p => str(p).trim()).filter(non-empty)
-#for para in paragraphs [
-  #breakable-text(smart-quotes(para))
-
-]
+// Keep a visible gap beyond normal line leading, even when the previous
+// paragraph ends on a full line. Avoid adding extra space at page breaks.
+#for para in paragraphs {
+  block(above: cfg.leading + cfg.par_spacing, below: 0pt, breakable: true)[
+    #breakable-text(smart-quotes(para))
+  ]
+}
 
 // --- Sign-off & Signature (Deduplicated, Regular Weight Rystad Style) ---
 #let sig-name = safe-str(data.at("signature_name", default: ""))
@@ -334,8 +337,7 @@
 #let sign-off = dedupe-sign-off(data.at("sign_off", default: ""), final-sig, candidate-name)
 
 #if sign-off != "" or final-sig != "" [
-  #v(cfg.block_gap * 0.45)
-  #block(breakable: true)[
+  #block(above: cfg.leading + cfg.par_spacing, breakable: true)[
     #if sign-off != "" [
       #breakable-text(sign-off)
       #v(cfg.sig_gap)

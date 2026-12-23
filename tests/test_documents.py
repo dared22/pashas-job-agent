@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pydantic
 import pytest
+from pypdf import PdfReader
 
 from job_crawler.documents import (
     ATSParseCheck,
@@ -538,6 +539,26 @@ def test_overflow_auto_compaction_from_two_pages_to_one_page(tmp_path: Path) -> 
     assert ats.passed is True
     assert ats.has_soft_hyphens is False
     assert ats.has_replacement_chars is False
+
+
+def test_cover_letter_paragraphs_have_visible_space_in_the_pdf(tmp_path: Path) -> None:
+    letter = _sample_cover_letter().model_copy(update={
+        "paragraphs": ("Alpha " + "analysis " * 35 + "Omega", "Beta", "Gamma"),
+    })
+    pdf = tmp_path / "paragraphs.pdf"
+    render_cover_letter_pdf(letter, pdf)
+    positions = {}
+
+    def record_position(text, cm, tm, font, size):
+        if text.strip() in {"Alpha", "Omega", "Beta", "Gamma", "analysis"}:
+            positions.setdefault(text.strip(), set()).add(round(cm[5] + tm[5], 2))
+
+    PdfReader(pdf).pages[0].extract_text(visitor_text=record_position)
+    lines = sorted(positions["analysis"], reverse=True)
+    leading = lines[0] - lines[1]
+    # The next paragraph needs materially more vertical space than a wrapped line.
+    assert min(positions["Omega"]) - max(positions["Beta"]) > 1.5 * leading
+    assert min(positions["Beta"]) - max(positions["Gamma"]) > 1.5 * leading
 
 
 def test_render_cover_letter_pdf_and_compaction(tmp_path: Path) -> None:

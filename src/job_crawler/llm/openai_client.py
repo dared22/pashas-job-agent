@@ -343,6 +343,7 @@ class OpenAICompatClient:
         model: str = DEFAULT_OPENAI_MODEL, timeout: float = 60.0, max_retries: int = 3,
         backoff_base: float = 0.5, backoff_cap: float = 8.0, temperature: float | None = None,
         transport: httpx.BaseTransport | None = None, sleep_fn: Callable[[float], None] = time.sleep,
+        max_completion_tokens: int | None = None, reasoning_effort: str | None = None,
     ) -> None:
         if not (cleaned_model := model.strip()):
             raise LLMError("OpenAI model name must be a non-empty string.")
@@ -354,6 +355,8 @@ class OpenAICompatClient:
         self._api_key, self._display_base_url, self._model = SecretStr(raw_key), clean_base_url, cleaned_model
         self._timeout, self._max_retries, self._backoff_base, self._backoff_cap = timeout, max_retries, backoff_base, backoff_cap
         self._temperature, self._sleep_fn = temperature, sleep_fn
+        self._max_completion_tokens = max_completion_tokens
+        self._reasoning_effort = reasoning_effort
         http_kw: dict[str, Any] = {"timeout": timeout, "follow_redirects": False}
         if basic_auth is not None:
             http_kw["auth"] = httpx.BasicAuth(*basic_auth)
@@ -388,6 +391,11 @@ class OpenAICompatClient:
 
     def _request_completion(self, messages: list[dict[str, str]], *, use_json_mode: bool) -> Any:
         kw: dict[str, Any] = {"model": self._model, "messages": messages}
+        if self._max_completion_tokens is not None:
+            is_router = urlsplit(self._display_base_url).hostname == "openrouter.ai"
+            kw["max_tokens" if is_router else "max_completion_tokens"] = self._max_completion_tokens
+        if self._reasoning_effort:
+            kw["reasoning_effort"] = self._reasoning_effort
         if use_json_mode:
             kw["response_format"] = {"type": "json_object"}
         if self._temperature is not None:

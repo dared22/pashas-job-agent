@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,7 +51,7 @@ from job_crawler.onboarding import (
 from job_crawler.pipeline import load_ledger, run_pipeline, save_ledger, validate_digest
 from job_crawler.pipeline.postings import list_posting_snapshots, load_posting_snapshot
 from job_crawler.sources import BINDELEDDET_API_URL, FINN_SEARCH_URL, discover_leads, parse_finn_search_html
-from job_crawler.tailor.critic import build_critic_client
+from job_crawler.tailor.critic import build_critic_client, build_panel_client
 from job_crawler.tailor.pipeline import tailor_application_packet
 from job_crawler.tracker.store import ApplicationStore
 
@@ -70,6 +71,7 @@ class RuntimeFactories:
     llm_client_factory: LLMClientFactory = lambda secrets: OpenAICompatClient.from_secrets(secrets)
     triage_client_factory: TriageClientFactory = lambda secrets, profile: OpenRouterJevClient.from_secrets(secrets, profile_model=profile.jev.model) if secrets.has_jev else None
     critic_client_factory: LLMClientFactory = lambda secrets: build_critic_client(secrets)
+    panel_client_factory: Callable[[SecretsConfig, str], LLMClient] = build_panel_client
     discovery_http_client_factory: HTTPClientFactory = lambda: None
     extraction_http_client_factory: HTTPClientFactory = lambda: None
     telegram_channel_factory: TelegramChannelFactory = lambda secrets, store: TelegramDeliveryChannel.from_secrets(secrets, store=store)
@@ -582,10 +584,23 @@ def _handle_tailor(
 
     now = factories.now_fn()
     store = ApplicationStore(cli_ctx.paths.applications_path)
-    llm_client = factories.llm_client_factory(cli_ctx.secrets)
-    critic_client = None if options.no_critic else factories.critic_client_factory(cli_ctx.secrets)
     results: list[TailorItemResult] = []
-    try:
+    with ExitStack() as clients:
+        llm_client = factories.llm_client_factory(cli_ctx.secrets)
+        clients.callback(_close_if_closable, llm_client)
+        letter_client = None
+        if options.letter_model:
+            letter_client = factories.panel_client_factory(cli_ctx.secrets, options.letter_model)
+            clients.callback(_close_if_closable, letter_client)
+        critic_client = None
+        reviewers = []
+        for model in options.review_models:
+            reviewer = factories.panel_client_factory(cli_ctx.secrets, model)
+            clients.callback(_close_if_closable, reviewer)
+            reviewers.append(reviewer)
+        if not reviewers and not options.no_critic:
+            critic_client = factories.critic_client_factory(cli_ctx.secrets)
+            clients.callback(_close_if_closable, critic_client)
         for snap in targets:
             packet = tailor_application_packet(
                 dossier,
@@ -596,6 +611,11 @@ def _handle_tailor(
                 tracker_store=store,
                 max_rounds=options.max_rounds,
                 enable_critic=not options.no_critic,
+                review_notes=options.review_notes,
+                case_response=options.case_response,
+                reviewers=tuple(reviewers),
+                letter_client=letter_client,
+                target_score=options.target_score,
                 now=now,
             )
             results.append(
@@ -605,9 +625,6 @@ def _handle_tailor(
                     true_gaps=_read_true_gaps(packet.ats_report_path),
                 )
             )
-    finally:
-        _close_if_closable(critic_client)
-        _close_if_closable(llm_client)
     return results
 
 

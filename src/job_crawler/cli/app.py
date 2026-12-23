@@ -175,6 +175,11 @@ class TailorOptions:
     top: int | None = None
     no_critic: bool = False
     max_rounds: int = 3
+    review_notes: str = ""
+    review_models: tuple[str, ...] = ()
+    letter_model: str | None = None
+    case_response: str = ""
+    target_score: float = 8.5
 
 
 @dataclass(frozen=True)
@@ -1388,6 +1393,23 @@ def create_app(
         top: int | None = typer.Option(None, "--top", min=1, help="Tailor the top N cached postings by match score."),
         no_critic: bool = typer.Option(False, "--no-critic", help="Disable the adversarial critic LLM pass."),
         max_rounds: int = typer.Option(3, "--max-rounds", min=1, max=10, help="Maximum Generator -> Verifier -> Critic rounds."),
+        feedback_file: Path | None = typer.Option(
+            None, "--feedback-file", exists=True, dir_okay=False, readable=True,
+            help="UTF-8 reviewer notes to send to the generator for this posting.",
+        ),
+        case_file: Path | None = typer.Option(
+            None, "--case-answer-file", exists=True, dir_okay=False, readable=True,
+            help="Actual model answer to the posting's case, for the writer and reviewers.",
+        ),
+        review_model: list[str] | None = typer.Option(
+            None, "--review-model", help="Repeat with distinct model IDs on the generator endpoint for independent reviews.",
+        ),
+        letter_model: str | None = typer.Option(
+            None, "--letter-model", help="Optional separate letter writer on the generator endpoint.",
+        ),
+        target_score: float = typer.Option(
+            8.5, "--target-score", min=8.5, max=10, help="Panel target for early stopping, subject to --max-rounds.",
+        ),
         config_dir: _OptCfg = None, state_dir: _OptState = None, plain: _OptPlain = False, no_color: _OptNoColor = False,
     ) -> None:
         """Tailor a fact-locked CV, cover letter, and Q&A packet for one or more cached postings."""
@@ -1398,8 +1420,20 @@ def create_app(
         if cli_ctx.services.tailor_handler is None:
             _fail(cli_ctx, "Service Not Wired", "The tailoring service is not wired into this CLI instance.")
 
-        opts = TailorOptions(job_id=job_id, top=top, no_critic=no_critic, max_rounds=max_rounds)
+        if (feedback_file or case_file) and job_id is None:
+            _fail(cli_ctx, "Invalid Options", "Provide a specific JOB_ID for case answers or reviewer feedback.")
+        models = tuple(m.strip() for m in (review_model or ()))
+        if models and (no_critic or len(models) < 2 or not all(models) or len(set(models)) != len(models)):
+            _fail(cli_ctx, "Invalid Options", "Use at least two distinct --review-model IDs and enable review.")
+        if not models and target_score != 8.5:
+            _fail(cli_ctx, "Invalid Options", "Use --target-score with a review panel.")
         try:
+            opts = TailorOptions(
+                job_id=job_id, top=top, no_critic=no_critic, max_rounds=max_rounds,
+                review_notes=feedback_file.read_text(encoding="utf-8").strip() if feedback_file else "",
+                case_response=case_file.read_text(encoding="utf-8").strip() if case_file else "",
+                review_models=models, target_score=target_score, letter_model=letter_model,
+            )
             results = cli_ctx.services.tailor_handler(cli_ctx, opts)
         except Exception as exc:
             _fail(cli_ctx, "Tailoring Failed", _redact_secrets(str(exc), cli_ctx.secrets), code=1, exc=exc)
@@ -1416,6 +1450,8 @@ def create_app(
                 ("Company", item.snapshot.company or "(unknown)"),
                 ("ATS Coverage", f"{pkt.ats_before.weighted_score:.1f}% -> {pkt.ats_after.weighted_score:.1f}%"),
                 ("Critic Score", critic_text),
+                *[(model, f"CV {r.cv_score:g}/10, letter {r.cover_letter_score:g}/10")
+                  for rec in pkt.rounds if rec.round_number == pkt.best_round for model, r in rec.reviews.items()],
                 ("Rounds", f"best={pkt.best_round} / total={len(pkt.rounds)}"),
                 ("Packet Dir", str(pkt.packet_dir)),
                 ("CV PDF", str(pkt.cv_pdf_path)),

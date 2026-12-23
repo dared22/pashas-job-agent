@@ -15,9 +15,16 @@ Rules:
 1. Ground every skill, theme, company specific, and screening prompt in the posting text.
 2. Never invent requirements, technologies, or company facts that are not supported by the posting.
 3. Separate mandatory/core qualifications into `must_have_skills` and preferred/bonus ones into `nice_to_have_skills`.
-4. Keep skills concise and canonical (e.g. "Python", "PyTorch", "PostgreSQL", "Docker", "Kubernetes").
+4. Skills feed a literal CV keyword matcher. Use individual canonical terms such as "Python", "LLMs",
+   "machine learning" or "Google Cloud Platform", one per entry. Never put sentences, compound lists,
+   traits, education, achievements, eligibility or experience requirements into the skills lists.
+   Put responsibilities, business problems and non-skill qualifications in role_themes. Leave lists
+   empty when no skills are named. Keep employer terminology. A team's current stack is not automatically
+   a hiring requirement. Skills listed as ways to stand out belong in nice_to_have_skills.
 5. Set `posting_language` to the ISO 639-1 language code of the posting (e.g. "en", "nb", "no", "de", "sv", "da").
 6. Include any explicit application questions or prompts mentioned in the posting in `screening_prompts`.
+   When a posting asks for preferences, preserve every requested choice, including office, start,
+   duration and workload when specified. Keep the full wording of any case question or postscript.
 7. Return ONLY a single valid JSON object matching the requested schema.
 """
 

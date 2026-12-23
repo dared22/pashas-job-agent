@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 
 from job_crawler.documents.models import ATSParseCheck, KeywordCoverageReport, RenderSkillGroup
 
@@ -171,12 +171,12 @@ class TailoredCoverLetter(_TailorFrozenModel):
 
     salutation: OptStr = ""
     paragraphs: ParagraphTuple = ()
-    sign_off: OptStr = "Sincerely,"
+    sign_off: OptStr = "Best regards,"
 
     @field_validator("sign_off")
     @classmethod
     def _default_sign_off(cls, value: str) -> str:
-        return value or "Sincerely,"
+        return value or "Best regards,"
 
 
 class QAAnswer(_TailorFrozenModel):
@@ -225,14 +225,18 @@ class AdversarialCritique(_TailorFrozenModel):
     verdict: CriticVerdict
     summary: OptStr = ""
     flagged_spans: tuple[CriticFlaggedSpan, ...] = ()
-    has_unverified_company_claim: StrictBool | None = None
-    sounds_like_ai_slop: StrictBool | None = None
-    voice_matches_samples: StrictBool | None = None
 
     @field_validator("flagged_spans", mode="before")
     @classmethod
     def _coerce_none_spans(cls, value: Any) -> Any:
         return () if value is None else value
+
+
+class DocumentReview(AdversarialCritique):
+    """Independent grades so an excellent CV cannot conceal a weak letter."""
+
+    cv_score: RubricScoreFloat
+    cover_letter_score: RubricScoreFloat
 
 
 class TailorRoundRecord(_TailorFrozenModel):
@@ -243,6 +247,7 @@ class TailorRoundRecord(_TailorFrozenModel):
     ats_parse: ATSParseCheck
     keyword_coverage: KeywordCoverageReport
     critique: AdversarialCritique | None = None
+    reviews: dict[str, DocumentReview] = Field(default_factory=dict)
 
 
 class ApplicationPacketResult(_TailorFrozenModel):
@@ -270,6 +275,7 @@ __all__ = [
     "CriticDocument",
     "CriticFlaggedSpan",
     "CriticVerdict",
+    "DocumentReview",
     "JobRequirements",
     "MatchBand",
     "MatchReport",

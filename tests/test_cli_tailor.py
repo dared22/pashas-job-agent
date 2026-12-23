@@ -594,15 +594,23 @@ def test_tailor_cli_by_job_id_and_top_n_with_and_without_critic(tmp_path: Path) 
     factories = RuntimeFactories(
         llm_client_factory=lambda _: _FakeLLMClient(None),
         critic_client_factory=_critic_factory,
+        panel_client_factory=lambda _, model: _FakeLLMClient(None, model=model),
         now_fn=lambda: FIXED_NOW,
     )
     app = create_app(build_default_services(factories), env={"OPENAI_API_KEY": "sk-test-key"})
 
     with mock.patch("job_crawler.cli.services.tailor_application_packet", side_effect=_fake_tailor):
         # Tailor specific job_id with critic enabled
+        notes = tmp_path / "notes.txt"
+        notes.write_text("Explain the trade-off.", encoding="utf-8")
+        ambiguous = runner.invoke(app, ["tailor", "--top", "2", "--feedback-file", str(notes)])
+        assert ambiguous.exit_code == 2
         res1 = runner.invoke(
             app,
-            ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "tailor", snap_low.job_id, "--max-rounds", "2"],
+            [
+                "--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "tailor",
+                snap_low.job_id, "--max-rounds", "2", "--feedback-file", str(notes),
+            ],
         )
         assert res1.exit_code == 0, res1.output
         _assert_no_ansi(res1.output)
@@ -611,8 +619,23 @@ def test_tailor_cli_by_job_id_and_top_n_with_and_without_critic(tmp_path: Path) 
         assert "C++" in res1.output
         assert critic_factory_calls == 1
         assert seen_calls[-1]["max_rounds"] == 2
+        assert seen_calls[-1]["review_notes"] == "Explain the trade-off."
         assert seen_calls[-1]["enable_critic"] is True
         assert seen_calls[-1]["critic_client"] is not None
+
+        by_id = ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "tailor", snap_low.job_id]
+        models = ["--review-model", "alpha", "--review-model", "beta"]
+        assert runner.invoke(app, by_id + models[:2]).exit_code == 2
+        assert runner.invoke(app, by_id + models + ["--no-critic"]).exit_code == 2
+        panel = runner.invoke(app, by_id + models + [
+            "--case-answer-file", str(notes), "--target-score", "9.5", "--letter-model", "editor",
+        ])
+        assert panel.exit_code == 0, panel.output
+        assert seen_calls[-1]["letter_client"].model == "editor"
+        assert seen_calls[-1]["case_response"] == "Explain the trade-off."
+        assert seen_calls[-1]["target_score"] == 9.5
+        assert seen_calls[-1]["critic_client"] is None
+        assert [c.model for c in seen_calls[-1]["reviewers"]] == ["alpha", "beta"]
 
         # Tailor --top 1 --no-critic picks highest score and skips critic client
         res2 = runner.invoke(
@@ -624,6 +647,7 @@ def test_tailor_cli_by_job_id_and_top_n_with_and_without_critic(tmp_path: Path) 
         assert "disabled" in res2.output
         assert critic_factory_calls == 1  # NOT incremented
         assert seen_calls[-1]["job_id"] == snap_high.job_id
+        assert seen_calls[-1]["review_notes"] == ""
         assert seen_calls[-1]["enable_critic"] is False
         assert seen_calls[-1]["critic_client"] is None
 

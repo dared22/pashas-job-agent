@@ -251,6 +251,34 @@ class QABank(BaseModel):
     notice_period: OptionalText = ""
     custom_answers: MappingProxyType[str, str] = Field(default_factory=lambda: MappingProxyType({}))
 
+    def for_job(self, job_id: str) -> QABank:
+        """Apply posting-specific answers and hide every other posting from the writers."""
+        if not any(key.startswith("job:") for key in self.custom_answers):
+            return self
+        prefix = f"job:{job_id}:"
+        overrides = {
+            key.removeprefix(prefix).strip().casefold(): value
+            for key, value in self.custom_answers.items() if key.startswith(prefix)
+        }
+        start = overrides.pop("earliest start", self.earliest_start)
+        shared = {
+            key: value for key, value in self.custom_answers.items()
+            if not key.startswith("job:") and key.casefold() not in overrides
+        }
+        return QABank.model_validate({
+            **self.model_dump(), "earliest_start": start, "custom_answers": {**shared, **overrides},
+        })
+
+    def application_preferences(self) -> dict[str, str]:
+        """Expose just the candidate's confirmed scheduling and office preferences."""
+        preferences = {
+            key.casefold(): value for key, value in self.custom_answers.items()
+            if key.casefold() in {"preferred office", "preferred workload", "preferred duration"} and value
+        }
+        if self.earliest_start:
+            preferences["earliest start"] = self.earliest_start
+        return preferences
+
     @field_validator("work_authorization", mode="before")
     @classmethod
     def _validate_work_authorization(cls, value: Any) -> MappingProxyType[str, str]:

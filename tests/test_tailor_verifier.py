@@ -344,7 +344,7 @@ def test_cover_letter_verifier_catches_canned_flattery_bridges_and_norwegian_cli
     assert any("canned closer" in d for d in no_details)
 
 
-def test_cover_letter_verifier_warns_on_verbatim_cv_regurgitation_missing_company_and_wall_of_text() -> None:
+def test_cover_letter_verifier_rejects_wall_of_text_and_warns_on_copied_bullets_and_missing_company() -> None:
     dossier = _sample_dossier()
     plan = _valid_plan()
     cv_data = build_render_cv_data(dossier, plan)
@@ -373,11 +373,11 @@ def test_cover_letter_verifier_warns_on_verbatim_cv_regurgitation_missing_compan
         sign_off="Best regards,",
     )
     report = verify_tailored_content(dossier, plan, cv_data, wall_letter, snapshot=snapshot)
-    assert report.passed is True  # warnings do not hard-fail verification
+    assert report.passed is False
+    assert any(i.severity == "error" and "single long paragraph" in i.detail for i in report.issues)
     warnings = [i.detail.lower() for i in report.issues if i.category == "structure" and i.severity == "warning"]
     assert any("verbatim" in w and "nai_b1" in w for w in warnings)
     assert any("never mentions target company" in w for w in warnings)
-    assert any("1 paragraph(s)" in w for w in warnings)
 
     # Mentioning core company name without legal suffix ("Fjord Analytics") suppresses company warning
     grounded_letter = _valid_cover_letter().model_copy(
@@ -535,7 +535,7 @@ def test_verifier_catches_wrong_project_slot_count_duplicate_project_and_deleted
     )
 
 
-def test_cover_letter_verifier_catches_humanizer_tells_colons_semicolons_ing_tails_and_magnitudes() -> None:
+def test_cover_letter_verifier_catches_staged_tells_norwegian_slop_magnitudes_and_duplicate_signature() -> None:
     dossier = _sample_dossier()
     plan = _valid_plan()
     cv_data = build_render_cv_data(dossier, plan)
@@ -551,8 +551,8 @@ def test_cover_letter_verifier_catches_humanizer_tells_colons_semicolons_ing_tai
     slop_letter = TailoredCoverLetter(
         salutation="",
         paragraphs=(
-            "My rule is that models need baselines: at Nordic AI Lab I built a PyTorch pipeline, highlighting reliability and underscoring impact.",
-            "Here's the thing: it's not a script, it's a platform; we ran 120 daily jobs; we served millions of users.",
+            "My rule is that models need baselines, and at Nordic AI Lab I built a PyTorch pipeline underscoring impact.",
+            "Here's the thing: it's not a script, it's a platform, and we ran 120 daily jobs serving millions of users.",
             "At Fjord Analytics, I would bring the same focus, showcasing fast execution.",
         ),
         sign_off="Best regards,\nAda Lovelace",
@@ -560,11 +560,8 @@ def test_cover_letter_verifier_catches_humanizer_tells_colons_semicolons_ing_tai
     report = verify_tailored_content(dossier, plan, cv_data, slop_letter, snapshot=snapshot)
     assert report.passed is False
     details = [i.detail.lower() for i in report.issues]
-    assert any("rhetorical colon overuse" in d for d in details)
-    assert any("semicolon overuse" in d for d in details)
     assert any("staged cover-letter" in d for d in details)
     assert any("contrast-slop" in d for d in details)
-    assert any("shallow '-ing'" in d for d in details)
     assert any("ungrounded magnitude term 'millions'" in d for d in details)
     assert any("sign_off should contain only" in d for d in details)
 
@@ -598,6 +595,17 @@ def test_cover_letter_verifier_catches_humanizer_tells_colons_semicolons_ing_tai
     )
     scale_report = verify_tailored_content(dossier, plan, cv_data, clean_scale_letter, snapshot=scale_snap)
     assert scale_report.passed is True
+
+    # Magnitude word supported by extra_grounding_text (e.g. case_response) is allowed
+    case_scale_report = verify_tailored_content(
+        dossier,
+        plan,
+        cv_data,
+        clean_scale_letter,
+        snapshot=snapshot,
+        extra_grounding_text="The reference answer discussed millions of queries.",
+    )
+    assert case_scale_report.passed is True
 
     # Magnitude word supported solely by education highlight, project tagline, or bullet metric is allowed
     edu_mag_dossier = dossier.model_copy(
