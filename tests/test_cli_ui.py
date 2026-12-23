@@ -12,6 +12,7 @@ from unittest import mock
 
 import pytest
 import typer.rich_utils as rich_utils
+from rich.text import Text
 from typer.testing import CliRunner
 
 from _helpers import write_json
@@ -332,6 +333,16 @@ def test_cli_help_and_version() -> None:
     assert help_res.exit_code == 0
     for token in ("init", "run", "deliver", "doctor", "schedule", "PashasJobAgent"):
         assert token in help_res.output
+    root_help = " ".join(help_res.output.split())
+    assert "Override configuration directory (profile.yaml, sources.yaml)." in root_help
+    assert "Print copy-pasteable cron or macOS launchd scheduling snippets." in root_help
+
+    run_help = runner.invoke(cli_app, ["run", "--help"])
+    assert run_help.exit_code == 0
+    assert "Run discovery and ranking without persisting ledger updates or delivering." in " ".join(
+        run_help.output.split()
+    )
+
     ver_res = runner.invoke(cli_app, ["--version"])
     assert ver_res.exit_code == 0
     assert f"PashasJobAgent {__version__}" in ver_res.output
@@ -602,6 +613,23 @@ def test_cli_schedule_cron_launchd_and_custom_hook(tmp_path: Path) -> None:
     ]
 
 
+def test_schedule_banner_shows_profile_delivery_channel(tmp_path: Path) -> None:
+    profile = legacy_default_profile()
+    profile = profile.model_copy(
+        update={"delivery": profile.delivery.model_copy(update={"default_channel": "telegram"})}
+    )
+    save_profile(profile, tmp_path / "profile.yaml")
+    result = runner.invoke(
+        create_app(env={}, home=tmp_path, is_tty=True),
+        ["--config-dir", str(tmp_path), "schedule"],
+        env={"COLUMNS": "160"},
+        color=True,
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "delivery telegram" in Text.from_ansi(result.output).plain
+
+
 def test_no_color_env_disables_ansi_even_on_tty(tmp_path: Path) -> None:
     res = runner.invoke(
         create_app(env={"NO_COLOR": "1"}, home=tmp_path, is_tty=True),
@@ -773,9 +801,9 @@ def test_schedule_launchd_cadence_translation_and_absolute_paths(
     fake_python, fake_cli = fake_bin / "python", fake_bin / "job-crawler"
     fake_python.write_text("", encoding="utf-8")
     fake_cli.write_text("#!/bin/sh\n", encoding="utf-8")
-    monkeypatch.setattr("job_crawler.cli.app.sys.executable", str(fake_python))
-    monkeypatch.setattr("job_crawler.cli.app.sys.argv", ["pytest"])
-    monkeypatch.setattr("job_crawler.cli.app.shutil.which", lambda _name: None)
+    monkeypatch.setattr("job_crawler.delivery.schedule.sys.executable", str(fake_python))
+    monkeypatch.setattr("job_crawler.delivery.schedule.sys.argv", ["pytest"])
+    monkeypatch.setattr("job_crawler.delivery.schedule.shutil.which", lambda _name: None)
 
     cli_app = create_app(env={}, home=tmp_path)
     cron_res = runner.invoke(

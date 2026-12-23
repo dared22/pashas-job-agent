@@ -42,18 +42,9 @@ from job_crawler.tui.theme import (
     MINT_SUCCESS,
     PINK_PRIMARY,
 )
+from job_crawler.tui.views import field_row
 
 _SLUG_RE, _T = re.compile(r"[^a-z0-9_]+"), TypeVar("_T")
-
-
-def _field_row(
-    label: str, *widgets: Any, tight: bool = False, label_cls: str = "field-label"
-) -> Horizontal:
-    return Horizontal(
-        Static(label, classes=label_cls),
-        *widgets,
-        classes="field-row-tight" if tight else "field-row",
-    )
 
 
 class _CancelModal(ModalScreen[_T]):
@@ -104,7 +95,7 @@ class BoardModal(_CancelModal[BoardTarget | None]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-dialog-compact"):
             yield Static(f"Add {self.provider.title()} Board", classes="modal-title")
-            yield _field_row(
+            yield field_row(
                 "Board slug *",
                 Input(
                     placeholder="e.g. optiverus, stripe, apolloresearch",
@@ -112,13 +103,13 @@ class BoardModal(_CancelModal[BoardTarget | None]):
                     classes="field-input",
                 ),
             )
-            yield _field_row(
+            yield field_row(
                 "Company name",
                 Input(
                     placeholder="e.g. Optiver (optional)", id="board-company", classes="field-input"
                 ),
             )
-            yield _field_row(
+            yield field_row(
                 "Default country",
                 Input(
                     placeholder="ISO-2 e.g. NO, NL, CH, IE, UK (optional)",
@@ -158,7 +149,7 @@ class TrackModal(_CancelModal[TrackConfig | None]):
         t = self.existing
         with VerticalScroll(classes="modal-dialog"):
             yield Static(f"Edit Track: {t.name}" if t else "New Role Track", classes="modal-title")
-            yield _field_row(
+            yield field_row(
                 "Track name *",
                 Input(
                     value=t.name if t else "",
@@ -167,7 +158,7 @@ class TrackModal(_CancelModal[TrackConfig | None]):
                     classes="field-input",
                 ),
             )
-            yield _field_row(
+            yield field_row(
                 "Track ID",
                 Input(
                     value=t.id if t else "",
@@ -176,7 +167,7 @@ class TrackModal(_CancelModal[TrackConfig | None]):
                     classes="field-input",
                 ),
             )
-            yield _field_row(
+            yield field_row(
                 "Icon",
                 Input(
                     value=t.icon if t else "🎯",
@@ -192,7 +183,7 @@ class TrackModal(_CancelModal[TrackConfig | None]):
                     classes="field-input-sm",
                 ),
             )
-            yield _field_row(
+            yield field_row(
                 "Description",
                 Input(
                     value=t.description if t else "",
@@ -201,7 +192,7 @@ class TrackModal(_CancelModal[TrackConfig | None]):
                     classes="field-input",
                 ),
             )
-            yield _field_row(
+            yield field_row(
                 "Title keywords",
                 Input(
                     value=", ".join(t.title_keywords) if t else "",
@@ -210,7 +201,7 @@ class TrackModal(_CancelModal[TrackConfig | None]):
                     classes="field-input",
                 ),
             )
-            yield _field_row(
+            yield field_row(
                 "Body keywords",
                 Input(
                     value=", ".join(t.body_keywords) if t else "",
@@ -219,7 +210,7 @@ class TrackModal(_CancelModal[TrackConfig | None]):
                     classes="field-input",
                 ),
             )
-            yield _field_row(
+            yield field_row(
                 "Search queries",
                 Input(
                     value=", ".join(t.search_queries) if t else "",
@@ -376,7 +367,7 @@ class CVOnboardingModal(_CancelModal[bool]):
                 id="cv-key-banner",
                 classes="key-banner",
             )
-            yield _field_row(
+            yield field_row(
                 "CV file *",
                 Input(
                     value=self._init_path,
@@ -386,7 +377,7 @@ class CVOnboardingModal(_CancelModal[bool]):
                 ),
                 Button("Browse…", id="cv-browse", classes="inline-btn"),
             )
-            yield _field_row(
+            yield field_row(
                 "Target countries",
                 Input(
                     value="NO, NL, CH, IE",
@@ -395,7 +386,7 @@ class CVOnboardingModal(_CancelModal[bool]):
                     classes="field-input",
                 ),
             )
-            yield _field_row(
+            yield field_row(
                 "Experience level",
                 Input(
                     value="internship, graduate, junior",
@@ -404,7 +395,7 @@ class CVOnboardingModal(_CancelModal[bool]):
                     classes="field-input",
                 ),
             )
-            yield _field_row(
+            yield field_row(
                 "Send alerts to",
                 Select(
                     [("Telegram", "telegram"), ("Terminal", "terminal")],
@@ -608,7 +599,7 @@ class ModelPickerModal(_CancelModal[str | None]):
                 id="model-current-info",
                 classes="modal-subtitle",
             )
-            yield _field_row(
+            yield field_row(
                 "Search models",
                 Input(
                     placeholder="Type china, deepseek, qwen, claude, gemini, openai...",
@@ -619,7 +610,7 @@ class ModelPickerModal(_CancelModal[str | None]):
                 tight=True,
             )
             yield DataTable(id="model-picker-table", cursor_type="row")
-            yield _field_row(
+            yield field_row(
                 "Model ID *",
                 Input(
                     value=def_m,
@@ -629,7 +620,7 @@ class ModelPickerModal(_CancelModal[str | None]):
                 ),
                 tight=True,
             )
-            yield _field_row(
+            yield field_row(
                 "Provider",
                 Select(
                     [
@@ -643,7 +634,7 @@ class ModelPickerModal(_CancelModal[str | None]):
                 ),
                 tight=True,
             )
-            yield _field_row(
+            yield field_row(
                 "OpenRouter key",
                 Input(
                     value=self._init_key,
@@ -799,7 +790,7 @@ class TelegramSetupModal(_CancelModal[bool]):
                 f"[{FG_MUTED}]Status:[/] Token {tok_st}  ·  Chat ID {chat_st}\n\n[bold {PINK_PRIMARY}]Quick Setup Guide[/]\n  [bold {CYAN_ACCENT}]1.[/] [{FG_SECONDARY}]Open [bold {FG_PRIMARY}]@BotFather[/] in Telegram and send [bold {FG_PRIMARY}]/newbot[/] to create a bot and copy its Bot Token.[/]\n  [bold {CYAN_ACCENT}]2.[/] [{FG_SECONDARY}]Open your new bot in Telegram and send [bold {FG_PRIMARY}]/start[/] (or add it to a group/channel and send a message).[/]\n  [bold {CYAN_ACCENT}]3.[/] [{FG_SECONDARY}]Paste the token below and click [bold {FG_PRIMARY}]Detect Chat ID[/] to fill your Chat ID automatically.[/]\n  [bold {CYAN_ACCENT}]4.[/] [{FG_SECONDARY}]Click [bold {FG_PRIMARY}]Save & Send Test[/] — saved securely to ~/.config/job-crawler/.env (0600).[/]",
                 id="tg-guide",
             )
-            yield _field_row(
+            yield field_row(
                 "Bot Token",
                 Input(
                     placeholder="Configured (leave blank to keep)"
@@ -810,7 +801,7 @@ class TelegramSetupModal(_CancelModal[bool]):
                     classes="field-input",
                 ),
             )
-            yield _field_row(
+            yield field_row(
                 "Chat ID",
                 Input(
                     value=sec.telegram_chat_id or "",
@@ -915,7 +906,7 @@ class StatusUpdateModal(_CancelModal[tuple[ApplicationStatus, str] | None]):
                 f"[bold {FG_PRIMARY}]{self.record.title}[/]  [{FG_DIM}]@[/]  [{CYAN_ACCENT}]{self.record.company or 'Unknown'}[/]  [{FG_DIM}]· current:[/] [{PINK_PRIMARY}]{self.record.status.replace('_', ' ')}[/]",
                 classes="modal-subtitle",
             )
-            yield _field_row(
+            yield field_row(
                 "New status",
                 Select(
                     [(s.replace("_", " ").title(), s) for s in APPLICATION_STATUSES],
@@ -924,7 +915,7 @@ class StatusUpdateModal(_CancelModal[tuple[ApplicationStatus, str] | None]):
                     id="status-select",
                 ),
             )
-            yield _field_row(
+            yield field_row(
                 "Note (optional)",
                 Input(
                     placeholder="e.g. Submitted via Greenhouse, recruiter replied…",
@@ -963,7 +954,7 @@ class NoteModal(_CancelModal[str | None]):
                 f"[bold {FG_PRIMARY}]{self.record.title}[/]  [{FG_DIM}]@[/]  [{CYAN_ACCENT}]{self.record.company or 'Unknown'}[/]",
                 classes="modal-subtitle",
             )
-            yield _field_row(
+            yield field_row(
                 "Note *",
                 Input(
                     placeholder="e.g. Technical interview scheduled for Tuesday 14:00",

@@ -26,34 +26,32 @@ from job_crawler.cli.app import (
     InitOptions,
     RunOptions,
     RunResult,
-    ScheduleFormat,
-    ScheduleOptions,
-    build_default_schedule_snippet,
     get_default_services,
     run_builtin_doctor_checks,
 )
 from job_crawler.cli.components import DoctorCheck
-from job_crawler.cli.services import read_packet_files
 from job_crawler.cli.theme import build_console
 from job_crawler.config import (
     OPENROUTER_BASE_URL,
     AppPaths,
     ConfigError,
     SecretsConfig,
-    default_sources_config,
-    legacy_default_profile,
     load_profile,
     load_secrets,
     load_sources,
     resolve_paths,
     save_profile,
-    save_sources,
 )
 from job_crawler.delivery import (
     DEFAULT_TELEGRAM_API_BASE_URL,
     DeliveryStore,
     install_httpx_token_redaction,
     redact_bot_paths,
+)
+from job_crawler.delivery.schedule import (
+    ScheduleFormat,
+    ScheduleOptions,
+    build_default_schedule_snippet,
 )
 from job_crawler.dossier import load_dossier
 from job_crawler.llm import OpenAICompatClient
@@ -81,6 +79,7 @@ from job_crawler.onboarding import (
 from job_crawler.pipeline import load_ledger
 from job_crawler.pipeline.postings import list_posting_snapshots, load_posting_snapshot
 from job_crawler.tailor.critic import build_critic_client
+from job_crawler.tailor.packet import read_packet_files
 from job_crawler.tailor.pipeline import tailor_application_packet
 from job_crawler.tracker.store import ApplicationStore
 

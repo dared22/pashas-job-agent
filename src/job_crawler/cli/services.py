@@ -53,7 +53,6 @@ from job_crawler.delivery import (
     build_delivery_record,
     install_httpx_token_redaction,
 )
-from job_crawler.documents.ats_check import extract_pdf_text
 from job_crawler.dossier import (
     bootstrap_dossier_from_cv,
     load_dossier,
@@ -99,6 +98,7 @@ from job_crawler.sources import (
     parse_finn_search_html,
 )
 from job_crawler.tailor.critic import build_critic_client, build_panel_client
+from job_crawler.tailor.packet import read_packet_files
 from job_crawler.tailor.pipeline import tailor_application_packet
 from job_crawler.tracker.store import ApplicationStore
 
@@ -151,85 +151,6 @@ def _close_quiet(res: Any) -> None:
             c()
         except Exception:
             pass
-
-
-def read_packet_files(
-    packet_dir: Path, *, cover_letter_override: Path | None = None
-) -> dict[str, Any]:
-    resolved = packet_dir.resolve()
-
-    def _child(rel: str | None) -> Path | None:
-        if not rel or not isinstance(rel, str):
-            return None
-        cand = (resolved / rel).resolve()
-        try:
-            cand.relative_to(resolved)
-            return cand if cand.is_file() else None
-        except ValueError:
-            return None
-
-    def _rjson(p: Path) -> dict[str, Any] | None:
-        try:
-            d = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
-            return d if isinstance(d, dict) else None
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return None
-
-    manifest, ats, crit = (
-        _rjson(packet_dir / "manifest.json"),
-        _rjson(packet_dir / "ats_report.json"),
-        _rjson(packet_dir / "critic_report.json"),
-    )
-    try:
-        cv_diff = (
-            (packet_dir / "cv_diff.txt").read_text(encoding="utf-8")
-            if (packet_dir / "cv_diff.txt").is_file()
-            else ""
-        )
-    except (OSError, UnicodeDecodeError):
-        cv_diff = ""
-    qa_raw = _rjson(packet_dir / "qa_answers.json") or {}
-    qa_answers = (
-        tuple(x for x in qa_raw.get("answers", []) if isinstance(x, dict))
-        if isinstance(qa_raw.get("answers", []), list)
-        else ()
-    )
-    fmap = (
-        manifest.get("files")
-        if isinstance(manifest, dict) and isinstance(manifest.get("files"), dict)
-        else {}
-    )
-    cv_pdf = _child(fmap.get("cv_pdf")) or next(iter(sorted(packet_dir.glob("*_CV.pdf"))), None)
-    cl_pdf = (
-        (
-            cover_letter_override
-            if (cover_letter_override and cover_letter_override.is_file())
-            else None
-        )
-        or _child(fmap.get("cover_letter_pdf"))
-        or next(iter(sorted(packet_dir.glob("*_CoverLetter.pdf"))), None)
-    )
-    cl_text = ""
-    try:
-        if (p := packet_dir / "cover_letter.txt").is_file():
-            cl_text = p.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        pass
-    if not cl_text and cl_pdf is not None:
-        try:
-            cl_text = extract_pdf_text(cl_pdf)[0].strip()
-        except Exception:
-            pass
-    return {
-        "manifest": manifest,
-        "ats_report": ats,
-        "critic_report": crit,
-        "cv_diff": cv_diff,
-        "qa_answers": qa_answers,
-        "cover_letter_text": cl_text,
-        "cv_pdf_path": cv_pdf,
-        "cover_letter_pdf_path": cl_pdf,
-    }
 
 
 def _load_ledger_strict(ledger_path: Path, legacy_seen_path: Path) -> dict[str, Any]:

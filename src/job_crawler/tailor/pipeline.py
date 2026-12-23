@@ -1,18 +1,13 @@
-"""End-to-end fact-locked Generator -> Verifier -> Render -> Critic GAN pipeline and atomic packet writer."""
+"""Generate, verify, render, and review fact-locked application packets."""
 
 from __future__ import annotations
 
-import difflib
-import json
-import re
 import tempfile
-import unicodedata
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from job_crawler._common import atomic_write_bytes, atomic_write_text, ensure_utc, fsync_directory
+from job_crawler._common import ensure_utc
 from job_crawler.documents.ats_check import check_pdf_ats_parseability, compute_keyword_coverage
 from job_crawler.documents.models import ATSParseCheck, KeywordCoverageReport, RenderCVData
 from job_crawler.documents.renderer import (
@@ -25,11 +20,8 @@ from job_crawler.models import (
     AdversarialCritique,
     ApplicationPacketResult,
     DocumentReview,
-    JobRequirements,
     LLMClient,
-    MatchReport,
     PostingSnapshot,
-    QAAnswer,
     TailoredCVPlan,
     TailorRoundRecord,
     VerificationReport,
@@ -54,25 +46,13 @@ from job_crawler.tailor.matching import (
     match_dossier_to_requirements,
     rank_projects_for_job,
 )
+from job_crawler.tailor.packet import (
+    build_cv_diff as build_cv_diff,
+    safe_filename_segment as safe_filename_segment,
+    write_application_packet,
+)
 from job_crawler.tailor.verifier import verify_tailored_content
 from job_crawler.tracker.store import ApplicationStore
-
-_SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9]+")
-_NORDIC_TRANSLIT = str.maketrans(
-    {
-        "ø": "o",
-        "Ø": "O",
-        "æ": "ae",
-        "Æ": "Ae",
-        "å": "a",
-        "Å": "A",
-        "ß": "ss",
-        "ð": "d",
-        "Ð": "D",
-        "þ": "th",
-        "Þ": "Th",
-    }
-)
 
 
 class TailorVerificationError(RuntimeError):
@@ -85,181 +65,6 @@ class _RoundCandidate:
     plan: TailoredCVPlan
     cv_pdf_bytes: bytes
     cover_letter_pdf_bytes: bytes
-
-
-def safe_filename_segment(value: str, *, fallback: str = "Unknown", max_len: int = 40) -> str:
-    """Convert an arbitrary name/company string into a clean filesystem-safe ASCII filename segment."""
-    ascii_text = (
-        unicodedata.normalize("NFKD", value.strip().translate(_NORDIC_TRANSLIT))
-        .encode("ascii", "ignore")
-        .decode("ascii")
-    )
-    cleaned = _SAFE_SEGMENT_RE.sub("_", ascii_text).strip("_")
-    return (cleaned[:max_len].rstrip("_") or fallback) if cleaned else fallback
-
-
-def build_cv_diff(dossier: CandidateDossier, plan: TailoredCVPlan) -> str:
-    """Build a unified diff of tailored profile summary and bullet edits vs the master dossier."""
-    before, after = [], []
-    if dossier.profile_summary or plan.profile_summary:
-        before.append(f"[profile_summary] {dossier.profile_summary}")
-        after.append(f"[profile_summary] {plan.profile_summary or dossier.profile_summary}")
-    edit_map = {e.bullet_id: e.text for e in plan.bullet_edits}
-    for entry in (*dossier.experiences, *dossier.projects):
-        for b in entry.bullets:
-            before.append(f"[{b.id}] {b.text}")
-            after.append(f"[{b.id}] {edit_map.get(b.id, b.text)}")
-    diff = list(
-        difflib.unified_diff(
-            before, after, fromfile="master_dossier", tofile="tailored_cv", lineterm=""
-        )
-    )
-    return (
-        ("\n".join(diff) + "\n")
-        if diff
-        else "# No profile summary or bullet edits (verbatim master dossier).\n"
-    )
-
-
-def _write_json(path: Path, payload: object) -> Path:
-    return atomic_write_text(
-        path,
-        json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
-        on_replaced=fsync_directory,
-    )
-
-
-def write_application_packet(
-    *,
-    output_root: Path,
-    dossier: CandidateDossier,
-    snapshot: PostingSnapshot,
-    reqs: JobRequirements,
-    match_report: MatchReport,
-    winning_plan: TailoredCVPlan,
-    cv_pdf_bytes: bytes,
-    cover_letter_pdf_bytes: bytes,
-    qa_answers: Sequence[QAAnswer],
-    best_round: int,
-    rounds: Sequence[TailorRoundRecord],
-    writers: dict[str, str] | None = None,
-    ats_before: KeywordCoverageReport,
-    ats_after: KeywordCoverageReport,
-    now: datetime | None = None,
-) -> ApplicationPacketResult:
-    """Atomically write all packet PDFs, reports, diffs, and manifest under ``output_root / job_id``."""
-    packet_dir = Path(output_root) / snapshot.job_id
-    packet_dir.mkdir(parents=True, exist_ok=True)
-    sname = safe_filename_segment(dossier.identity.name, fallback="Candidate")
-    scomp = safe_filename_segment(snapshot.company, fallback="Company")
-    cv_p = packet_dir / f"{sname}_{scomp}_CV.pdf"
-    cl_p = packet_dir / f"{sname}_{scomp}_CoverLetter.pdf"
-    qa_p, ats_p, crit_p, diff_p, man_p = (
-        packet_dir / n
-        for n in (
-            "qa_answers.json",
-            "ats_report.json",
-            "critic_report.json",
-            "cv_diff.txt",
-            "manifest.json",
-        )
-    )
-
-    atomic_write_bytes(cv_p, cv_pdf_bytes)
-    atomic_write_bytes(cl_p, cover_letter_pdf_bytes)
-    _write_json(
-        qa_p,
-        {"job_id": snapshot.job_id, "answers": [a.model_dump(mode="json") for a in qa_answers]},
-    )
-    win = next((r for r in rounds if r.round_number == best_round), rounds[-1])
-    wc = win.critique
-    _write_json(
-        ats_p,
-        {
-            "job_id": snapshot.job_id,
-            "best_round": best_round,
-            "requirements": reqs.model_dump(mode="json"),
-            "match_report": match_report.model_dump(mode="json"),
-            "ats_before": ats_before.model_dump(mode="json"),
-            "ats_after": ats_after.model_dump(mode="json"),
-            "ats_parse": win.ats_parse.model_dump(mode="json"),
-            "verification": win.verification.model_dump(mode="json"),
-        },
-    )
-    _write_json(
-        crit_p,
-        {
-            "job_id": snapshot.job_id,
-            "best_round": best_round,
-            "critique": wc.model_dump(mode="json") if wc is not None else None,
-            "reviews": {m: rev.model_dump(mode="json") for m, rev in win.reviews.items()},
-            "rounds": [
-                {
-                    "round_number": r.round_number,
-                    "reviews": {m: rev.model_dump(mode="json") for m, rev in r.reviews.items()},
-                    "verification_passed": r.verification.passed,
-                    "verification_issues": [
-                        i.model_dump(mode="json") for i in r.verification.issues
-                    ],
-                    "ats_parse_passed": r.ats_parse.passed,
-                    "ats_parse_issues": list(r.ats_parse.issues),
-                    "keyword_weighted_score": r.keyword_coverage.weighted_score,
-                    "critique": r.critique.model_dump(mode="json")
-                    if r.critique is not None
-                    else None,
-                }
-                for r in rounds
-            ],
-        },
-    )
-    atomic_write_text(diff_p, build_cv_diff(dossier, winning_plan), on_replaced=fsync_directory)
-    _write_json(
-        man_p,
-        {
-            "job_id": snapshot.job_id,
-            "url": snapshot.url,
-            "title": snapshot.title,
-            "company": snapshot.company,
-            "generated_at": ensure_utc(now).isoformat(),
-            "best_round": best_round,
-            "total_rounds": len(rounds),
-            "writers": writers or {},
-            "files": {
-                "cv_pdf": cv_p.name,
-                "cover_letter_pdf": cl_p.name,
-                "qa_answers": qa_p.name,
-                "ats_report": ats_p.name,
-                "critic_report": crit_p.name,
-                "cv_diff": diff_p.name,
-            },
-            "scores": {
-                "ats_before": ats_before.weighted_score,
-                "ats_after": ats_after.weighted_score,
-                "must_have_coverage_before": ats_before.must_have_coverage,
-                "must_have_coverage_after": ats_after.must_have_coverage,
-                "critic_overall": wc.overall_score if wc is not None else None,
-                "critic_verdict": wc.verdict if wc is not None else None,
-            },
-            "verification_passed": win.verification.passed,
-            "ats_parse_passed": win.ats_parse.passed,
-        },
-    )
-    return ApplicationPacketResult(
-        job_id=snapshot.job_id,
-        packet_dir=packet_dir,
-        cv_pdf_path=cv_p,
-        cover_letter_pdf_path=cl_p,
-        qa_answers_path=qa_p,
-        ats_report_path=ats_p,
-        critic_report_path=crit_p,
-        cv_diff_path=diff_p,
-        manifest_path=man_p,
-        best_round=best_round,
-        rounds=tuple(rounds),
-        ats_before=ats_before,
-        ats_after=ats_after,
-        critique=wc,
-    )
 
 
 def _expected_cv_sections(cv: RenderCVData) -> tuple[str, ...]:

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+from typing import Literal
 
 from rich.markup import escape as _esc
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.widget import Widget
 from textual.widgets import (
     Button,
     Collapsible,
@@ -27,7 +28,6 @@ from job_crawler.llm import LLMAuthenticationError
 from job_crawler.models import APPLICATION_STATUSES, ApplicationRecord, DeliveryRecord
 from job_crawler.tailor.pipeline import TailorVerificationError
 from job_crawler.tui.backend import ApplyQueueItem, JobEntry, PacketView
-from job_crawler.tui.modals import _field_row
 from job_crawler.tui.theme import (
     AMBER_WARNING,
     CORAL_ERROR,
@@ -508,7 +508,17 @@ def format_tracker_detail(rec: ApplicationRecord | None) -> str:
     return "\n".join(lines)
 
 
-def _view_header(title: str, *buttons: Any) -> Horizontal:
+def field_row(
+    label: str, *widgets: Widget, tight: bool = False, label_cls: str = "field-label"
+) -> Horizontal:
+    return Horizontal(
+        Static(label, classes=label_cls),
+        *widgets,
+        classes="field-row-tight" if tight else "field-row",
+    )
+
+
+def _view_header(title: str, *buttons: Widget) -> Horizontal:
     return Horizontal(
         Static(title, classes="view-title"),
         Horizontal(*buttons, classes="toolbar"),
@@ -516,23 +526,259 @@ def _view_header(title: str, *buttons: Any) -> Horizontal:
     )
 
 
-def _switch_row(label: str, sid: str, val: bool = False) -> Horizontal:
+def _table_with_details(table_id: str, detail: Static) -> Horizontal:
     return Horizontal(
-        Static(label, classes="switch-label-fixed"), Switch(value=val, id=sid), classes="switch-row"
+        Vertical(DataTable(id=table_id, cursor_type="row"), classes="split-left"),
+        VerticalScroll(detail, classes="split-right detail-scroll"),
+        classes="split-horizontal",
     )
 
 
-def _toggle_hdr(title: str, sid: str, val: bool = True) -> Horizontal:
+def _switch_row(label: str, switch_id: str, enabled: bool = False) -> Horizontal:
+    return Horizontal(
+        Static(label, classes="switch-label-fixed"),
+        Switch(value=enabled, id=switch_id),
+        classes="switch-row",
+    )
+
+
+def _toggle_card_header(title: str, switch_id: str, enabled: bool = True) -> Horizontal:
     return Horizontal(
         Static(title, classes="section-heading"),
         Static("On", classes="switch-label"),
-        Switch(value=val, id=sid),
+        Switch(value=enabled, id=switch_id),
         classes="card-header",
     )
 
 
-def compose_all_views(subtitle: str, meta_bar: str, quick_stats: str) -> list[Any]:
-    """Build all 9 top-level views for the ContentSwitcher."""
+def compose_all_views(
+    subtitle: str, meta_bar: str, quick_stats: str
+) -> list[Vertical | VerticalScroll]:
+    return [
+        _home_view(subtitle, meta_bar, quick_stats),
+        _discover_view(),
+        _sources_view(),
+        _profile_view(),
+        _deliveries_view(),
+        _doctor_view(),
+        _schedule_view(),
+        _apply_view(),
+        _tracker_view(),
+    ]
+
+
+def _home_view(subtitle: str, meta_bar: str, quick_stats: str) -> Vertical:
+    return Vertical(
+        Vertical(
+            Static(render_brand_logo(100), id="home-logo"),
+            Static(subtitle, id="home-subtitle"),
+            Vertical(
+                Horizontal(
+                    Static("›", id="home-search-prompt"),
+                    Input(
+                        placeholder="Drop a CV path (.pdf, .md, .txt), search jobs, or type a command…",
+                        id="home-search-input",
+                    ),
+                    Button("Browse CV…", id="btn-home-browse-cv", classes="inline-pill-btn"),
+                    id="home-search-row",
+                ),
+                Static(meta_bar, id="home-meta-bar"),
+                id="home-command-card",
+            ),
+            Vertical(
+                Static("", id="home-setup-title"),
+                Horizontal(
+                    Button("1. Connect AI", id="btn-step-model", classes="setup-step-btn"),
+                    Button("2. Import CV", id="btn-step-cv", classes="setup-step-btn"),
+                    Button(
+                        "3. Telegram (Optional)",
+                        id="btn-step-telegram",
+                        classes="setup-step-btn",
+                    ),
+                    id="home-setup-steps",
+                ),
+                id="home-setup-card",
+            ),
+            Horizontal(
+                Button(
+                    "▶ Find Jobs",
+                    id="btn-home-run",
+                    variant="primary",
+                    classes="quick-action-btn",
+                ),
+                Button("Preview", id="btn-home-dry", classes="quick-action-btn"),
+                Button("Import CV", id="btn-home-cv", classes="quick-action-btn"),
+                Button("AI Model", id="btn-home-model", classes="quick-action-btn"),
+                Button("Telegram", id="btn-home-telegram", classes="quick-action-btn"),
+                id="home-quick-actions",
+            ),
+            Vertical(ListView(id="home-results-list"), id="home-results-panel"),
+            Static(quick_stats, id="home-quick-stats"),
+            id="home-hero",
+        ),
+        id="view-home",
+    )
+
+
+def _discover_view() -> Vertical:
+    return Vertical(
+        _view_header(
+            "Jobs",
+            Button("Preview", id="btn-run-dry"),
+            Button("Send Alerts", id="btn-run-deliver"),
+            Button("Digest", id="btn-toggle-digest"),
+            Button("Open in Browser", id="btn-open-url"),
+            Button("▶ Find Jobs", id="btn-run-full", variant="primary"),
+        ),
+        Static(
+            "Search enabled job boards, score listings with AI, and inspect why each role matched your CV.",
+            classes="view-subtitle",
+        ),
+        Horizontal(
+            Input(
+                placeholder="Filter jobs by title, company, city, board, or track…",
+                id="discover-filter",
+                classes="field-input",
+            ),
+            Static("AI limit", classes="field-sub-label"),
+            Input(value="", placeholder="auto", id="discover-max-ext", classes="field-input-xs"),
+            Static("Screen only", classes="field-sub-label"),
+            Switch(value=False, id="discover-terminal-only"),
+            classes="field-row",
+        ),
+        _table_with_details(
+            "discover-table",
+            Static(
+                f"[{FG_MUTED}]Select a job on the left, or click [bold {PINK_PRIMARY}]▶ Find Jobs[/] above to discover fresh roles.[/]",
+                id="discover-detail",
+            ),
+        ),
+        RichLog(id="discover-log", classes="log-box", markup=True, wrap=True),
+        id="view-discover",
+        classes="view-container",
+    )
+
+
+def _sources_view() -> VerticalScroll:
+    return VerticalScroll(
+        _view_header(
+            "Job Boards  [dim](sources.yaml)[/]",
+            Button("Reload", id="btn-sources-reload"),
+            Button("Save Changes", id="btn-sources-save", variant="primary"),
+        ),
+        Static(
+            "Turn job boards on or off. FINN.no and Bindeleddet work out of the box with no API keys.",
+            classes="view-subtitle",
+        ),
+        Horizontal(
+            Vertical(
+                Vertical(
+                    _toggle_card_header(
+                        "FINN.no  [dim]Norway's main job board[/]", "src-finn-enabled"
+                    ),
+                    field_row(
+                        "Country",
+                        Input(value="NO", id="src-finn-country", classes="field-input-xs"),
+                        Static("Max queries", classes="field-sub-label"),
+                        Input(value="6", id="src-finn-max-queries", classes="field-input-xs"),
+                        Static("Pages", classes="field-sub-label"),
+                        Input(value="1", id="src-finn-max-pages", classes="field-input-xs"),
+                    ),
+                    field_row(
+                        "Search terms",
+                        Input(
+                            placeholder="Leave blank to auto-fill from your CV profile tracks",
+                            id="src-finn-queries",
+                            classes="field-input",
+                        ),
+                        tight=True,
+                    ),
+                    classes="accent-card",
+                ),
+                classes="grid-col-wide",
+            ),
+            Vertical(
+                Vertical(
+                    _toggle_card_header(
+                        "Bindeleddet.no  [dim]NTNU & student tech[/]", "src-bind-enabled"
+                    ),
+                    Static(
+                        f"[{FG_MUTED}]Automatically checks Norwegian tech & student job listings. No configuration needed.[/]",
+                        classes="section-caption",
+                    ),
+                    classes="card",
+                ),
+                classes="grid-col-narrow",
+            ),
+            classes="grid-row",
+        ),
+        Horizontal(
+            *(
+                Vertical(
+                    Vertical(
+                        Horizontal(
+                            Static(t, classes="section-heading"),
+                            Horizontal(
+                                Switch(value=True, id=f"src-{p}-enabled"),
+                                Button("+ Add", id=f"btn-{p}-add"),
+                                Button("Remove", id=f"btn-{p}-remove"),
+                                classes="toolbar",
+                            ),
+                            classes="card-header",
+                        ),
+                        DataTable(id=f"src-{p}-table", cursor_type="row", classes="embedded-table"),
+                        classes="card",
+                    ),
+                    classes=col,
+                )
+                for col, t, p in (
+                    ("grid-col-left", "Greenhouse  [dim]Company career pages[/]", "gh"),
+                    ("grid-col-right", "Lever  [dim]Company career pages[/]", "lever"),
+                )
+            ),
+            classes="grid-row",
+        ),
+        Collapsible(
+            Vertical(
+                _toggle_card_header(
+                    "Brave Web Search  [dim]Optional web discovery (requires Brave key)[/]",
+                    "src-brave-enabled",
+                ),
+                Horizontal(
+                    Static("Max queries", classes="field-label-sm"),
+                    Input(value="12", id="src-brave-max-queries", classes="field-input-xs"),
+                    Static("Per query", classes="field-sub-label"),
+                    Input(value="10", id="src-brave-max-results", classes="field-input-xs"),
+                    classes="field-row",
+                ),
+                _toggle_card_header(
+                    "LinkedIn Staging  [dim]Optional local JSON file[/]",
+                    "src-li-enabled",
+                    False,
+                ),
+                field_row(
+                    "File path",
+                    Input(
+                        value="state/linkedin_candidates.json",
+                        id="src-li-path",
+                        classes="field-input",
+                    ),
+                    Static("Max age (h)", classes="field-sub-label"),
+                    Input(value="24", id="src-li-max-age", classes="field-input-xs"),
+                    tight=True,
+                ),
+                classes="card",
+            ),
+            title="Advanced Sources (Brave Web Search & LinkedIn Staging)",
+            collapsed=True,
+            id="src-advanced-collapsible",
+        ),
+        id="view-sources",
+        classes="view-container",
+    )
+
+
+def _profile_view() -> VerticalScroll:
     prof_rows = (
         ("Your name", "prof-name", "Optional", False),
         ("Short bio", "prof-summary", "One sentence about your background", False),
@@ -541,475 +787,266 @@ def compose_all_views(subtitle: str, meta_bar: str, quick_stats: str) -> list[An
         ("Preferred cities", "prof-cities", "oslo, amsterdam, zurich, dublin", False),
         ("Experience level", "prof-seniority", "internship, graduate, junior", True),
     )
+    return VerticalScroll(
+        _view_header(
+            "Profile & Role Tracks  [dim](profile.yaml)[/]",
+            Button("Import CV", id="btn-cv-onboarding", variant="primary"),
+            Button("Set Up Telegram", id="btn-setup-telegram-prof"),
+            Button("Reload", id="btn-profile-reload"),
+            Button("Save Changes", id="btn-profile-save"),
+        ),
+        Static(
+            "Tell the agent where you want to work and what roles fit you — or click Import CV to fill everything automatically.",
+            classes="view-subtitle",
+        ),
+        Horizontal(
+            Vertical(
+                Vertical(
+                    Static("About You & Target Markets", classes="section-heading"),
+                    *(
+                        field_row(l, Input(placeholder=ph, id=wid, classes="field-input"), tight=t)
+                        for l, wid, ph, t in prof_rows
+                    ),
+                    classes="accent-card",
+                ),
+                classes="grid-col-wide",
+            ),
+            Vertical(
+                Vertical(
+                    Static("Where to Send Job Alerts", classes="section-heading"),
+                    field_row(
+                        "Alert channel",
+                        Select(
+                            [("Telegram", "telegram"), ("Terminal", "terminal")],
+                            value="telegram",
+                            allow_blank=False,
+                            id="prof-delivery",
+                        ),
+                        label_cls="field-label-sm",
+                    ),
+                    Static(
+                        f"[{FG_MUTED}]Tip: Choose Telegram to get daily job digests on your phone, or Terminal to view them right here.[/]",
+                        classes="section-caption",
+                    ),
+                    classes="card",
+                ),
+                classes="grid-col-narrow",
+            ),
+            classes="grid-row",
+        ),
+        Vertical(
+            Horizontal(
+                Static("Your Role Tracks", classes="section-heading"),
+                Horizontal(
+                    Button("+ Add Track", id="btn-track-add"),
+                    Button("Edit Selected", id="btn-track-edit"),
+                    Button("Delete", id="btn-track-delete"),
+                    classes="toolbar",
+                ),
+                classes="card-header",
+            ),
+            DataTable(id="prof-tracks-table", cursor_type="row"),
+            classes="card",
+        ),
+        Collapsible(
+            Vertical(
+                Static("Limits & Hard Filters", classes="section-heading"),
+                field_row(
+                    "Max jobs/run",
+                    Input(value="12", id="prof-max-results", classes="field-input-xs"),
+                    Static("Per company", classes="field-sub-label"),
+                    Input(value="2", id="prof-max-company", classes="field-input-xs"),
+                    label_cls="field-label-sm",
+                ),
+                field_row(
+                    "Max years exp",
+                    Input(value="3", id="prof-max-years", classes="field-input-xs"),
+                    Static("Max age (days)", classes="field-sub-label"),
+                    Input(value="45", id="prof-max-stale", classes="field-input-xs"),
+                    label_cls="field-label-sm",
+                ),
+                *(_switch_row(l, sid, v) for l, sid, v in PROF_SWITCHES),
+                classes="card",
+            ),
+            title="Advanced Filters, Limits & Experimental (Optional)",
+            collapsed=True,
+            id="prof-advanced-collapsible",
+        ),
+        id="view-profile",
+        classes="view-container",
+    )
+
+
+def _deliveries_view() -> Vertical:
+    return Vertical(
+        _view_header(
+            "Alerts & Digest History",
+            Button("Set Up Telegram", id="btn-setup-telegram-deliv"),
+            Button("Refresh", id="btn-deliv-refresh"),
+            Button("Send Latest", id="btn-deliv-latest"),
+            Button("Retry Unsent", id="btn-deliv-retry", variant="primary"),
+        ),
+        Static(
+            "Review past job digests sent to Telegram or Terminal, and retry any alerts that didn't go through.",
+            classes="view-subtitle",
+        ),
+        _table_with_details("deliveries-table", Static("", id="deliveries-detail")),
+        id="view-deliveries",
+        classes="view-container",
+    )
+
+
+def _doctor_view() -> Vertical:
+    return Vertical(
+        _view_header(
+            "Settings & Health Check  [dim](.env)[/]",
+            Button("Choose AI Model", id="btn-switch-model"),
+            Button("Set Up Telegram", id="btn-setup-telegram-doc"),
+            Button("Local Check", id="btn-doc-local"),
+            Button("Test Connections", id="btn-doc-network", variant="primary"),
+        ),
+        Static(
+            "Verify your setup, switch AI models, and safely store API keys (saved locally with 0600 permissions).",
+            classes="view-subtitle",
+        ),
+        Horizontal(
+            Vertical(DataTable(id="doctor-table", cursor_type="row"), classes="split-even-left"),
+            VerticalScroll(
+                Static("AI Model & API Keys", classes="section-heading"),
+                Static("", id="env-path-label", classes="section-caption"),
+                *(
+                    field_row(
+                        l,
+                        Input(placeholder=ph, password=pw, id=wid, classes="field-input"),
+                        tight=True,
+                        label_cls="field-label-sm",
+                    )
+                    for l, wid, ph, pw in ENV_FIELDS
+                ),
+                Horizontal(
+                    Button("Save Keys (.env)", id="btn-env-save", variant="primary"),
+                    classes="modal-actions",
+                ),
+                classes="split-even-right env-scroll",
+            ),
+            classes="split-horizontal",
+        ),
+        id="view-doctor",
+        classes="view-container",
+    )
+
+
+def _schedule_view() -> Vertical:
+    return Vertical(
+        _view_header(
+            "Auto-Run Schedule",
+            Horizontal(
+                Button("Cron", id="btn-sched-cron", variant="primary", classes="seg-btn"),
+                Button("macOS launchd", id="btn-sched-launchd", classes="seg-btn"),
+                classes="seg-group",
+            ),
+            Button("Copy Snippet", id="btn-sched-copy", variant="primary"),
+        ),
+        Static(
+            "Run PashasJobAgent automatically in the background. Pick a preset below or enter a custom cron schedule.",
+            classes="view-subtitle",
+        ),
+        Horizontal(
+            Static("Quick presets", classes="field-label-sm"),
+            Button("Daily 8:00 AM", id="btn-sched-daily", classes="inline-btn"),
+            Button("Weekdays 8:00 AM", id="btn-sched-weekdays", classes="inline-btn"),
+            Button("Mondays 8:00 AM", id="btn-sched-weekly", classes="inline-btn"),
+            classes="field-row-tight",
+        ),
+        field_row(
+            "Schedule (cron)",
+            Input(
+                value="0 8 * * 1",
+                placeholder="minute hour day month weekday (e.g. 0 8 * * 1)",
+                id="sched-cron-input",
+                classes="field-input",
+            ),
+            Button("Update", id="btn-sched-generate", classes="inline-btn"),
+        ),
+        VerticalScroll(Static("", id="sched-output"), classes="code-scroll"),
+        id="view-schedule",
+        classes="view-container",
+    )
+
+
+def _apply_view() -> Vertical:
+    return Vertical(
+        _view_header(
+            "Apply Studio",
+            Button("Generate (g)", id="btn-apply-generate", variant="primary"),
+            Button("Preview PDFs (p)", id="btn-apply-preview"),
+            Button("Approve & Handoff (a)", id="btn-apply-approve"),
+            Button("Skip (x)", id="btn-apply-skip"),
+            Button("Refresh", id="btn-apply-refresh"),
+        ),
+        Static("", id="apply-subtitle", classes="view-subtitle"),
+        Horizontal(
+            Vertical(DataTable(id="apply-table", cursor_type="row"), classes="split-left"),
+            Vertical(
+                Horizontal(
+                    *(
+                        Button(
+                            lbl,
+                            id=bid,
+                            variant="primary" if tid == "ats" else "default",
+                            classes="seg-btn",
+                        )
+                        for tid, lbl, bid in APPLY_TABS
+                    ),
+                    classes="apply-tabs",
+                ),
+                VerticalScroll(
+                    Static(
+                        f"[{FG_MUTED}]Select a posting on the left, then press [bold {PINK_PRIMARY}]g[/] to generate a tailored packet.[/]",
+                        id="apply-inspector",
+                    ),
+                    classes="detail-scroll",
+                ),
+                classes="split-right",
+            ),
+            classes="split-horizontal",
+        ),
+        id="view-apply",
+        classes="view-container",
+    )
+
+
+def _tracker_view() -> Vertical:
     status_opts = [
         ("All statuses", "all"),
         *((st.replace("_", " ").title(), st) for st in APPLICATION_STATUSES),
     ]
-    return [
-        Vertical(
-            Vertical(
-                Static(render_brand_logo(100), id="home-logo"),
-                Static(subtitle, id="home-subtitle"),
-                Vertical(
-                    Horizontal(
-                        Static("›", id="home-search-prompt"),
-                        Input(
-                            placeholder="Drop a CV path (.pdf, .md, .txt), search jobs, or type a command…",
-                            id="home-search-input",
-                        ),
-                        Button("Browse CV…", id="btn-home-browse-cv", classes="inline-pill-btn"),
-                        id="home-search-row",
-                    ),
-                    Static(meta_bar, id="home-meta-bar"),
-                    id="home-command-card",
-                ),
-                Vertical(
-                    Static("", id="home-setup-title"),
-                    Horizontal(
-                        Button("1. Connect AI", id="btn-step-model", classes="setup-step-btn"),
-                        Button("2. Import CV", id="btn-step-cv", classes="setup-step-btn"),
-                        Button(
-                            "3. Telegram (Optional)",
-                            id="btn-step-telegram",
-                            classes="setup-step-btn",
-                        ),
-                        id="home-setup-steps",
-                    ),
-                    id="home-setup-card",
-                ),
-                Horizontal(
-                    Button(
-                        "▶ Find Jobs",
-                        id="btn-home-run",
-                        variant="primary",
-                        classes="quick-action-btn",
-                    ),
-                    Button("Preview", id="btn-home-dry", classes="quick-action-btn"),
-                    Button("Import CV", id="btn-home-cv", classes="quick-action-btn"),
-                    Button("AI Model", id="btn-home-model", classes="quick-action-btn"),
-                    Button("Telegram", id="btn-home-telegram", classes="quick-action-btn"),
-                    id="home-quick-actions",
-                ),
-                Vertical(ListView(id="home-results-list"), id="home-results-panel"),
-                Static(quick_stats, id="home-quick-stats"),
-                id="home-hero",
-            ),
-            id="view-home",
+    return Vertical(
+        _view_header(
+            "Application Tracker",
+            Button("Update Status (u)", id="btn-tracker-status", variant="primary"),
+            Button("Add Note (n)", id="btn-tracker-note"),
+            Button("Open in Apply", id="btn-tracker-open-apply"),
+            Button("Refresh", id="btn-tracker-refresh"),
         ),
-        Vertical(
-            _view_header(
-                "Jobs",
-                Button("Preview", id="btn-run-dry"),
-                Button("Send Alerts", id="btn-run-deliver"),
-                Button("Digest", id="btn-toggle-digest"),
-                Button("Open in Browser", id="btn-open-url"),
-                Button("▶ Find Jobs", id="btn-run-full", variant="primary"),
+        Static("", id="tracker-summary", classes="tracker-summary-bar"),
+        Horizontal(
+            Input(
+                placeholder="Filter by company, role, country, status, or note…",
+                id="tracker-filter",
+                classes="field-input",
             ),
+            Static("Status", classes="field-sub-label"),
+            Select(status_opts, value="all", allow_blank=False, id="tracker-status-filter"),
+            classes="field-row",
+        ),
+        _table_with_details(
+            "tracker-table",
             Static(
-                "Search enabled job boards, score listings with AI, and inspect why each role matched your CV.",
-                classes="view-subtitle",
+                f"[{FG_MUTED}]No tracked applications yet. Generate or approve a packet in Apply Studio.[/]",
+                id="tracker-detail",
             ),
-            Horizontal(
-                Input(
-                    placeholder="Filter jobs by title, company, city, board, or track…",
-                    id="discover-filter",
-                    classes="field-input",
-                ),
-                Static("AI limit", classes="field-sub-label"),
-                Input(
-                    value="", placeholder="auto", id="discover-max-ext", classes="field-input-xs"
-                ),
-                Static("Screen only", classes="field-sub-label"),
-                Switch(value=False, id="discover-terminal-only"),
-                classes="field-row",
-            ),
-            Horizontal(
-                Vertical(DataTable(id="discover-table", cursor_type="row"), classes="split-left"),
-                VerticalScroll(
-                    Static(
-                        f"[{FG_MUTED}]Select a job on the left, or click [bold {PINK_PRIMARY}]▶ Find Jobs[/] above to discover fresh roles.[/]",
-                        id="discover-detail",
-                    ),
-                    classes="split-right detail-scroll",
-                ),
-                classes="split-horizontal",
-            ),
-            RichLog(id="discover-log", classes="log-box", markup=True, wrap=True),
-            id="view-discover",
-            classes="view-container",
         ),
-        VerticalScroll(
-            _view_header(
-                "Job Boards  [dim](sources.yaml)[/]",
-                Button("Reload", id="btn-sources-reload"),
-                Button("Save Changes", id="btn-sources-save", variant="primary"),
-            ),
-            Static(
-                "Turn job boards on or off. FINN.no and Bindeleddet work out of the box with no API keys.",
-                classes="view-subtitle",
-            ),
-            Horizontal(
-                Vertical(
-                    Vertical(
-                        _toggle_hdr("FINN.no  [dim]Norway's main job board[/]", "src-finn-enabled"),
-                        _field_row(
-                            "Country",
-                            Input(value="NO", id="src-finn-country", classes="field-input-xs"),
-                            Static("Max queries", classes="field-sub-label"),
-                            Input(value="6", id="src-finn-max-queries", classes="field-input-xs"),
-                            Static("Pages", classes="field-sub-label"),
-                            Input(value="1", id="src-finn-max-pages", classes="field-input-xs"),
-                        ),
-                        _field_row(
-                            "Search terms",
-                            Input(
-                                placeholder="Leave blank to auto-fill from your CV profile tracks",
-                                id="src-finn-queries",
-                                classes="field-input",
-                            ),
-                            tight=True,
-                        ),
-                        classes="accent-card",
-                    ),
-                    classes="grid-col-wide",
-                ),
-                Vertical(
-                    Vertical(
-                        _toggle_hdr(
-                            "Bindeleddet.no  [dim]NTNU & student tech[/]", "src-bind-enabled"
-                        ),
-                        Static(
-                            f"[{FG_MUTED}]Automatically checks Norwegian tech & student job listings. No configuration needed.[/]",
-                            classes="section-caption",
-                        ),
-                        classes="card",
-                    ),
-                    classes="grid-col-narrow",
-                ),
-                classes="grid-row",
-            ),
-            Horizontal(
-                *(
-                    Vertical(
-                        Vertical(
-                            Horizontal(
-                                Static(t, classes="section-heading"),
-                                Horizontal(
-                                    Switch(value=True, id=f"src-{p}-enabled"),
-                                    Button("+ Add", id=f"btn-{p}-add"),
-                                    Button("Remove", id=f"btn-{p}-remove"),
-                                    classes="toolbar",
-                                ),
-                                classes="card-header",
-                            ),
-                            DataTable(
-                                id=f"src-{p}-table", cursor_type="row", classes="embedded-table"
-                            ),
-                            classes="card",
-                        ),
-                        classes=col,
-                    )
-                    for col, t, p in (
-                        ("grid-col-left", "Greenhouse  [dim]Company career pages[/]", "gh"),
-                        ("grid-col-right", "Lever  [dim]Company career pages[/]", "lever"),
-                    )
-                ),
-                classes="grid-row",
-            ),
-            Collapsible(
-                Vertical(
-                    _toggle_hdr(
-                        "Brave Web Search  [dim]Optional web discovery (requires Brave key)[/]",
-                        "src-brave-enabled",
-                    ),
-                    Horizontal(
-                        Static("Max queries", classes="field-label-sm"),
-                        Input(value="12", id="src-brave-max-queries", classes="field-input-xs"),
-                        Static("Per query", classes="field-sub-label"),
-                        Input(value="10", id="src-brave-max-results", classes="field-input-xs"),
-                        classes="field-row",
-                    ),
-                    _toggle_hdr(
-                        "LinkedIn Staging  [dim]Optional local JSON file[/]",
-                        "src-li-enabled",
-                        False,
-                    ),
-                    _field_row(
-                        "File path",
-                        Input(
-                            value="state/linkedin_candidates.json",
-                            id="src-li-path",
-                            classes="field-input",
-                        ),
-                        Static("Max age (h)", classes="field-sub-label"),
-                        Input(value="24", id="src-li-max-age", classes="field-input-xs"),
-                        tight=True,
-                    ),
-                    classes="card",
-                ),
-                title="Advanced Sources (Brave Web Search & LinkedIn Staging)",
-                collapsed=True,
-                id="src-advanced-collapsible",
-            ),
-            id="view-sources",
-            classes="view-container",
-        ),
-        VerticalScroll(
-            _view_header(
-                "Profile & Role Tracks  [dim](profile.yaml)[/]",
-                Button("Import CV", id="btn-cv-onboarding", variant="primary"),
-                Button("Set Up Telegram", id="btn-setup-telegram-prof"),
-                Button("Reload", id="btn-profile-reload"),
-                Button("Save Changes", id="btn-profile-save"),
-            ),
-            Static(
-                "Tell the agent where you want to work and what roles fit you — or click Import CV to fill everything automatically.",
-                classes="view-subtitle",
-            ),
-            Horizontal(
-                Vertical(
-                    Vertical(
-                        Static("About You & Target Markets", classes="section-heading"),
-                        *(
-                            _field_row(
-                                l, Input(placeholder=ph, id=wid, classes="field-input"), tight=t
-                            )
-                            for l, wid, ph, t in prof_rows
-                        ),
-                        classes="accent-card",
-                    ),
-                    classes="grid-col-wide",
-                ),
-                Vertical(
-                    Vertical(
-                        Static("Where to Send Job Alerts", classes="section-heading"),
-                        _field_row(
-                            "Alert channel",
-                            Select(
-                                [("Telegram", "telegram"), ("Terminal", "terminal")],
-                                value="telegram",
-                                allow_blank=False,
-                                id="prof-delivery",
-                            ),
-                            label_cls="field-label-sm",
-                        ),
-                        Static(
-                            f"[{FG_MUTED}]Tip: Choose Telegram to get daily job digests on your phone, or Terminal to view them right here.[/]",
-                            classes="section-caption",
-                        ),
-                        classes="card",
-                    ),
-                    classes="grid-col-narrow",
-                ),
-                classes="grid-row",
-            ),
-            Vertical(
-                Horizontal(
-                    Static("Your Role Tracks", classes="section-heading"),
-                    Horizontal(
-                        Button("+ Add Track", id="btn-track-add"),
-                        Button("Edit Selected", id="btn-track-edit"),
-                        Button("Delete", id="btn-track-delete"),
-                        classes="toolbar",
-                    ),
-                    classes="card-header",
-                ),
-                DataTable(id="prof-tracks-table", cursor_type="row"),
-                classes="card",
-            ),
-            Collapsible(
-                Vertical(
-                    Static("Limits & Hard Filters", classes="section-heading"),
-                    _field_row(
-                        "Max jobs/run",
-                        Input(value="12", id="prof-max-results", classes="field-input-xs"),
-                        Static("Per company", classes="field-sub-label"),
-                        Input(value="2", id="prof-max-company", classes="field-input-xs"),
-                        label_cls="field-label-sm",
-                    ),
-                    _field_row(
-                        "Max years exp",
-                        Input(value="3", id="prof-max-years", classes="field-input-xs"),
-                        Static("Max age (days)", classes="field-sub-label"),
-                        Input(value="45", id="prof-max-stale", classes="field-input-xs"),
-                        label_cls="field-label-sm",
-                    ),
-                    *(_switch_row(l, sid, v) for l, sid, v in PROF_SWITCHES),
-                    classes="card",
-                ),
-                title="Advanced Filters, Limits & Experimental (Optional)",
-                collapsed=True,
-                id="prof-advanced-collapsible",
-            ),
-            id="view-profile",
-            classes="view-container",
-        ),
-        Vertical(
-            _view_header(
-                "Alerts & Digest History",
-                Button("Set Up Telegram", id="btn-setup-telegram-deliv"),
-                Button("Refresh", id="btn-deliv-refresh"),
-                Button("Send Latest", id="btn-deliv-latest"),
-                Button("Retry Unsent", id="btn-deliv-retry", variant="primary"),
-            ),
-            Static(
-                "Review past job digests sent to Telegram or Terminal, and retry any alerts that didn't go through.",
-                classes="view-subtitle",
-            ),
-            Horizontal(
-                Vertical(DataTable(id="deliveries-table", cursor_type="row"), classes="split-left"),
-                VerticalScroll(
-                    Static("", id="deliveries-detail"), classes="split-right detail-scroll"
-                ),
-                classes="split-horizontal",
-            ),
-            id="view-deliveries",
-            classes="view-container",
-        ),
-        Vertical(
-            _view_header(
-                "Settings & Health Check  [dim](.env)[/]",
-                Button("Choose AI Model", id="btn-switch-model"),
-                Button("Set Up Telegram", id="btn-setup-telegram-doc"),
-                Button("Local Check", id="btn-doc-local"),
-                Button("Test Connections", id="btn-doc-network", variant="primary"),
-            ),
-            Static(
-                "Verify your setup, switch AI models, and safely store API keys (saved locally with 0600 permissions).",
-                classes="view-subtitle",
-            ),
-            Horizontal(
-                Vertical(
-                    DataTable(id="doctor-table", cursor_type="row"), classes="split-even-left"
-                ),
-                VerticalScroll(
-                    Static("AI Model & API Keys", classes="section-heading"),
-                    Static("", id="env-path-label", classes="section-caption"),
-                    *(
-                        _field_row(
-                            l,
-                            Input(placeholder=ph, password=pw, id=wid, classes="field-input"),
-                            tight=True,
-                            label_cls="field-label-sm",
-                        )
-                        for l, wid, ph, pw in ENV_FIELDS
-                    ),
-                    Horizontal(
-                        Button("Save Keys (.env)", id="btn-env-save", variant="primary"),
-                        classes="modal-actions",
-                    ),
-                    classes="split-even-right env-scroll",
-                ),
-                classes="split-horizontal",
-            ),
-            id="view-doctor",
-            classes="view-container",
-        ),
-        Vertical(
-            _view_header(
-                "Auto-Run Schedule",
-                Horizontal(
-                    Button("Cron", id="btn-sched-cron", variant="primary", classes="seg-btn"),
-                    Button("macOS launchd", id="btn-sched-launchd", classes="seg-btn"),
-                    classes="seg-group",
-                ),
-                Button("Copy Snippet", id="btn-sched-copy", variant="primary"),
-            ),
-            Static(
-                "Run PashasJobAgent automatically in the background. Pick a preset below or enter a custom cron schedule.",
-                classes="view-subtitle",
-            ),
-            Horizontal(
-                Static("Quick presets", classes="field-label-sm"),
-                Button("Daily 8:00 AM", id="btn-sched-daily", classes="inline-btn"),
-                Button("Weekdays 8:00 AM", id="btn-sched-weekdays", classes="inline-btn"),
-                Button("Mondays 8:00 AM", id="btn-sched-weekly", classes="inline-btn"),
-                classes="field-row-tight",
-            ),
-            _field_row(
-                "Schedule (cron)",
-                Input(
-                    value="0 8 * * 1",
-                    placeholder="minute hour day month weekday (e.g. 0 8 * * 1)",
-                    id="sched-cron-input",
-                    classes="field-input",
-                ),
-                Button("Update", id="btn-sched-generate", classes="inline-btn"),
-            ),
-            VerticalScroll(Static("", id="sched-output"), classes="code-scroll"),
-            id="view-schedule",
-            classes="view-container",
-        ),
-        Vertical(
-            _view_header(
-                "Apply Studio",
-                Button("Generate (g)", id="btn-apply-generate", variant="primary"),
-                Button("Preview PDFs (p)", id="btn-apply-preview"),
-                Button("Approve & Handoff (a)", id="btn-apply-approve"),
-                Button("Skip (x)", id="btn-apply-skip"),
-                Button("Refresh", id="btn-apply-refresh"),
-            ),
-            Static("", id="apply-subtitle", classes="view-subtitle"),
-            Horizontal(
-                Vertical(DataTable(id="apply-table", cursor_type="row"), classes="split-left"),
-                Vertical(
-                    Horizontal(
-                        *(
-                            Button(
-                                lbl,
-                                id=bid,
-                                variant="primary" if tid == "ats" else "default",
-                                classes="seg-btn",
-                            )
-                            for tid, lbl, bid in APPLY_TABS
-                        ),
-                        classes="apply-tabs",
-                    ),
-                    VerticalScroll(
-                        Static(
-                            f"[{FG_MUTED}]Select a posting on the left, then press [bold {PINK_PRIMARY}]g[/] to generate a tailored packet.[/]",
-                            id="apply-inspector",
-                        ),
-                        classes="detail-scroll",
-                    ),
-                    classes="split-right",
-                ),
-                classes="split-horizontal",
-            ),
-            id="view-apply",
-            classes="view-container",
-        ),
-        Vertical(
-            _view_header(
-                "Application Tracker",
-                Button("Update Status (u)", id="btn-tracker-status", variant="primary"),
-                Button("Add Note (n)", id="btn-tracker-note"),
-                Button("Open in Apply", id="btn-tracker-open-apply"),
-                Button("Refresh", id="btn-tracker-refresh"),
-            ),
-            Static("", id="tracker-summary", classes="tracker-summary-bar"),
-            Horizontal(
-                Input(
-                    placeholder="Filter by company, role, country, status, or note…",
-                    id="tracker-filter",
-                    classes="field-input",
-                ),
-                Static("Status", classes="field-sub-label"),
-                Select(status_opts, value="all", allow_blank=False, id="tracker-status-filter"),
-                classes="field-row",
-            ),
-            Horizontal(
-                Vertical(DataTable(id="tracker-table", cursor_type="row"), classes="split-left"),
-                VerticalScroll(
-                    Static(
-                        f"[{FG_MUTED}]No tracked applications yet. Generate or approve a packet in Apply Studio.[/]",
-                        id="tracker-detail",
-                    ),
-                    classes="split-right detail-scroll",
-                ),
-                classes="split-horizontal",
-            ),
-            id="view-tracker",
-            classes="view-container",
-        ),
-    ]
+        id="view-tracker",
+        classes="view-container",
+    )

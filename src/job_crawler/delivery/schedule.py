@@ -10,13 +10,16 @@ import shlex
 import shutil
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+from xml.sax.saxutils import escape as xml_escape
 
 from job_crawler.config.settings import AppPaths, resolve_paths
 
 ScheduleFormat = Literal["cron", "launchd"]
 DEFAULT_CRON_EXPRESSION, DEFAULT_LAUNCHD_LABEL = "0 9 * * 1", "com.pashasjobagent.job-crawler"
+_APP_LAUNCHD_INTERVAL_LIMIT = 60
 _CRON_FIELD_RE = re.compile(r"^[0-9*,/-]+$")
 _CronExpanded = tuple[
     tuple[int, ...] | None,
@@ -307,3 +310,98 @@ def generate_schedule_snippet(
     raise ValueError(
         f"unsupported schedule format: {schedule_format!r} (expected 'cron' or 'launchd')"
     )
+
+
+@dataclass(frozen=True)
+class ScheduleOptions:
+    format: ScheduleFormat = "cron"
+    cron_expression: str = "0 8 * * *"
+    log_file: Path | None = None
+
+
+def _absolute_path(p: Path | str) -> str:
+    return os.path.abspath(os.path.expanduser(str(p)))
+
+
+def schedule_log_path(paths: AppPaths, log_file: Path | None) -> str:
+    return _absolute_path(log_file if log_file is not None else paths.state_dir / "job-crawler.log")
+
+
+def _launchd_interval_xml(interval: dict[str, int], indent: str) -> str:
+    if not interval:
+        return f"{indent}<dict/>"
+    entries = "".join(
+        f"{indent}  <key>{key}</key>\n{indent}  <integer>{value}</integer>\n"
+        for key, value in interval.items()
+    )
+    return f"{indent}<dict>\n{entries}{indent}</dict>"
+
+
+def build_default_schedule_snippet(
+    paths: AppPaths,
+    options: ScheduleOptions,
+    *,
+    binary_path: str | None = None,
+    working_dir: Path | str | None = None,
+) -> str:
+    """Render the copyable schedule shared by the CLI and TUI."""
+    fields, _ = parse_cron_expression(options.cron_expression, validate_step_bounds=True)
+    command = resolve_schedule_command(binary_path)
+    config_dir = _absolute_path(paths.config_dir)
+    state_dir = _absolute_path(paths.state_dir)
+    log_path = schedule_log_path(paths, options.log_file)
+    log_dir = os.path.dirname(log_path) or "/"
+    cwd = _absolute_path(working_dir if working_dir is not None else Path.cwd())
+    forbidden = "\x00\n\r" if options.format == "cron" else "\x00"
+    for value in (*command, config_dir, state_dir, log_path, log_dir, cwd):
+        if any(character in value for character in forbidden):
+            raise ValueError(
+                "schedule paths cannot contain NUL bytes, newlines, or carriage returns"
+            )
+
+    args = [*command, "--plain", "--config-dir", config_dir, "--state-dir", state_dir, "run"]
+    if options.format == "cron":
+        command_line = " ".join(quote_cron_shell_arg(arg) for arg in args)
+        return (
+            "# PashasJobAgent scheduled run (paste into `crontab -e`; not installed automatically)\n"
+            f"{' '.join(fields)} cd {quote_cron_shell_arg(cwd)} && "
+            f"mkdir -p {quote_cron_shell_arg(log_dir)} && "
+            f"{command_line} >> {quote_cron_shell_arg(log_path)} 2>&1"
+        )
+
+    intervals = expand_launchd_intervals(
+        options.cron_expression,
+        max_intervals=_APP_LAUNCHD_INTERVAL_LIMIT,
+        reject_stepped_wildcard_day_intersection=True,
+        intersect_single_day_weekday=True,
+        validate_step_bounds=True,
+    )
+    if len(intervals) == 1:
+        calendar_xml = _launchd_interval_xml(intervals[0], "  ")
+    else:
+        items_xml = "\n".join(_launchd_interval_xml(interval, "    ") for interval in intervals)
+        calendar_xml = f"  <array>\n{items_xml}\n  </array>"
+
+    args_xml = "\n".join(f"    <string>{xml_escape(arg)}</string>" for arg in args)
+    log_xml = xml_escape(log_path)
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- Before loading with launchctl, create the parent directory of StandardOutPath / StandardErrorPath if it does not exist. -->
+<dict>
+  <key>Label</key>
+  <string>{DEFAULT_LAUNCHD_LABEL}</string>
+  <key>WorkingDirectory</key>
+  <string>{xml_escape(cwd)}</string>
+  <key>ProgramArguments</key>
+  <array>
+{args_xml}
+  </array>
+  <key>StartCalendarInterval</key>
+{calendar_xml}
+  <key>StandardOutPath</key>
+  <string>{log_xml}</string>
+  <key>StandardErrorPath</key>
+  <string>{log_xml}</string>
+</dict>
+</plist>"""

@@ -24,13 +24,12 @@ from job_crawler.tailor.matching import (
     match_dossier_to_requirements,
     rank_projects_for_job,
 )
-from job_crawler.tailor.pipeline import (
-    TailorVerificationError,
+from job_crawler.tailor.packet import (
     build_cv_diff,
     safe_filename_segment,
-    tailor_application_packet,
     write_application_packet,
 )
+from job_crawler.tailor.pipeline import TailorVerificationError, tailor_application_packet
 from job_crawler.tailor.verifier import verify_tailored_content
 
 __all__ = [

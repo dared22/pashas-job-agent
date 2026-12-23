@@ -29,7 +29,7 @@ from textual.widgets import (
 from textual.worker import Worker, WorkerState
 
 from job_crawler import __version__
-from job_crawler.cli.app import CLIServices, DeliverOptions, RunOptions, RunResult, ScheduleFormat
+from job_crawler.cli.app import CLIServices, DeliverOptions, RunOptions, RunResult
 from job_crawler.cli.components import DoctorCheck
 from job_crawler.config import (
     AppPaths,
@@ -38,6 +38,7 @@ from job_crawler.config import (
     save_profile,
     save_sources,
 )
+from job_crawler.delivery.schedule import ScheduleFormat
 from job_crawler.models import (
     APPLICATION_STATUSES,
     ATSBoardsConfig,

@@ -6,16 +6,14 @@ import json
 import os
 import re
 import shlex
-import shutil
 import stat
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, cast
 from urllib.parse import parse_qsl, urlsplit
-from xml.sax.saxutils import escape as xml_escape
 
 import typer
 from pydantic import ValidationError
@@ -51,12 +49,13 @@ from job_crawler.config import (
     resolve_paths,
 )
 from job_crawler.delivery.schedule import (
-    expand_launchd_intervals,
-    parse_cron_expression,
-    quote_cron_shell_arg,
+    DEFAULT_LAUNCHD_LABEL,
+    ScheduleFormat,
+    ScheduleOptions,
+    build_default_schedule_snippet,
+    schedule_log_path,
 )
 from job_crawler.dossier import (
-    DossierError,
     DossierValidationResult,
     load_dossier,
     validate_dossier,
@@ -78,19 +77,14 @@ from job_crawler.models import (
 )
 from job_crawler.models.dossier import CandidateDossier
 from job_crawler.pipeline.postings import load_posting_snapshot
-from job_crawler.tracker.store import ApplicationStore, ApplicationStoreError
+from job_crawler.tracker.store import ApplicationStore
 
-ScheduleFormat = Literal["cron", "launchd"]
 _URL_USERINFO_RE, _URL_TOKEN_RE = (
     re.compile(r"(https?://)([^/\s@]+)@", re.I),
     re.compile(r"https?://[^\s<>\"{}]+", re.I),
 )
 _DIGEST_LINK_RE = re.compile(r"^(\s*🔗\s+)(\S+)(\s*)$", re.M)
-_LAUNCHD_LABEL, _MAX_LAUNCHD_ENTRIES, _TRAILING_URL = (
-    "com.pashasjobagent.job-crawler",
-    60,
-    ".,!?)']",
-)
+_TRAILING_URL = ".,!?)']"
 _KNOWN_SUBS = frozenset(
     {
         "init",
@@ -185,13 +179,6 @@ class RunResult:
 class DeliverOptions:
     retry: bool = False
     latest: bool = False
-
-
-@dataclass(frozen=True)
-class ScheduleOptions:
-    format: ScheduleFormat = "cron"
-    cron_expression: str = "0 8 * * *"
-    log_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -295,6 +282,26 @@ def configure_services(services: CLIServices) -> None:
 
 def get_default_services() -> CLIServices:
     return _DEFAULT_SERVICES
+
+
+def _render_cli_banner(context: CLIContext) -> None:
+    profile_path = context.paths.profile_path
+    profile = None
+    try:
+        if profile_path.is_file():
+            profile = load_profile(profile_path)
+    except (ConfigError, OSError):
+        pass
+    render_banner(
+        context.console,
+        BannerMetadata(
+            __version__,
+            context.paths.config_dir,
+            context.secrets.openai_model,
+            profile.delivery.default_channel if profile else "terminal",
+        ),
+        plain=context.plain,
+    )
 
 
 def _argv_plain_flags(args: Sequence[str]) -> tuple[bool, bool]:
@@ -769,99 +776,6 @@ def run_builtin_doctor_checks(
     return checks
 
 
-def _abs(p: Path | str) -> str:
-    return os.path.abspath(os.path.expanduser(str(p)))
-
-
-def _resolve_cmd(binary_path: str | None = None) -> list[str]:
-    if binary_path is not None:
-        exp = os.path.expanduser(binary_path)
-        return (
-            [os.path.abspath(exp)]
-            if (os.sep in exp or (os.altsep and os.altsep in exp) or os.path.isfile(exp))
-            else [os.path.abspath(shutil.which(binary_path) or exp)]
-        )
-    if (
-        sys.argv
-        and sys.argv[0]
-        and Path(a0 := os.path.expanduser(sys.argv[0])).name == "job-crawler"
-        and os.path.isfile(a0)
-    ):
-        return [os.path.abspath(a0)]
-    if (vb := Path(sys.executable).parent / "job-crawler").is_file():
-        return [os.path.abspath(str(vb))]
-    if found := shutil.which("job-crawler"):
-        return [os.path.abspath(found)]
-    return [os.path.abspath(sys.executable), "-m", "job_crawler.cli.app"]
-
-
-def build_default_schedule_snippet(
-    paths: AppPaths,
-    options: ScheduleOptions,
-    *,
-    binary_path: str | None = None,
-    working_dir: Path | str | None = None,
-) -> str:
-    fields, _ = parse_cron_expression(options.cron_expression, validate_step_bounds=True)
-    cmd_argv, abs_cfg, abs_state = (
-        _resolve_cmd(binary_path),
-        _abs(paths.config_dir),
-        _abs(paths.state_dir),
-    )
-    abs_log = _abs(
-        options.log_file if options.log_file is not None else (paths.state_dir / "job-crawler.log")
-    )
-    abs_log_dir, abs_cwd = (
-        (os.path.dirname(abs_log) or "/"),
-        _abs(working_dir if working_dir is not None else Path.cwd()),
-    )
-    for v in (*cmd_argv, abs_cfg, abs_state, abs_log, abs_log_dir, abs_cwd):
-        if "\x00" in v or (options.format == "cron" and ("\n" in v or "\r" in v)):
-            raise ValueError(
-                "schedule paths cannot contain NUL bytes, newlines, or carriage returns"
-            )
-    full_args = [*cmd_argv, "--plain", "--config-dir", abs_cfg, "--state-dir", abs_state, "run"]
-    if options.format == "cron":
-        q = quote_cron_shell_arg
-        return f"# PashasJobAgent scheduled run (paste into `crontab -e`; not installed automatically)\n{' '.join(fields)} cd {q(abs_cwd)} && mkdir -p {q(abs_log_dir)} && {' '.join(q(a) for a in full_args)} >> {q(abs_log)} 2>&1"
-    entries = expand_launchd_intervals(
-        options.cron_expression,
-        max_intervals=_MAX_LAUNCHD_ENTRIES,
-        reject_stepped_wildcard_day_intersection=True,
-        intersect_single_day_weekday=True,
-        validate_step_bounds=True,
-    )
-    ren = lambda e, ind: (
-        [f"{ind}<dict/>"]
-        if not e
-        else [
-            f"{ind}<dict>",
-            *(
-                ln
-                for k, v in e.items()
-                for ln in (f"{ind}  <key>{k}</key>", f"{ind}  <integer>{v}</integer>")
-            ),
-            f"{ind}</dict>",
-        ]
-    )
-    cal = "\n".join(
-        [
-            "  <key>StartCalendarInterval</key>",
-            *(
-                ren(entries[0], "  ")
-                if len(entries) == 1
-                else ["  <array>", *(ln for e in entries for ln in ren(e, "    ")), "  </array>"]
-            ),
-        ]
-    )
-    args_xml, esc_log, esc_cwd = (
-        "\n".join(f"    <string>{xml_escape(a)}</string>" for a in full_args),
-        xml_escape(abs_log),
-        xml_escape(abs_cwd),
-    )
-    return f'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<!-- Before loading with launchctl, create the parent directory of StandardOutPath / StandardErrorPath if it does not exist. -->\n<dict>\n  <key>Label</key>\n  <string>{_LAUNCHD_LABEL}</string>\n  <key>WorkingDirectory</key>\n  <string>{esc_cwd}</string>\n  <key>ProgramArguments</key>\n  <array>\n{args_xml}\n  </array>\n{cal}\n  <key>StandardOutPath</key>\n  <string>{esc_log}</string>\n  <key>StandardErrorPath</key>\n  <string>{esc_log}</string>\n</dict>\n</plist>'
-
-
 def _plain_typer_classes(
     *, env: Mapping[str, str] | None, is_tty: bool | None
 ) -> tuple[type[TyperGroup], type[TyperCommand]]:
@@ -981,21 +895,7 @@ def create_app(
             home,
         )
         if banner:
-            prof = None
-            try:
-                prof = load_profile(paths.profile_path) if paths.profile_path.is_file() else None
-            except (ConfigError, OSError):
-                pass
-            render_banner(
-                c.console,
-                BannerMetadata(
-                    __version__,
-                    paths.config_dir,
-                    c.secrets.openai_model,
-                    prof.delivery.default_channel if prof else "terminal",
-                ),
-                plain=c.plain,
-            )
+            _render_cli_banner(c)
         return c
 
     def _fail(
@@ -1054,12 +954,33 @@ def create_app(
     @cli.callback(invoke_without_command=True)
     def _root(
         ctx: typer.Context,
-        config_dir: Path | None = typer.Option(None, "--config-dir", readable=False),
-        state_dir: Path | None = typer.Option(None, "--state-dir", readable=False),
-        plain: bool = typer.Option(False, "--plain"),
-        no_color: bool = typer.Option(False, "--no-color"),
-        version: bool = typer.Option(False, "--version", callback=_version_cb, is_eager=True),
+        config_dir: Path | None = typer.Option(
+            None,
+            "--config-dir",
+            readable=False,
+            help="Override configuration directory (profile.yaml, sources.yaml).",
+        ),
+        state_dir: Path | None = typer.Option(
+            None,
+            "--state-dir",
+            readable=False,
+            help="Override runtime state directory (jobs.json, deliveries.json).",
+        ),
+        plain: bool = typer.Option(
+            False, "--plain", help="Disable banners, spinners, and ANSI styling."
+        ),
+        no_color: bool = typer.Option(
+            False, "--no-color", help="Disable ANSI color output (also respects NO_COLOR)."
+        ),
+        version: bool = typer.Option(
+            False,
+            "--version",
+            callback=_version_cb,
+            is_eager=True,
+            help="Show PashasJobAgent version and exit.",
+        ),
     ) -> None:
+        """PashasJobAgent — launch the interactive TUI or run a CLI subcommand."""
         _ = version
         ctx.obj = _GlobalState(config_dir, state_dir, plain, no_color)
         if ctx.invoked_subcommand is None:
@@ -1072,26 +993,54 @@ def create_app(
     @cli.command("tui", cls=cmd_cls)
     def tui_cmd(
         ctx: typer.Context,
-        config_dir: Path | None = typer.Option(None, "--config-dir", readable=False),
-        state_dir: Path | None = typer.Option(None, "--state-dir", readable=False),
+        config_dir: Path | None = typer.Option(
+            None,
+            "--config-dir",
+            readable=False,
+            help="Override configuration directory (profile.yaml, sources.yaml).",
+        ),
+        state_dir: Path | None = typer.Option(
+            None,
+            "--state-dir",
+            readable=False,
+            help="Override runtime state directory (jobs.json, deliveries.json).",
+        ),
     ) -> None:
+        """Launch the full-screen interactive PashasJobAgent terminal app."""
         _launch_tui(_ctx(ctx, config_dir, state_dir, banner=False))
 
     @cli.command("init", cls=cmd_cls)
     def init_cmd(
         ctx: typer.Context,
-        cv: Path | None = typer.Option(None, "--cv"),
-        non_interactive: bool = typer.Option(False, "--non-interactive"),
-        yes: bool = typer.Option(False, "--yes", "-y"),
-        accept_disclosure: bool = typer.Option(False, "--accept-disclosure"),
-        countries: list[str] | None = typer.Option(None, "--countries"),
-        seniority: list[str] | None = typer.Option(None, "--seniority"),
-        delivery: str | None = typer.Option(None, "--delivery"),
+        cv: Path | None = typer.Option(None, "--cv", help="Path to CV file (.pdf, .md, or .txt)."),
+        non_interactive: bool = typer.Option(
+            False, "--non-interactive", help="Run onboarding without interactive prompts."
+        ),
+        yes: bool = typer.Option(
+            False, "--yes", "-y", help="Accept suggested defaults automatically."
+        ),
+        accept_disclosure: bool = typer.Option(
+            False,
+            "--accept-disclosure",
+            help="Confirm pre-LLM CV privacy disclosure in non-interactive mode.",
+        ),
+        countries: list[str] | None = typer.Option(
+            None,
+            "--countries",
+            help="Primary target ISO-2 country codes (comma-separated or repeated).",
+        ),
+        seniority: list[str] | None = typer.Option(
+            None, "--seniority", help="Target seniority levels (comma-separated or repeated)."
+        ),
+        delivery: str | None = typer.Option(
+            None, "--delivery", help="Default delivery channel (terminal or telegram)."
+        ),
         config_dir: _OptCfg = None,
         state_dir: _OptState = None,
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
+        """Run CV onboarding to generate profile.yaml and sources.yaml."""
         c = _ctx(ctx, config_dir, state_dir, plain, no_color)
         if non_interactive and not accept_disclosure:
             _fail(
@@ -1154,19 +1103,53 @@ def create_app(
     @cli.command("run", cls=cmd_cls)
     def run_cmd(
         ctx: typer.Context,
-        dry_run: bool = typer.Option(False, "--dry-run"),
-        no_deliver: bool = typer.Option(False, "--no-deliver"),
-        terminal: bool = typer.Option(False, "--terminal"),
-        strict_coverage: bool = typer.Option(False, "--strict-coverage"),
-        max_extractions: int | None = typer.Option(None, "--max-extractions", min=0),
-        jev: bool | None = typer.Option(None, "--jev/--no-jev"),
-        broad_recall: bool | None = typer.Option(None, "--broad-recall/--no-broad-recall"),
-        max_triage: int | None = typer.Option(None, "--max-triage", min=1, max=2000),
+        dry_run: bool = typer.Option(
+            False,
+            "--dry-run",
+            help="Run discovery and ranking without persisting ledger updates or delivering.",
+        ),
+        no_deliver: bool = typer.Option(
+            False,
+            "--no-deliver",
+            help="Update state and show summary without delivering to external channels.",
+        ),
+        terminal: bool = typer.Option(
+            False, "--terminal", help="Render matched job cards in the terminal."
+        ),
+        strict_coverage: bool = typer.Option(
+            False,
+            "--strict-coverage",
+            help="Fail the run if source coverage falls below profile minimums.",
+        ),
+        max_extractions: int | None = typer.Option(
+            None,
+            "--max-extractions",
+            min=0,
+            help="Override maximum number of LLM posting extractions for this run.",
+        ),
+        jev: bool | None = typer.Option(
+            None,
+            "--jev/--no-jev",
+            help="Enable or disable OpenRouter Jev System One triage for this run.",
+        ),
+        broad_recall: bool | None = typer.Option(
+            None,
+            "--broad-recall/--no-broad-recall",
+            help="Widen discovery queries and relax Stage A keyword filtering for this run.",
+        ),
+        max_triage: int | None = typer.Option(
+            None,
+            "--max-triage",
+            min=1,
+            max=2000,
+            help="Override maximum leads passed to Stage A.5 Jev triage (replaces profile default, 1-2000; use --no-jev to disable).",
+        ),
         config_dir: _OptCfg = None,
         state_dir: _OptState = None,
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
+        """Discover, verify, rank, and deliver early-career job matches."""
         c = _ctx(ctx, config_dir, state_dir, plain, no_color)
         res: RunResult = _call(
             c,
@@ -1227,13 +1210,18 @@ def create_app(
     @cli.command("deliver", cls=cmd_cls)
     def deliver_cmd(
         ctx: typer.Context,
-        retry: bool = typer.Option(False, "--retry"),
-        latest: bool = typer.Option(False, "--latest"),
+        retry: bool = typer.Option(
+            False,
+            "--retry",
+            help="Resume pending or partially sent deliveries from the first unsent chunk.",
+        ),
+        latest: bool = typer.Option(False, "--latest", help="Re-send the latest validated digest."),
         config_dir: _OptCfg = None,
         state_dir: _OptState = None,
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
+        """Retry pending/partial deliveries or re-send the latest digest."""
         c = _ctx(ctx, config_dir, state_dir, plain, no_color)
         if retry and latest:
             _fail(c, "Invalid Options", "Choose either --retry or --latest, not both.")
@@ -1254,12 +1242,15 @@ def create_app(
     @cli.command("doctor", cls=cmd_cls)
     def doctor_cmd(
         ctx: typer.Context,
-        check_network: bool = typer.Option(False, "--check-network"),
+        check_network: bool = typer.Option(
+            False, "--check-network", help="Run optional live connectivity checks."
+        ),
         config_dir: _OptCfg = None,
         state_dir: _OptState = None,
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
+        """Inspect configuration, secret presence, state stores, and connectivity."""
         c = _ctx(ctx, config_dir, state_dir, plain, no_color)
         if c.services.doctor_handler is not None:
             try:
@@ -1278,14 +1269,24 @@ def create_app(
     @cli.command("schedule", cls=cmd_cls)
     def schedule_cmd(
         ctx: typer.Context,
-        schedule_format: str = typer.Option("cron", "--format"),
-        cron: str = typer.Option("0 8 * * *", "--cron"),
-        log_file: Path | None = typer.Option(None, "--log-file", readable=False),
+        schedule_format: str = typer.Option(
+            "cron", "--format", help="Snippet format: cron or launchd."
+        ),
+        cron: str = typer.Option(
+            "0 8 * * *", "--cron", help="5-field cron expression (default: daily at 08:00)."
+        ),
+        log_file: Path | None = typer.Option(
+            None,
+            "--log-file",
+            readable=False,
+            help="Override log file path used by the scheduled job.",
+        ),
         config_dir: _OptCfg = None,
         state_dir: _OptState = None,
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
+        """Print copy-pasteable cron or macOS launchd scheduling snippets."""
         c = _ctx(ctx, config_dir, state_dir, plain, no_color, banner=False)
         if (fmt := schedule_format.strip().lower()) not in {"cron", "launchd"}:
             _fail(
@@ -1293,11 +1294,7 @@ def create_app(
                 "Invalid Format",
                 f"Unsupported schedule format {schedule_format!r}. Choose 'cron' or 'launchd'.",
             )
-        render_banner(
-            c.console,
-            BannerMetadata(__version__, c.paths.config_dir, c.secrets.openai_model),
-            plain=c.plain,
-        )
+        _render_cli_banner(c)
         opts = ScheduleOptions(cast(ScheduleFormat, fmt), cron, log_file)
         snippet = _safe(
             c,
@@ -1309,16 +1306,11 @@ def create_app(
             ),
             code=2,
         )
-        log_dir = (
-            os.path.dirname(
-                _abs(log_file if log_file is not None else (c.paths.state_dir / "job-crawler.log"))
-            )
-            or "/"
-        )
+        log_dir = os.path.dirname(schedule_log_path(c.paths, log_file)) or "/"
         note = (
             "Copy into `crontab -e` (system crontab is never modified automatically)."
             if fmt == "cron"
-            else f"Run `mkdir -p {shlex.quote(log_dir)}`, save to ~/Library/LaunchAgents/{_LAUNCHD_LABEL}.plist, and load with `launchctl load`."
+            else f"Run `mkdir -p {shlex.quote(log_dir)}`, save to ~/Library/LaunchAgents/{DEFAULT_LAUNCHD_LABEL}.plist, and load with `launchctl load`."
         )
         render_snippet(c.console, f"Schedule Snippet ({fmt})", snippet, note=note, plain=c.plain)
 
@@ -1333,14 +1325,21 @@ def create_app(
     @dossier_app.command("init", cls=cmd_cls)
     def dossier_init_cmd(
         ctx: typer.Context,
-        from_cv: Path = typer.Option(..., "--from-cv"),
-        yes: bool = typer.Option(False, "--yes", "-y"),
-        accept_disclosure: bool = typer.Option(False, "--accept-disclosure"),
+        from_cv: Path = typer.Option(
+            ..., "--from-cv", help="Path to CV file (.pdf, .md, or .txt)."
+        ),
+        yes: bool = typer.Option(False, "--yes", "-y", help="Accept prompts automatically."),
+        accept_disclosure: bool = typer.Option(
+            False,
+            "--accept-disclosure",
+            help="Confirm pre-LLM CV privacy disclosure without prompting.",
+        ),
         config_dir: _OptCfg = None,
         state_dir: _OptState = None,
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
+        """Bootstrap dossier.yaml from an existing CV file."""
         c = _ctx(ctx, config_dir, state_dir, plain, no_color)
         if not from_cv.is_file():
             _fail(c, "Invalid CV Path", f"CV file not found: {from_cv}")
@@ -1389,6 +1388,7 @@ def create_app(
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
+        """Validate dossier.yaml schema, URLs, and bullet quality."""
         c = _ctx(ctx, config_dir, state_dir, plain, no_color)
         res = _safe(
             c, "Dossier Load Failed", lambda: validate_dossier(load_dossier(c.paths.dossier_path))
@@ -1419,6 +1419,7 @@ def create_app(
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
+        """Display a summary of the configured Master Candidate Dossier."""
         c = _ctx(ctx, config_dir, state_dir, plain, no_color)
         d = _safe(c, "Dossier Load Failed", lambda: load_dossier(c.paths.dossier_path))
         render_summary_panel(
@@ -1468,24 +1469,55 @@ def create_app(
     @cli.command("tailor", cls=cmd_cls)
     def tailor_cmd(
         ctx: typer.Context,
-        job_id: str | None = typer.Argument(None),
-        top: int | None = typer.Option(None, "--top", min=1),
-        no_critic: bool = typer.Option(False, "--no-critic"),
-        max_rounds: int = typer.Option(3, "--max-rounds", min=1, max=10),
+        job_id: str | None = typer.Argument(None, help="Cached posting job_id to tailor."),
+        top: int | None = typer.Option(
+            None, "--top", min=1, help="Tailor the top N cached postings by match score."
+        ),
+        no_critic: bool = typer.Option(
+            False, "--no-critic", help="Disable the adversarial critic LLM pass."
+        ),
+        max_rounds: int = typer.Option(
+            3, "--max-rounds", min=1, max=10, help="Maximum Generator -> Verifier -> Critic rounds."
+        ),
         feedback_file: Path | None = typer.Option(
-            None, "--feedback-file", exists=True, dir_okay=False, readable=True
+            None,
+            "--feedback-file",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="UTF-8 reviewer notes to send to the generator for this posting.",
         ),
         case_file: Path | None = typer.Option(
-            None, "--case-answer-file", exists=True, dir_okay=False, readable=True
+            None,
+            "--case-answer-file",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="Actual model answer to the posting's case, for the writer and reviewers.",
         ),
-        review_model: list[str] | None = typer.Option(None, "--review-model"),
-        letter_model: str | None = typer.Option(None, "--letter-model"),
-        target_score: float = typer.Option(8.5, "--target-score", min=8.5, max=10),
+        review_model: list[str] | None = typer.Option(
+            None,
+            "--review-model",
+            help="Repeat with distinct model IDs on the generator endpoint for independent reviews.",
+        ),
+        letter_model: str | None = typer.Option(
+            None,
+            "--letter-model",
+            help="Optional separate letter writer on the generator endpoint.",
+        ),
+        target_score: float = typer.Option(
+            8.5,
+            "--target-score",
+            min=8.5,
+            max=10,
+            help="Panel target for early stopping, subject to --max-rounds.",
+        ),
         config_dir: _OptCfg = None,
         state_dir: _OptState = None,
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
+        """Tailor a fact-locked CV, cover letter, and Q&A packet for one or more cached postings."""
         c = _ctx(ctx, config_dir, state_dir, plain, no_color)
         models = tuple(m.strip() for m in (review_model or ()))
         if job_id is not None and top is not None:
@@ -1565,14 +1597,21 @@ def create_app(
     @cli.command("review", cls=cmd_cls)
     def review_cmd(
         ctx: typer.Context,
-        job_id: str | None = typer.Argument(None),
-        no_prompt: bool = typer.Option(False, "--no-prompt"),
+        job_id: str | None = typer.Argument(
+            None, help="Application job_id to review (defaults to most recent packet_ready)."
+        ),
+        no_prompt: bool = typer.Option(
+            False,
+            "--no-prompt",
+            help="Display packet review without interactive Approve/Skip/Quit prompt.",
+        ),
         config_dir: _OptCfg = None,
         state_dir: _OptState = None,
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
-        from job_crawler.cli.services import read_packet_files
+        """Review a tailored application packet and optionally approve or withdraw it."""
+        from job_crawler.tailor.packet import read_packet_files
 
         c = _ctx(ctx, config_dir, state_dir, plain, no_color)
         store = ApplicationStore(c.paths.applications_path)
@@ -1713,15 +1752,24 @@ def create_app(
     @cli.command("apply", cls=cmd_cls)
     def apply_cmd(
         ctx: typer.Context,
-        job_id: str = typer.Argument(...),
-        assisted: bool = typer.Option(True, "--assisted/--no-assisted"),
-        mark_submitted: bool = typer.Option(False, "--mark-submitted"),
-        dry_run: bool = typer.Option(False, "--dry-run"),
+        job_id: str = typer.Argument(..., help="Tracked application job_id to apply to."),
+        assisted: bool = typer.Option(
+            True, "--assisted/--no-assisted", help="Run human-in-the-loop assisted handoff."
+        ),
+        mark_submitted: bool = typer.Option(
+            False, "--mark-submitted", help="Mark application as submitted and write receipt.json."
+        ),
+        dry_run: bool = typer.Option(
+            False,
+            "--dry-run",
+            help="Preview handoff without opening browser, Finder, clipboard, or modifying state.",
+        ),
         config_dir: _OptCfg = None,
         state_dir: _OptState = None,
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
+        """Open the job posting, reveal the packet folder, and copy Q&A answers for submission."""
         c = _ctx(ctx, config_dir, state_dir, plain, no_color)
         if not assisted:
             _fail(c, "Unsupported Apply Mode", "Only --assisted handoff mode is supported.")
@@ -1779,12 +1827,15 @@ def create_app(
     @track_app.command("list", cls=cmd_cls)
     def track_list_cmd(
         ctx: typer.Context,
-        status: str | None = typer.Option(None, "--status"),
+        status: str | None = typer.Option(
+            None, "--status", help="Filter tracked applications by status."
+        ),
         config_dir: _OptCfg = None,
         state_dir: _OptState = None,
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
+        """List tracked job applications."""
         c = _ctx(ctx, config_dir, state_dir, plain, no_color)
         parsed = _val_status(c, status) if status is not None else None
         recs = _safe(
@@ -1802,14 +1853,17 @@ def create_app(
     @track_app.command("set", cls=cmd_cls)
     def track_set_cmd(
         ctx: typer.Context,
-        job_id: str = typer.Argument(...),
-        status: str = typer.Argument(...),
-        note: str | None = typer.Option(None, "--note"),
+        job_id: str = typer.Argument(..., help="Tracked application job_id."),
+        status: str = typer.Argument(..., help="Target lifecycle status."),
+        note: str | None = typer.Option(
+            None, "--note", help="Optional note attached to the status change."
+        ),
         config_dir: _OptCfg = None,
         state_dir: _OptState = None,
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
+        """Update the lifecycle status of a tracked application."""
         c = _ctx(ctx, config_dir, state_dir, plain, no_color)
         parsed, cleaned = _val_status(c, status), (note.strip() if note else "")
 
@@ -1840,6 +1894,7 @@ def create_app(
         plain: _OptPlain = False,
         no_color: _OptNoColor = False,
     ) -> None:
+        """Show aggregate statistics across all tracked applications."""
         c = _ctx(ctx, config_dir, state_dir, plain, no_color)
         recs, counts = _safe(
             c,
