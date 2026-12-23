@@ -23,20 +23,16 @@ Output JSON schema:
   "inferred_skills": ["skill 1", "skill 2"],
   "languages": ["English"],
   "suggested_seniority": ["internship", "graduate", "junior"],
-  "suggested_tracks": [
-    {
-      "id": "lowercase_snake_case_slug",
-      "name": "Readable Track Name",
-      "icon": "🔬",
-      "description": "Concise 1-sentence explanation grounded in the candidate's CV",
-      "cv_evidence": ["verbatim phrase or skill copied from the CV"],
-      "base_points": 24,
-      "title_keywords": ["role title phrase 1", "role title phrase 2"],
-      "body_keywords": ["technical domain term 1", "technical domain term 2"],
-      "search_queries": ["concise job search query 1", "concise job search query 2"],
-      "require_priority_employer": false
-    }
-  ],
+  "suggested_tracks": [{
+    "id": "lowercase_snake_case_slug", "name": "Readable Track Name", "icon": "🔬",
+    "description": "Concise 1-sentence explanation grounded in the candidate's CV",
+    "cv_evidence": ["verbatim phrase or skill copied from the CV"],
+    "base_points": 24,
+    "title_keywords": ["role title phrase 1", "role title phrase 2"],
+    "body_keywords": ["technical domain term 1", "technical domain term 2"],
+    "search_queries": ["concise job search query 1", "concise job search query 2"],
+    "require_priority_employer": false
+  }],
   "suggested_skill_signals": [
     {"label": "Short skill cluster name", "terms": ["lowercase keyword 1", "lowercase keyword 2"], "points": 5, "only_tracks": []}
   ]

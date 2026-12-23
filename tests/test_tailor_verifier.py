@@ -20,7 +20,7 @@ from job_crawler.models import (
     TailoredCVPlan,
     TailoredCoverLetter,
 )
-from job_crawler.tailor.cv_tailor import build_render_cv_data
+from job_crawler.tailor.generators import build_render_cv_data
 from job_crawler.tailor.verifier import verify_tailored_content
 
 

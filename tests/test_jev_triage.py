@@ -17,7 +17,7 @@ from job_crawler.cli.theme import build_console
 from job_crawler.config.io import save_profile, save_sources
 from job_crawler.config.settings import resolve_paths
 from job_crawler.config.settings import OPENROUTER_DECISIONS_URL, SecretsConfig
-from job_crawler.extraction import prefilter_leads_detailed, run_extraction_pipeline, triage as triage_mod
+from job_crawler.extraction import pipeline as triage_mod, prefilter_leads_detailed, run_extraction_pipeline
 from job_crawler.llm import NO_TRACK_MATCH, JevAuthenticationError, JevError
 from job_crawler.models import (
     CandidateInfo, CandidateProfile, FinnSourceConfig, FullTextTriageResult, GeographyConfig,

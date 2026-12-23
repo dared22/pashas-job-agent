@@ -35,9 +35,9 @@ from job_crawler.models import (
     TailoredCoverLetter,
 )
 from job_crawler.tailor.critic import build_critic_client, critique_application, panel_verdict, review_panel
-from job_crawler.tailor.matcher import match_dossier_to_requirements
+from job_crawler.tailor.matching import match_dossier_to_requirements
 from job_crawler.tailor.pipeline import TailorVerificationError, tailor_application_packet
-from job_crawler.tailor.qa_filler import generate_qa_answers
+from job_crawler.tailor.generators import generate_qa_answers
 from job_crawler.tracker.store import ApplicationStore
 
 T = TypeVar("T", bound=BaseModel)
@@ -896,7 +896,7 @@ def _clean_plan_round1() -> TailoredCVPlan:
 
 def test_verifier_allows_truthful_numeric_notation_equivalents() -> None:
     """Dropping trailing '+' or using exact k/m equivalents is truthful; adding '+' or altering numbers is blocked."""
-    from job_crawler.tailor.cv_tailor import build_render_cv_data
+    from job_crawler.tailor.generators import build_render_cv_data
     from job_crawler.tailor.verifier import verify_tailored_content
 
     base_dossier = _sample_dossier()
@@ -1036,7 +1036,7 @@ def test_tailor_gan_degrades_gracefully_when_all_critics_fail(tmp_path: Path) ->
 
 
 def test_cover_letter_generator_uses_evidence_and_removes_duplicate_signatures() -> None:
-    from job_crawler.tailor.cover_letter import generate_cover_letter
+    from job_crawler.tailor.generators import generate_cover_letter
 
     dossier = _sample_dossier()
     snapshot = _sample_snapshot()
@@ -1082,7 +1082,7 @@ def test_cover_letter_generator_uses_evidence_and_removes_duplicate_signatures()
 
     # Higher-confidence bullet-backed nice-to-have outranks lower-confidence bulletless must-have
     from job_crawler.models import MatchReport, RequirementMatch
-    from job_crawler.tailor.cover_letter import _build_top_evidence_matches
+    from job_crawler.tailor.generators import _build_top_evidence_matches
 
     custom_report = MatchReport(
         matches=(
@@ -1286,7 +1286,7 @@ def _pool_dossier() -> CandidateDossier:
 
 
 def test_build_render_cv_data_preserves_all_experiences_and_bullets_even_when_llm_omits_ids() -> None:
-    from job_crawler.tailor.cv_tailor import build_render_cv_data
+    from job_crawler.tailor.generators import build_render_cv_data
     from job_crawler.tailor.verifier import verify_tailored_content
 
     dossier = _pool_dossier()
@@ -1327,7 +1327,7 @@ def test_build_render_cv_data_preserves_all_experiences_and_bullets_even_when_ll
 
 
 def test_experience_order_requires_a_complete_permutation() -> None:
-    from job_crawler.tailor.cv_tailor import build_render_cv_data
+    from job_crawler.tailor.generators import build_render_cv_data
     from job_crawler.tailor.verifier import verify_tailored_content
 
     dossier = _pool_dossier()
@@ -1345,7 +1345,7 @@ def test_experience_order_requires_a_complete_permutation() -> None:
 
 
 def test_project_pool_ranking_slot_enforcement_and_prompt_contract() -> None:
-    from job_crawler.tailor.cv_tailor import (
+    from job_crawler.tailor import (
         build_baseline_cv_data,
         build_render_cv_data,
         generate_cv_plan,
@@ -1470,7 +1470,7 @@ def test_tailor_gan_swaps_pool_projects_preserves_all_experiences_and_improves_a
 
 
 def test_build_render_cv_data_avoids_duplicate_edu_prefixes_and_cleanly_joins_additional() -> None:
-    from job_crawler.tailor.cv_tailor import build_baseline_cv_data, build_render_cv_data
+    from job_crawler.tailor.generators import build_baseline_cv_data, build_render_cv_data
 
     base = _sample_dossier()
     dossier = base.model_copy(

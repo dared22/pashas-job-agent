@@ -11,6 +11,15 @@ class _FrozenModel(BaseModel):
     model_config = ConfigDict(frozen=True)
 
 
+class _ContactFields(_FrozenModel):
+    name: str
+    location: str = ""
+    phone: str = ""
+    email: str = ""
+    linkedin: str = ""
+    github: str = ""
+
+
 class RenderBullet(_FrozenModel):
     id: str
     text: str
@@ -54,13 +63,7 @@ class RenderSkillGroup(_FrozenModel):
     items: tuple[str, ...] = ()
 
 
-class RenderCVData(_FrozenModel):
-    name: str
-    location: str = ""
-    phone: str = ""
-    email: str = ""
-    linkedin: str = ""
-    github: str = ""
+class RenderCVData(_ContactFields):
     website: str = ""
     profile_summary: str = ""
     experiences: tuple[RenderExperience, ...] = ()
@@ -71,13 +74,7 @@ class RenderCVData(_FrozenModel):
     additional: str = ""
 
 
-class RenderCoverLetterData(_FrozenModel):
-    name: str
-    location: str = ""
-    phone: str = ""
-    email: str = ""
-    linkedin: str = ""
-    github: str = ""
+class RenderCoverLetterData(_ContactFields):
     date_str: str = ""
     recipient_company: str = ""
     recipient_role: str = ""

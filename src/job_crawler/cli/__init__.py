@@ -7,12 +7,12 @@ from job_crawler.cli.app import (
     ScheduleFormat, ScheduleOptions, build_default_schedule_snippet, configure_services,
     create_app, get_default_services, main, run_builtin_doctor_checks,
 )
-from job_crawler.cli.banner import BannerMetadata, build_banner, render_banner
 from job_crawler.cli.components import (
-    DoctorCheck, DoctorStatus, MessageLevel, build_doctor_table, build_job_card,
-    build_match_summary_table, build_source_health_table, create_progress, render_delivery_result,
-    render_doctor_checks, render_job_cards, render_match_summary, render_message_panel,
-    render_snippet, render_source_health, render_summary_panel, status_spinner,
+    BannerMetadata, DoctorCheck, DoctorStatus, MessageLevel, build_banner, build_doctor_table,
+    build_job_card, build_match_summary_table, build_source_health_table, create_progress,
+    render_banner, render_delivery_result, render_doctor_checks, render_job_cards,
+    render_match_summary, render_message_panel, render_snippet, render_source_health,
+    render_summary_panel, status_spinner,
 )
 from job_crawler.cli.theme import (
     AMBER_WARNING, BRAND_NAME, CORAL_ERROR, CYAN_ACCENT, MINT_SUCCESS, MUTED_GRAY, ORCHID_ACCENT,
