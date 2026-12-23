@@ -9,25 +9,53 @@ from pydantic import BeforeValidator, Field, field_validator, model_validator
 
 from job_crawler.documents.models import ATSParseCheck, KeywordCoverageReport, RenderSkillGroup
 from job_crawler.models._types import (
-    SAFE_JOB_ID_RE, CleanStrTuple, ConfidenceInt, CountryCode, FrozenModel, JobId, OptFiniteFloat,
-    OptInt, OptStr, ParagraphTuple, ReqStr, RubricScoreFloat, ScorePercentFloat, StrictPosInt,
+    SAFE_JOB_ID_RE,
+    CleanStrTuple,
+    ConfidenceInt,
+    CountryCode,
+    FrozenModel,
+    JobId,
+    OptFiniteFloat,
+    OptInt,
+    OptStr,
+    ParagraphTuple,
+    ReqStr,
+    RubricScoreFloat,
+    ScorePercentFloat,
+    StrictPosInt,
     none_to_empty,
 )
 from job_crawler.models.pipeline import _JobFields
 
 ATSPlatform = Literal["greenhouse", "lever", "ashby", "workday", "finn", "bindeleddet", "custom"]
 ApplicationStatus = Literal[
-    "queued", "packet_ready", "approved", "submitted", "needs_manual_submit",
-    "interviewing", "offer", "rejected", "withdrawn",
+    "queued",
+    "packet_ready",
+    "approved",
+    "submitted",
+    "needs_manual_submit",
+    "interviewing",
+    "offer",
+    "rejected",
+    "withdrawn",
 ]
 APPLICATION_STATUSES: tuple[ApplicationStatus, ...] = (
-    "queued", "packet_ready", "approved", "submitted", "needs_manual_submit",
-    "interviewing", "offer", "rejected", "withdrawn",
+    "queued",
+    "packet_ready",
+    "approved",
+    "submitted",
+    "needs_manual_submit",
+    "interviewing",
+    "offer",
+    "rejected",
+    "withdrawn",
 )
 RequirementPriority = Literal["must_have", "nice_to_have"]
 MatchBand = Literal["direct", "transferable", "adjacent", "weak", "gap"]
 QASource = Literal["qa_bank", "generated", "needs_user_input"]
-VerificationCategory = Literal["numeric_lock", "skill_lock", "entity_lock", "edit_guard", "ai_slop", "structure"]
+VerificationCategory = Literal[
+    "numeric_lock", "skill_lock", "entity_lock", "edit_guard", "ai_slop", "structure"
+]
 VerificationSeverity = Literal["error", "warning"]
 CriticDocument = Literal["cv", "cover_letter"]
 CriticVerdict = Literal["pass", "revise"]
@@ -51,7 +79,12 @@ class PostingSnapshot(_JobFields):
     @model_validator(mode="before")
     @classmethod
     def _default_apply_url_explicit(cls, data: object) -> object:
-        if isinstance(data, dict) and "apply_url_explicit" not in data and isinstance(raw := data.get("apply_url"), str) and raw.strip():
+        if (
+            isinstance(data, dict)
+            and "apply_url_explicit" not in data
+            and isinstance(raw := data.get("apply_url"), str)
+            and raw.strip()
+        ):
             return {**data, "apply_url_explicit": True}
         return data
 

@@ -18,19 +18,30 @@ from job_crawler.config.settings import AppPaths, resolve_paths
 ScheduleFormat = Literal["cron", "launchd"]
 DEFAULT_CRON_EXPRESSION, DEFAULT_LAUNCHD_LABEL = "0 9 * * 1", "com.pashasjobagent.job-crawler"
 _CRON_FIELD_RE = re.compile(r"^[0-9*,/-]+$")
-_CronExpanded = tuple[tuple[int, ...] | None, tuple[int, ...] | None, tuple[int, ...] | None, tuple[int, ...] | None, tuple[int, ...] | None]
+_CronExpanded = tuple[
+    tuple[int, ...] | None,
+    tuple[int, ...] | None,
+    tuple[int, ...] | None,
+    tuple[int, ...] | None,
+    tuple[int, ...] | None,
+]
 
 
 def _safe(value: str, field: str) -> str:
     if not value or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
-        raise ValueError(f"{field} must be non-empty and must not contain control characters or newlines")
+        raise ValueError(
+            f"{field} must be non-empty and must not contain control characters or newlines"
+        )
     return value
 
 
-def _digits(s: str) -> bool: return bool(s) and s.isascii() and s.isdigit()
+def _digits(s: str) -> bool:
+    return bool(s) and s.isascii() and s.isdigit()
 
 
-def _parse_field(raw: str, name: str, lo: int, hi: int, *, sunday: bool = False, check_step: bool = False) -> tuple[int, ...] | None:
+def _parse_field(
+    raw: str, name: str, lo: int, hi: int, *, sunday: bool = False, check_step: bool = False
+) -> tuple[int, ...] | None:
     if not (field := raw.strip()) or not _CRON_FIELD_RE.match(field):
         raise ValueError(f"invalid cron {name} field: {raw!r}")
     if field == "*":
@@ -41,7 +52,12 @@ def _parse_field(raw: str, name: str, lo: int, hi: int, *, sunday: bool = False,
             raise ValueError(f"invalid cron {name} field: {raw!r}")
         if "/" in part:
             base, _, s_str = part.partition("/")
-            if "/" in s_str or not _digits(s_str) or (step := int(s_str)) <= 0 or (check_step and step > hi - lo + 1):
+            if (
+                "/" in s_str
+                or not _digits(s_str)
+                or (step := int(s_str)) <= 0
+                or (check_step and step > hi - lo + 1)
+            ):
                 raise ValueError(f"invalid cron {name} step: {part!r}")
         else:
             step, base = 1, part
@@ -49,7 +65,14 @@ def _parse_field(raw: str, name: str, lo: int, hi: int, *, sunday: bool = False,
             start, end = lo, hi
         elif "-" in base:
             b0, _, b1 = base.partition("-")
-            if "-" in b1 or not _digits(b0) or not _digits(b1) or (start := int(b0)) > (end := int(b1)) or start < lo or end > hi:
+            if (
+                "-" in b1
+                or not _digits(b0)
+                or not _digits(b1)
+                or (start := int(b0)) > (end := int(b1))
+                or start < lo
+                or end > hi
+            ):
                 raise ValueError(f"invalid cron {name} range: {base!r}")
         elif _digits(base) and lo <= (val := int(base)) <= hi:
             start, end = val, (hi if "/" in part else val)
@@ -61,17 +84,39 @@ def _parse_field(raw: str, name: str, lo: int, hi: int, *, sunday: bool = False,
     return tuple(sorted(vals))
 
 
-def parse_cron_expression(cron_expression: str, *, validate_step_bounds: bool = False) -> tuple[tuple[str, str, str, str, str], _CronExpanded]:
+def parse_cron_expression(
+    cron_expression: str, *, validate_step_bounds: bool = False
+) -> tuple[tuple[str, str, str, str, str], _CronExpanded]:
     fields = _safe(cron_expression.strip(), "cron_expression").split()
     if len(fields) != 5:
-        raise ValueError(f"cron_expression must have exactly 5 fields (min hour dom month dow), got {len(fields)}")
-    specs = (("minute", 0, 59, False), ("hour", 0, 23, False), ("day", 1, 31, False), ("month", 1, 12, False), ("weekday", 0, 7, True))
-    expanded = tuple(_parse_field(f, n, lo, hi, sunday=sun, check_step=validate_step_bounds) for f, (n, lo, hi, sun) in zip(fields, specs, strict=True))
+        raise ValueError(
+            f"cron_expression must have exactly 5 fields (min hour dom month dow), got {len(fields)}"
+        )
+    specs = (
+        ("minute", 0, 59, False),
+        ("hour", 0, 23, False),
+        ("day", 1, 31, False),
+        ("month", 1, 12, False),
+        ("weekday", 0, 7, True),
+    )
+    expanded = tuple(
+        _parse_field(f, n, lo, hi, sunday=sun, check_step=validate_step_bounds)
+        for f, (n, lo, hi, sun) in zip(fields, specs, strict=True)
+    )
     return (fields[0], fields[1], fields[2], fields[3], fields[4]), expanded  # type: ignore[return-value]
 
 
-def expand_launchd_intervals(cron_expression: str, *, max_intervals: int = 200, reject_stepped_wildcard_day_intersection: bool = False, intersect_single_day_weekday: bool = False, validate_step_bounds: bool = False) -> list[dict[str, int]]:
-    raw_fields, (minutes, hours, days, months, weekdays) = parse_cron_expression(cron_expression, validate_step_bounds=validate_step_bounds)
+def expand_launchd_intervals(
+    cron_expression: str,
+    *,
+    max_intervals: int = 200,
+    reject_stepped_wildcard_day_intersection: bool = False,
+    intersect_single_day_weekday: bool = False,
+    validate_step_bounds: bool = False,
+) -> list[dict[str, int]]:
+    raw_fields, (minutes, hours, days, months, weekdays) = parse_cron_expression(
+        cron_expression, validate_step_bounds=validate_step_bounds
+    )
     too_many = f"cron expression {' '.join(raw_fields)!r} expands to too many launchd intervals (limit {max_intervals})"
 
     def _expand(specs: Sequence[tuple[str, tuple[int, ...] | None]]) -> list[dict[str, int]]:
@@ -82,31 +127,64 @@ def expand_launchd_intervals(cron_expression: str, *, max_intervals: int = 200, 
         for _, vs in active:
             if (total := total * len(vs)) > max_intervals:
                 raise ValueError(too_many)
-        return [dict(zip([k for k, _ in active], combo, strict=True)) for combo in itertools.product(*(v for _, v in active))]
+        return [
+            dict(zip([k for k, _ in active], combo, strict=True))
+            for combo in itertools.product(*(v for _, v in active))
+        ]
 
     if days is not None and weekdays is not None:
-        if reject_stepped_wildcard_day_intersection and (raw_fields[2].startswith("*") or raw_fields[4].startswith("*")):
-            raise ValueError(f"launchd cannot represent stepped-wildcard day intersection in {cron_expression!r}; use --format cron instead.")
+        if reject_stepped_wildcard_day_intersection and (
+            raw_fields[2].startswith("*") or raw_fields[4].startswith("*")
+        ):
+            raise ValueError(
+                f"launchd cannot represent stepped-wildcard day intersection in {cron_expression!r}; use --format cron instead."
+            )
         if intersect_single_day_weekday and len(days) == 1 and len(weekdays) == 1:
-            return _expand((("Month", months), ("Day", days), ("Weekday", weekdays), ("Hour", hours), ("Minute", minutes)))
-        intervals = _expand((("Month", months), ("Day", days), ("Hour", hours), ("Minute", minutes))) + _expand((("Month", months), ("Weekday", weekdays), ("Hour", hours), ("Minute", minutes)))
+            return _expand(
+                (
+                    ("Month", months),
+                    ("Day", days),
+                    ("Weekday", weekdays),
+                    ("Hour", hours),
+                    ("Minute", minutes),
+                )
+            )
+        intervals = _expand(
+            (("Month", months), ("Day", days), ("Hour", hours), ("Minute", minutes))
+        ) + _expand(
+            (("Month", months), ("Weekday", weekdays), ("Hour", hours), ("Minute", minutes))
+        )
         if len(intervals) > max_intervals:
             raise ValueError(too_many)
         return intervals
-    return _expand((("Month", months), ("Day", days), ("Weekday", weekdays), ("Hour", hours), ("Minute", minutes)))
+    return _expand(
+        (
+            ("Month", months),
+            ("Day", days),
+            ("Weekday", weekdays),
+            ("Hour", hours),
+            ("Minute", minutes),
+        )
+    )
 
 
 def quote_cron_shell_arg(value: str) -> str:
     if not value:
         return "''"
-    special = {"'": "\"'\"", "\\": "'\\'", "%": r"'\%'"}
+    special = {"'": '"\'"', "\\": "'\\'", "%": r"'\%'"}
     return "".join(special.get(p, f"'{p}'") for p in re.split(r"(['\\%])", value) if p)
 
 
 def resolve_job_crawler_binary(explicit_binary: Path | str | None = None) -> str:
     if explicit_binary is not None:
         raw = _safe(str(explicit_binary).strip(), "binary")
-        return str(Path(raw).expanduser().resolve()) if (raw.startswith("~") or (("/" in raw or "\\" in raw) and not Path(raw).is_absolute())) else raw
+        return (
+            str(Path(raw).expanduser().resolve())
+            if (
+                raw.startswith("~") or (("/" in raw or "\\" in raw) and not Path(raw).is_absolute())
+            )
+            else raw
+        )
     if found := shutil.which("job-crawler"):
         return _safe(str(Path(found).resolve()), "binary")
     if (venv_bin := Path(sys.executable).parent / "job-crawler").exists():
@@ -117,8 +195,17 @@ def resolve_job_crawler_binary(explicit_binary: Path | str | None = None) -> str
 def resolve_schedule_command(binary_path: str | None = None) -> list[str]:
     if binary_path is not None:
         exp = os.path.expanduser(binary_path)
-        return [os.path.abspath(exp)] if (os.sep in exp or (os.altsep and os.altsep in exp) or os.path.isfile(exp)) else [os.path.abspath(shutil.which(binary_path) or exp)]
-    if sys.argv and sys.argv[0] and Path(argv0 := os.path.expanduser(sys.argv[0])).name == "job-crawler" and os.path.isfile(argv0):
+        return (
+            [os.path.abspath(exp)]
+            if (os.sep in exp or (os.altsep and os.altsep in exp) or os.path.isfile(exp))
+            else [os.path.abspath(shutil.which(binary_path) or exp)]
+        )
+    if (
+        sys.argv
+        and sys.argv[0]
+        and Path(argv0 := os.path.expanduser(sys.argv[0])).name == "job-crawler"
+        and os.path.isfile(argv0)
+    ):
         return [os.path.abspath(argv0)]
     if (venv_bin := Path(sys.executable).parent / "job-crawler").is_file():
         return [os.path.abspath(str(venv_bin))]
@@ -127,40 +214,96 @@ def resolve_schedule_command(binary_path: str | None = None) -> list[str]:
     return [os.path.abspath(sys.executable), "-m", "job_crawler.cli.app"]
 
 
-def _resolve_inputs(*, paths: AppPaths | None = None, config_dir: Path | str | None = None, state_dir: Path | str | None = None, binary: Path | str | None = None, log_file: Path | str | None = None, extra_args: Sequence[str] = ()) -> tuple[str, Path, Path, Path, tuple[str, ...]]:
+def _resolve_inputs(
+    *,
+    paths: AppPaths | None = None,
+    config_dir: Path | str | None = None,
+    state_dir: Path | str | None = None,
+    binary: Path | str | None = None,
+    log_file: Path | str | None = None,
+    extra_args: Sequence[str] = (),
+) -> tuple[str, Path, Path, Path, tuple[str, ...]]:
     to_path = lambda raw, n: Path(_safe(str(raw).strip(), n)).expanduser().resolve()
-    cfg_arg, st_arg = (to_path(config_dir, "config_dir") if config_dir is not None else None), (to_path(state_dir, "state_dir") if state_dir is not None else None)
+    cfg_arg, st_arg = (
+        (to_path(config_dir, "config_dir") if config_dir is not None else None),
+        (to_path(state_dir, "state_dir") if state_dir is not None else None),
+    )
     base = paths or resolve_paths(config_dir=cfg_arg, state_dir=st_arg)
-    cfg, st = cfg_arg or base.config_dir.expanduser().resolve(), st_arg or base.state_dir.expanduser().resolve()
+    cfg, st = (
+        cfg_arg or base.config_dir.expanduser().resolve(),
+        st_arg or base.state_dir.expanduser().resolve(),
+    )
     log = to_path(log_file, "log_file") if log_file is not None else (st / "job-crawler.log")
     for p, n in ((cfg, "config_dir"), (st, "state_dir"), (log, "log_file")):
         _safe(str(p), n)
-    return resolve_job_crawler_binary(binary), cfg, st, log, tuple(_safe(str(a), "extra_args") for a in extra_args)
+    return (
+        resolve_job_crawler_binary(binary),
+        cfg,
+        st,
+        log,
+        tuple(_safe(str(a), "extra_args") for a in extra_args),
+    )
 
 
 def generate_cron_snippet(*, cron_expression: str = DEFAULT_CRON_EXPRESSION, **kwargs: Any) -> str:
     raw_fields, _ = parse_cron_expression(cron_expression)
     r_bin, r_cfg, r_st, r_log, r_extra = _resolve_inputs(**kwargs)
-    cmd = " ".join(shlex.quote(a) for a in (r_bin, "--config-dir", str(r_cfg), "--state-dir", str(r_st), "run", *r_extra))
-    full = f"mkdir -p {shlex.quote(str(r_log.parent))} && {cmd} >> {shlex.quote(str(r_log))} 2>&1".replace("%", r"\%")
-    return f"# PashasJobAgent scheduled run — paste into `crontab -e`\n{' '.join(raw_fields)} {full}\n"
+    cmd = " ".join(
+        shlex.quote(a)
+        for a in (r_bin, "--config-dir", str(r_cfg), "--state-dir", str(r_st), "run", *r_extra)
+    )
+    full = f"mkdir -p {shlex.quote(str(r_log.parent))} && {cmd} >> {shlex.quote(str(r_log))} 2>&1".replace(
+        "%", r"\%"
+    )
+    return (
+        f"# PashasJobAgent scheduled run — paste into `crontab -e`\n{' '.join(raw_fields)} {full}\n"
+    )
 
 
-def generate_launchd_plist(*, cron_expression: str = DEFAULT_CRON_EXPRESSION, error_log_file: Path | str | None = None, label: str = DEFAULT_LAUNCHD_LABEL, **kwargs: Any) -> str:
+def generate_launchd_plist(
+    *,
+    cron_expression: str = DEFAULT_CRON_EXPRESSION,
+    error_log_file: Path | str | None = None,
+    label: str = DEFAULT_LAUNCHD_LABEL,
+    **kwargs: Any,
+) -> str:
     intervals = expand_launchd_intervals(cron_expression)
     r_bin, r_cfg, r_st, r_log, r_extra = _resolve_inputs(**kwargs)
-    r_err = Path(_safe(str(error_log_file).strip(), "error_log_file")).expanduser().resolve() if error_log_file is not None else r_log
+    r_err = (
+        Path(_safe(str(error_log_file).strip(), "error_log_file")).expanduser().resolve()
+        if error_log_file is not None
+        else r_log
+    )
     _safe(str(r_err), "error_log_file")
-    return plistlib.dumps({
-        "Label": _safe(label.strip(), "label"), "ProgramArguments": [r_bin, "--config-dir", str(r_cfg), "--state-dir", str(r_st), "run", *r_extra],
-        "StartCalendarInterval": intervals[0] if len(intervals) == 1 else intervals,
-        "StandardOutPath": str(r_log), "StandardErrorPath": str(r_err), "RunAtLoad": False,
-    }, fmt=plistlib.FMT_XML, sort_keys=False).decode("utf-8")
+    return plistlib.dumps(
+        {
+            "Label": _safe(label.strip(), "label"),
+            "ProgramArguments": [
+                r_bin,
+                "--config-dir",
+                str(r_cfg),
+                "--state-dir",
+                str(r_st),
+                "run",
+                *r_extra,
+            ],
+            "StartCalendarInterval": intervals[0] if len(intervals) == 1 else intervals,
+            "StandardOutPath": str(r_log),
+            "StandardErrorPath": str(r_err),
+            "RunAtLoad": False,
+        },
+        fmt=plistlib.FMT_XML,
+        sort_keys=False,
+    ).decode("utf-8")
 
 
-def generate_schedule_snippet(schedule_format: ScheduleFormat, *, label: str = DEFAULT_LAUNCHD_LABEL, **kwargs: Any) -> str:
+def generate_schedule_snippet(
+    schedule_format: ScheduleFormat, *, label: str = DEFAULT_LAUNCHD_LABEL, **kwargs: Any
+) -> str:
     if schedule_format == "cron":
         return generate_cron_snippet(**kwargs)
     if schedule_format == "launchd":
         return generate_launchd_plist(label=label, **kwargs)
-    raise ValueError(f"unsupported schedule format: {schedule_format!r} (expected 'cron' or 'launchd')")
+    raise ValueError(
+        f"unsupported schedule format: {schedule_format!r} (expected 'cron' or 'launchd')"
+    )

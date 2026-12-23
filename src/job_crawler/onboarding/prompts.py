@@ -47,7 +47,9 @@ Track and signal guidelines:
 """
 
 
-def prepare_cv_text_for_llm(cv_text: str, *, max_chars: int = MAX_CV_PROMPT_CHARS) -> tuple[str, bool]:
+def prepare_cv_text_for_llm(
+    cv_text: str, *, max_chars: int = MAX_CV_PROMPT_CHARS
+) -> tuple[str, bool]:
     if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars <= 0:
         raise ValueError("max_chars must be a positive integer")
     cleaned = cv_text.strip()
@@ -56,7 +58,11 @@ def prepare_cv_text_for_llm(cv_text: str, *, max_chars: int = MAX_CV_PROMPT_CHAR
 
 def build_cv_analysis_user_prompt(cv_text: str, *, max_chars: int = MAX_CV_PROMPT_CHARS) -> str:
     bounded, truncated = prepare_cv_text_for_llm(cv_text, max_chars=max_chars)
-    note = f"\nNote: The CV was truncated to the first {len(bounded):,} characters.\n" if truncated else "\n"
+    note = (
+        f"\nNote: The CV was truncated to the first {len(bounded):,} characters.\n"
+        if truncated
+        else "\n"
+    )
     return (
         "Analyze the candidate CV below and return the structured JSON profile analysis "
         "with 3 to 6 suggested career tracks, verbatim cv_evidence per track, inferred skills, "

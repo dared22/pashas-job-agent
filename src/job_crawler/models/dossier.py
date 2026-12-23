@@ -8,8 +8,20 @@ from typing import Annotated, Any
 from pydantic import BeforeValidator, Field, ValidationInfo, field_validator, model_validator
 
 from job_crawler.models._types import (
-    AliasMap, CleanStrTuple, OptDateStr, OptScalarStr, OptStr, OptTrueBool, ReqStr, SlugId,
-    StrictArbitraryModel, StrictFrozenModel, StrictPosInt, StrMap, _no_bool, none_to_empty,
+    AliasMap,
+    CleanStrTuple,
+    OptDateStr,
+    OptScalarStr,
+    OptStr,
+    OptTrueBool,
+    ReqStr,
+    SlugId,
+    StrictArbitraryModel,
+    StrictFrozenModel,
+    StrictPosInt,
+    StrMap,
+    _no_bool,
+    none_to_empty,
 )
 
 _Bullets = Annotated[tuple["VerifiedBullet", ...], BeforeValidator(none_to_empty)]
@@ -98,21 +110,44 @@ class QABank(StrictArbitraryModel):
         if not any(k.startswith("job:") for k in self.custom_answers):
             return self
         prefix = f"job:{job_id}:"
-        overrides = {k.removeprefix(prefix).strip().casefold(): v for k, v in self.custom_answers.items() if k.startswith(prefix)}
+        overrides = {
+            k.removeprefix(prefix).strip().casefold(): v
+            for k, v in self.custom_answers.items()
+            if k.startswith(prefix)
+        }
         start = overrides.pop("earliest start", self.earliest_start)
-        shared = {k: v for k, v in self.custom_answers.items() if not k.startswith("job:") and k.casefold() not in overrides}
-        return QABank.model_validate({**self.model_dump(), "earliest_start": start, "custom_answers": {**shared, **overrides}})
+        shared = {
+            k: v
+            for k, v in self.custom_answers.items()
+            if not k.startswith("job:") and k.casefold() not in overrides
+        }
+        return QABank.model_validate(
+            {
+                **self.model_dump(),
+                "earliest_start": start,
+                "custom_answers": {**shared, **overrides},
+            }
+        )
 
     def application_preferences(self) -> dict[str, str]:
-        prefs = {k.casefold(): v for k, v in self.custom_answers.items() if k.casefold() in {"preferred office", "preferred workload", "preferred duration"} and v}
+        prefs = {
+            k.casefold(): v
+            for k, v in self.custom_answers.items()
+            if k.casefold() in {"preferred office", "preferred workload", "preferred duration"}
+            and v
+        }
         if self.earliest_start:
             prefs["earliest start"] = self.earliest_start
         return prefs
 
 
 class StyleConfig(StrictFrozenModel):
-    max_pages: Annotated[int, BeforeValidator(lambda v: _no_bool(v, require_int=True)), Field(ge=1, le=5)] = 1
-    project_slots: Annotated[int, BeforeValidator(lambda v: _no_bool(v, require_int=True)), Field(ge=1, le=10)] = 2
+    max_pages: Annotated[
+        int, BeforeValidator(lambda v: _no_bool(v, require_int=True)), Field(ge=1, le=5)
+    ] = 1
+    project_slots: Annotated[
+        int, BeforeValidator(lambda v: _no_bool(v, require_int=True)), Field(ge=1, le=10)
+    ] = 2
     locale: OptStr = "en-US"
     banned_phrases: CleanStrTuple = ()
     voice_samples: CleanStrTuple = ()
@@ -140,12 +175,23 @@ class CandidateDossier(StrictArbitraryModel):
     @field_validator("identity", "qa_bank", "style", mode="before")
     @classmethod
     def _coerce_none_sections(cls, value: Any, info: ValidationInfo) -> Any:
-        return {"identity": IdentityInfo, "qa_bank": QABank, "style": StyleConfig}[info.field_name or "identity"]() if value is None else value
+        return (
+            {"identity": IdentityInfo, "qa_bank": QABank, "style": StyleConfig}[
+                info.field_name or "identity"
+            ]()
+            if value is None
+            else value
+        )
 
     @model_validator(mode="after")
     def _validate_unique_ids(self) -> CandidateDossier:
         seen_e: set[str] = set()
-        for name, entries in (("experiences", self.experiences), ("publications", self.publications), ("education", self.education), ("projects", self.projects)):
+        for name, entries in (
+            ("experiences", self.experiences),
+            ("publications", self.publications),
+            ("education", self.education),
+            ("projects", self.projects),
+        ):
             for e in entries:
                 if e.id in seen_e:
                     raise ValueError(f"duplicate entry id {e.id!r} (found again in {name})")
@@ -154,7 +200,9 @@ class CandidateDossier(StrictArbitraryModel):
         for e in (*self.experiences, *self.projects):
             for b in e.bullets:
                 if b.id in seen_b:
-                    raise ValueError(f"duplicate bullet id {b.id!r} (found again in entry {e.id!r})")
+                    raise ValueError(
+                        f"duplicate bullet id {b.id!r} (found again in entry {e.id!r})"
+                    )
                 seen_b.add(b.id)
         return self
 
@@ -164,7 +212,10 @@ class CandidateDossier(StrictArbitraryModel):
     def all_skills(self) -> tuple[str, ...]:
         seen: set[str] = set()
         ordered: list[str] = []
-        for s in (*(i for g in self.skills for i in g.items), *(k for e in (*self.experiences, *self.projects) for b in e.bullets for k in b.skills)):
+        for s in (
+            *(i for g in self.skills for i in g.items),
+            *(k for e in (*self.experiences, *self.projects) for b in e.bullets for k in b.skills),
+        ):
             if (key := s.casefold()) not in seen:
                 seen.add(key)
                 ordered.append(s)

@@ -34,7 +34,12 @@ from job_crawler.models import (
     TailoredCVPlan,
     TailoredCoverLetter,
 )
-from job_crawler.tailor.critic import build_critic_client, critique_application, panel_verdict, review_panel
+from job_crawler.tailor.critic import (
+    build_critic_client,
+    critique_application,
+    panel_verdict,
+    review_panel,
+)
 from job_crawler.tailor.matching import match_dossier_to_requirements
 from job_crawler.tailor.pipeline import TailorVerificationError, tailor_application_packet
 from job_crawler.tailor.generators import generate_qa_answers
@@ -46,7 +51,9 @@ T = TypeVar("T", bound=BaseModel)
 class _ScriptedLLMClient:
     """Deterministic fake LLMClient that records prompts and serves queued Pydantic responses."""
 
-    def __init__(self, responses: dict[type[BaseModel], list[BaseModel]], *, model: str = "fake-gen") -> None:
+    def __init__(
+        self, responses: dict[type[BaseModel], list[BaseModel]], *, model: str = "fake-gen"
+    ) -> None:
         self._responses: dict[type[BaseModel], list[BaseModel]] = {
             k: list(v) for k, v in responses.items()
         }
@@ -171,7 +178,9 @@ def _sample_dossier() -> CandidateDossier:
         ),
         style=StyleConfig(
             max_pages=1,
-            voice_samples=("I built a small benchmark runner to catch latency regressions before shipping.",),
+            voice_samples=(
+                "I built a small benchmark runner to catch latency regressions before shipping.",
+            ),
         ),
     )
 
@@ -262,21 +271,31 @@ def test_matcher_assigns_confidence_bands_and_separates_reframeable_vs_gaps() ->
 def test_qa_custom_answer_and_combined_authorization_question() -> None:
     bank = QABank(visa_sponsorship="Yes", custom_answers={"visa for this role": "No"})
     dossier = _sample_dossier().model_copy(update={"qa_bank": bank})
-    reqs = _sample_reqs().model_copy(update={"screening_prompts": (
-        "Do you need a visa for this role?", "Do you need a visa and what is your preferred duration?",
-    )})
+    reqs = _sample_reqs().model_copy(
+        update={
+            "screening_prompts": (
+                "Do you need a visa for this role?",
+                "Do you need a visa and what is your preferred duration?",
+            )
+        }
+    )
     custom, combined = generate_qa_answers(dossier, _sample_snapshot(), reqs)[-2:]
     assert custom.answer == "No"
     assert combined.needs_user_input and not combined.answer
 
 
 def test_job_preferences_override_defaults_and_stay_private() -> None:
-    bank = QABank(earliest_start="July 2026", custom_answers={
-        "Preferred office": "Paris", "Preferred workload": "full-time",
-        "job:one:Preferred office": "Oslo", "job:one:Earliest start": "fall 2027",
-        "job:one:Preferred duration": "Flexible from 6 to 12 months",
-        "job:two:Preferred office": "Berlin",
-    })
+    bank = QABank(
+        earliest_start="July 2026",
+        custom_answers={
+            "Preferred office": "Paris",
+            "Preferred workload": "full-time",
+            "job:one:Preferred office": "Oslo",
+            "job:one:Earliest start": "fall 2027",
+            "job:one:Preferred duration": "Flexible from 6 to 12 months",
+            "job:two:Preferred office": "Berlin",
+        },
+    )
     scoped = bank.for_job("one")
     assert "Berlin" not in scoped.model_dump_json()
     assert "Paris" not in scoped.model_dump_json()
@@ -285,22 +304,38 @@ def test_job_preferences_override_defaults_and_stay_private() -> None:
     question = "Indicate office (Oslo or Munich), start, duration (6–12 months) and full-time or part-time."
     reqs = _sample_reqs().model_copy(update={"screening_prompts": (question,)})
     dossier = _sample_dossier().model_copy(update={"qa_bank": bank})
-    answer = generate_qa_answers(dossier, _sample_snapshot().model_copy(update={"job_id": "one"}), reqs)[-1]
-    assert set(answer.answer.split(", ")) == {"Oslo", "fall 2027", "full-time", "Flexible from 6 to 12 months"}
+    answer = generate_qa_answers(
+        dossier, _sample_snapshot().model_copy(update={"job_id": "one"}), reqs
+    )[-1]
+    assert set(answer.answer.split(", ")) == {
+        "Oslo",
+        "fall 2027",
+        "full-time",
+        "Flexible from 6 to 12 months",
+    }
     assert answer.source == "qa_bank" and not answer.needs_user_input
 
 
 def test_combined_duration_question_requires_confirmation() -> None:
-    reqs = _sample_reqs().model_copy(update={
-        "screening_prompts": ("Give your start date, duration (6–12 months) and preferred office.",)
-    })
+    reqs = _sample_reqs().model_copy(
+        update={
+            "screening_prompts": (
+                "Give your start date, duration (6–12 months) and preferred office.",
+            )
+        }
+    )
     llm = _ScriptedLLMClient({})
     answer = generate_qa_answers(_sample_dossier(), _sample_snapshot(), reqs, llm)[-1]
     assert answer.needs_user_input and not answer.answer
     assert not llm.calls
-    bank = QABank(earliest_start="August 2026", custom_answers={
-        "Preferred office": "Oslo", "Preferred duration": "6 months", "Preferred workload": "full-time",
-    })
+    bank = QABank(
+        earliest_start="August 2026",
+        custom_answers={
+            "Preferred office": "Oslo",
+            "Preferred duration": "6 months",
+            "Preferred workload": "full-time",
+        },
+    )
     dossier = _sample_dossier().model_copy(update={"qa_bank": bank})
     answer = generate_qa_answers(dossier, _sample_snapshot(), reqs, llm)[-1]
     assert not answer.needs_user_input
@@ -310,11 +345,20 @@ def test_combined_duration_question_requires_confirmation() -> None:
 @pytest.mark.parametrize("axis", ["voice_match", "keyword_naturalness", "specificity"])
 def test_weak_individual_axis_prevents_a_pass(axis: str) -> None:
     scores = dict.fromkeys(
-        ("human_authenticity", "voice_match", "keyword_naturalness", "claim_plausibility", "specificity", "overall_score"),
+        (
+            "human_authenticity",
+            "voice_match",
+            "keyword_naturalness",
+            "claim_plausibility",
+            "specificity",
+            "overall_score",
+        ),
         9.5,
     )
     scores[axis] = 5.0
-    critic = _ScriptedLLMClient({AdversarialCritique: [AdversarialCritique(**scores, verdict="pass")]})
+    critic = _ScriptedLLMClient(
+        {AdversarialCritique: [AdversarialCritique(**scores, verdict="pass")]}
+    )
     assert critique_application("CV", "Letter", _sample_snapshot(), (), critic).verdict == "revise"
 
 
@@ -381,7 +425,9 @@ def test_critic_enforces_deterministic_pass_thresholds_and_client_builder() -> N
         client.close()
 
 
-def test_tailor_gan_converges_round2_builds_atomic_packet_and_updates_tracker(tmp_path: Path) -> None:
+def test_tailor_gan_converges_round2_builds_atomic_packet_and_updates_tracker(
+    tmp_path: Path,
+) -> None:
     dossier = _sample_dossier()
     snapshot = _sample_snapshot()
     fixed_now = datetime(2026, 4, 5, 10, 0, tzinfo=timezone.utc)
@@ -411,7 +457,9 @@ def test_tailor_gan_converges_round2_builds_atomic_packet_and_updates_tracker(tm
         ),
         skill_groups=(
             RenderSkillGroup(category="Languages", items=("Python", "SQL")),
-            RenderSkillGroup(category="ML & Systems", items=("PyTorch", "PostgreSQL", "Docker", "GitHub Actions")),
+            RenderSkillGroup(
+                category="ML & Systems", items=("PyTorch", "PostgreSQL", "Docker", "GitHub Actions")
+            ),
         ),
     )
 
@@ -539,28 +587,53 @@ def test_tailor_gan_converges_round2_builds_atomic_packet_and_updates_tracker(tm
     assert tracked.critic_score == 8.9
 
 
-def test_letter_only_revision_preserves_cv_and_cannot_reroll_identical_reviews(tmp_path: Path) -> None:
-    reqs = _sample_reqs().model_copy(update={
-        "must_have_skills": ("Python",), "nice_to_have_skills": (), "screening_prompts": (),
-    })
-    generator = _ScriptedLLMClient({
-        JobRequirements: [reqs],
-        TailoredCVPlan: [_clean_plan_round1()],
-        TailoredCoverLetter: [_clean_letter_round1(), _clean_letter_round1(), _clean_letter_round2()],
-    })
+def test_letter_only_revision_preserves_cv_and_cannot_reroll_identical_reviews(
+    tmp_path: Path,
+) -> None:
+    reqs = _sample_reqs().model_copy(
+        update={
+            "must_have_skills": ("Python",),
+            "nice_to_have_skills": (),
+            "screening_prompts": (),
+        }
+    )
+    generator = _ScriptedLLMClient(
+        {
+            JobRequirements: [reqs],
+            TailoredCVPlan: [_clean_plan_round1()],
+            TailoredCoverLetter: [
+                _clean_letter_round1(),
+                _clean_letter_round1(),
+                _clean_letter_round2(),
+            ],
+        }
+    )
     passing = AdversarialCritique(
-        human_authenticity=9, voice_match=9, keyword_naturalness=9, claim_plausibility=9,
-        specificity=9, overall_score=9, verdict="pass",
+        human_authenticity=9,
+        voice_match=9,
+        keyword_naturalness=9,
+        claim_plausibility=9,
+        specificity=9,
+        overall_score=9,
+        verdict="pass",
     )
     issue = CriticFlaggedSpan(
-        document="cover_letter", quoted_text="caught my attention", tell_category="generic",
+        document="cover_letter",
+        quoted_text="caught my attention",
+        tell_category="generic",
         fix_instruction="Explain the reason for choosing this team.",
     )
-    critic = _ScriptedLLMClient({
-        AdversarialCritique: [passing.model_copy(update={"flagged_spans": (issue,)}), passing],
-    })
+    critic = _ScriptedLLMClient(
+        {
+            AdversarialCritique: [passing.model_copy(update={"flagged_spans": (issue,)}), passing],
+        }
+    )
     result = tailor_application_packet(
-        _sample_dossier(), _sample_snapshot(), generator, output_root=tmp_path, critic_client=critic,
+        _sample_dossier(),
+        _sample_snapshot(),
+        generator,
+        output_root=tmp_path,
+        critic_client=critic,
         review_notes="Review the forecast baseline.",
     )
     assert result.best_round == 3
@@ -574,32 +647,62 @@ def test_letter_only_revision_preserves_cv_and_cannot_reroll_identical_reviews(t
 
 
 def _panel_grade(**overrides: Any) -> DocumentReview:
-    scores = dict.fromkeys((
-        "cv_score", "cover_letter_score", "overall_score", "human_authenticity",
-        "voice_match", "keyword_naturalness", "claim_plausibility", "specificity",
-    ), 9.5)
+    scores = dict.fromkeys(
+        (
+            "cv_score",
+            "cover_letter_score",
+            "overall_score",
+            "human_authenticity",
+            "voice_match",
+            "keyword_naturalness",
+            "claim_plausibility",
+            "specificity",
+        ),
+        9.5,
+    )
     return DocumentReview(**{**scores, "verdict": "pass", **overrides})
 
 
 def test_panel_revises_weaker_letter_blindly_and_keeps_individual_scores(tmp_path: Path) -> None:
-    reqs = _sample_reqs().model_copy(update={
-        "must_have_skills": ("Python",), "nice_to_have_skills": (), "screening_prompts": (),
-    })
-    generator = _ScriptedLLMClient({
-        JobRequirements: [reqs], TailoredCVPlan: [_clean_plan_round1()],
-    })
-    editor = _ScriptedLLMClient({
-        TailoredCoverLetter: [_clean_letter_round1(), _clean_letter_round2()],
-    }, model="editor")
+    reqs = _sample_reqs().model_copy(
+        update={
+            "must_have_skills": ("Python",),
+            "nice_to_have_skills": (),
+            "screening_prompts": (),
+        }
+    )
+    generator = _ScriptedLLMClient(
+        {
+            JobRequirements: [reqs],
+            TailoredCVPlan: [_clean_plan_round1()],
+        }
+    )
+    editor = _ScriptedLLMClient(
+        {
+            TailoredCoverLetter: [_clean_letter_round1(), _clean_letter_round2()],
+        },
+        model="editor",
+    )
     first = _ScriptedLLMClient({DocumentReview: [_panel_grade(), _panel_grade()]}, model="first")
-    second = _ScriptedLLMClient({DocumentReview: [
-        _panel_grade(cover_letter_score=8.7, summary="Discuss a decision on the ship."),
-        _panel_grade(cv_score=9.2),
-    ]}, model="second")
+    second = _ScriptedLLMClient(
+        {
+            DocumentReview: [
+                _panel_grade(cover_letter_score=8.7, summary="Discuss a decision on the ship."),
+                _panel_grade(cv_score=9.2),
+            ]
+        },
+        model="second",
+    )
     dossier = _sample_dossier()
     packet = tailor_application_packet(
-        dossier, _sample_snapshot(), generator, output_root=tmp_path,
-        reviewers=(first, second), letter_client=editor, target_score=9.0, max_rounds=3,
+        dossier,
+        _sample_snapshot(),
+        generator,
+        output_root=tmp_path,
+        reviewers=(first, second),
+        letter_client=editor,
+        target_score=9.0,
+        max_rounds=3,
         case_response="A fixed share with a holdout.",
         review_notes="Private editorial advice.\n## CV\nKeep bullet B.\n## Cover letter\nRetain opening A.",
     )
@@ -620,7 +723,8 @@ def test_panel_revises_weaker_letter_blindly_and_keeps_individual_scores(tmp_pat
         assert "Retain opening A." in user and "Private editorial advice." in user
     assert "Discuss a decision on the ship." in editor.calls[-1][2]
     assert json.loads(packet.manifest_path.read_text())["writers"] == {
-        "cv": generator.model, "cover_letter": "editor",
+        "cv": generator.model,
+        "cover_letter": "editor",
     }
     report = json.loads(packet.critic_report_path.read_text())
     assert report["rounds"][0]["reviews"]["second"]["cover_letter_score"] == 8.7
@@ -634,9 +738,15 @@ def test_panel_rejects_writer_reviewing_own_work(tmp_path: Path, reviewer: str) 
     editor = _ScriptedLLMClient({}, model="editor")
     with pytest.raises(ValueError, match="independent"):
         tailor_application_packet(
-            _sample_dossier(), _sample_snapshot(), writer, output_root=tmp_path,
+            _sample_dossier(),
+            _sample_snapshot(),
+            writer,
+            output_root=tmp_path,
             letter_client=editor,
-            reviewers=(_ScriptedLLMClient({}, model=reviewer), _ScriptedLLMClient({}, model="other")),
+            reviewers=(
+                _ScriptedLLMClient({}, model=reviewer),
+                _ScriptedLLMClient({}, model="other"),
+            ),
         )
     assert not writer.calls and not editor.calls
 
@@ -652,6 +762,7 @@ def test_panel_never_averages_away_a_weak_or_missing_review() -> None:
         review_panel("cv", "letter", _sample_snapshot(), _sample_dossier(), [first, first])
     assert not first.calls
     from job_crawler.llm.client import LLMError
+
     broken = _FailingCriticClient()
     broken.model = "unavailable"
     with pytest.raises(LLMError):
@@ -671,7 +782,9 @@ def test_tailor_gan_retains_best_verified_round_when_max_rounds_reached(tmp_path
         bullet_edits=(),
         skill_groups=(
             RenderSkillGroup(category="Languages", items=("Python", "SQL")),
-            RenderSkillGroup(category="ML & Systems", items=("PyTorch", "PostgreSQL", "Docker", "GitHub Actions")),
+            RenderSkillGroup(
+                category="ML & Systems", items=("PyTorch", "PostgreSQL", "Docker", "GitHub Actions")
+            ),
         ),
     )
     # Round 2 hallucinates a metric (99%) so verifier MUST reject it
@@ -690,7 +803,11 @@ def test_tailor_gan_retains_best_verified_round_when_max_rounds_reached(tmp_path
         {
             JobRequirements: [_sample_reqs()],
             TailoredCVPlan: [valid_plan, hallucinated_plan, valid_plan],
-            TailoredCoverLetter: [_clean_letter_round1(), _clean_letter_round1(), _clean_letter_round2()],
+            TailoredCoverLetter: [
+                _clean_letter_round1(),
+                _clean_letter_round1(),
+                _clean_letter_round2(),
+            ],
         }
     )
     # Round 1 gets 7.9 (revise), Round 2 is NOT sent to critic because verifier failed, Round 3 gets 7.2 (revise)
@@ -759,7 +876,9 @@ def test_tailor_gan_no_critic_mode_skips_critic_and_finishes_in_one_round(tmp_pa
         bullet_edits=(),
         skill_groups=(
             RenderSkillGroup(category="Languages", items=("Python", "SQL")),
-            RenderSkillGroup(category="ML & Systems", items=("PyTorch", "PostgreSQL", "Docker", "GitHub Actions")),
+            RenderSkillGroup(
+                category="ML & Systems", items=("PyTorch", "PostgreSQL", "Docker", "GitHub Actions")
+            ),
         ),
     )
 
@@ -811,9 +930,7 @@ def test_tailor_gan_raises_without_writing_packet_or_updating_tracker_when_all_r
                 text="Built a PyTorch inference pipeline that cut p95 latency by 99% across 120 daily batch jobs.",
             ),
         ),
-        skill_groups=(
-            RenderSkillGroup(category="ML & Systems", items=("PyTorch", "Kubernetes")),
-        ),
+        skill_groups=(RenderSkillGroup(category="ML & Systems", items=("PyTorch", "Kubernetes")),),
     )
 
     gen_client = _ScriptedLLMClient(
@@ -945,7 +1062,9 @@ def test_verifier_allows_truthful_numeric_notation_equivalents() -> None:
 class _FailingCriticClient:
     """Fake critic client that always raises LLMError (e.g. HTTP 400 invalid CRITIC_MODEL)."""
 
-    def __init__(self, message: str = "LLM rejected the request for model 'bad/critic-model' (HTTP 400).") -> None:
+    def __init__(
+        self, message: str = "LLM rejected the request for model 'bad/critic-model' (HTTP 400)."
+    ) -> None:
         from job_crawler.llm.client import LLMError
 
         self._err = LLMError(message)
@@ -1043,10 +1162,12 @@ def test_cover_letter_generator_uses_evidence_and_removes_duplicate_signatures()
     reqs = _sample_reqs()
     match_report = match_dossier_to_requirements(dossier, reqs)
     letter = _clean_letter_round2()
-    signed = letter.model_copy(update={
-        "sign_off": "Best regards,\nAda Lovelace",
-        "paragraphs": (*letter.paragraphs, "Ada Lovelace"),
-    })
+    signed = letter.model_copy(
+        update={
+            "sign_off": "Best regards,\nAda Lovelace",
+            "paragraphs": (*letter.paragraphs, "Ada Lovelace"),
+        }
+    )
     llm = _ScriptedLLMClient({TailoredCoverLetter: [signed]})
 
     assert generate_cover_letter(dossier, snapshot, reqs, match_report, llm) == letter
@@ -1132,7 +1253,9 @@ def test_critic_receives_full_posting_and_source_evidence_without_a_passing_exam
     )
 
     dossier = _sample_dossier()
-    snapshot = snapshot.model_copy(update={"description": "a" * 2500 + "A dilemma at the very end."})
+    snapshot = snapshot.model_copy(
+        update={"description": "a" * 2500 + "A dilemma at the very end."}
+    )
     critique_application("CV text", "Letter text", snapshot, ("sample",), critic, dossier=dossier)
     assert len(critic.calls) == 1
     _, system, user = critic.calls[0]
@@ -1285,7 +1408,9 @@ def _pool_dossier() -> CandidateDossier:
     )
 
 
-def test_build_render_cv_data_preserves_all_experiences_and_bullets_even_when_llm_omits_ids() -> None:
+def test_build_render_cv_data_preserves_all_experiences_and_bullets_even_when_llm_omits_ids() -> (
+    None
+):
     from job_crawler.tailor.generators import build_render_cv_data
     from job_crawler.tailor.verifier import verify_tailored_content
 
@@ -1321,7 +1446,9 @@ def test_build_render_cv_data_preserves_all_experiences_and_bullets_even_when_ll
     assert cv_data.experiences[1].bullets[0].text == dossier.experiences[1].bullets[0].text
 
     # Also verify empty experience_ids still preserves 100% of experiences
-    empty_exp_cv = build_render_cv_data(dossier, incomplete_plan.model_copy(update={"experience_ids": ()}))
+    empty_exp_cv = build_render_cv_data(
+        dossier, incomplete_plan.model_copy(update={"experience_ids": ()})
+    )
     assert len(empty_exp_cv.experiences) == 2
     assert verify_tailored_content(dossier, incomplete_plan, cv_data).passed is True
 
@@ -1340,7 +1467,9 @@ def test_experience_order_requires_a_complete_permutation() -> None:
     assert [entry.organization for entry in cv.experiences] == expected[::-1]
     assert verify_tailored_content(dossier, plan, cv).passed
     for invalid in [("ntnu_ta",), ("ntnu_ta", "unknown"), ("ntnu_ta", "ntnu_ta")]:
-        fallback = build_render_cv_data(dossier, plan.model_copy(update={"experience_ids": invalid}))
+        fallback = build_render_cv_data(
+            dossier, plan.model_copy(update={"experience_ids": invalid})
+        )
         assert [entry.organization for entry in fallback.experiences] == expected
 
 
@@ -1386,7 +1515,10 @@ def test_project_pool_ranking_slot_enforcement_and_prompt_contract() -> None:
     dossier_payload = json.loads(user_prompt[start:end])
     assert dossier_payload["required_experience_ids"] == ["nordic_ai", "ntnu_ta"]
     assert dossier_payload["target_project_slots"] == 2
-    assert [p["id"] for p in dossier_payload["projects"][:2]] == ["proj_ml_serve", "proj_dist_train"]
+    assert [p["id"] for p in dossier_payload["projects"][:2]] == [
+        "proj_ml_serve",
+        "proj_dist_train",
+    ]
     assert dossier_payload["projects"][0]["jd_relevance_score"] == ranked[0].score
 
     # Slot enforcement: shortfall filled from fallback_project_ids; overflow capped to project_slots=2
@@ -1397,13 +1529,17 @@ def test_project_pool_ranking_slot_enforcement_and_prompt_contract() -> None:
     assert [b.id for b in filled_cv.projects[1].bullets] == ["fb_b1"]
 
     overflow_plan = scripted_plan.model_copy(
-        update={"project_ids": ("proj_ml_serve", "proj_dist_train", "proj_sql_etl", "proj_web_dash")}
+        update={
+            "project_ids": ("proj_ml_serve", "proj_dist_train", "proj_sql_etl", "proj_web_dash")
+        }
     )
     capped_cv = build_render_cv_data(dossier, overflow_plan, fallback_project_ids=ranked_ids)
     assert [p.name for p in capped_cv.projects] == ["TorchServeLite", "ForecastBench"]
 
 
-def test_tailor_gan_swaps_pool_projects_preserves_all_experiences_and_improves_ats(tmp_path: Path) -> None:
+def test_tailor_gan_swaps_pool_projects_preserves_all_experiences_and_improves_ats(
+    tmp_path: Path,
+) -> None:
     dossier = _pool_dossier()
     snapshot = _sample_snapshot()
 
@@ -1422,7 +1558,9 @@ def test_tailor_gan_swaps_pool_projects_preserves_all_experiences_and_improves_a
         ),
         skill_groups=(
             RenderSkillGroup(category="Languages", items=("Python", "SQL")),
-            RenderSkillGroup(category="ML & Systems", items=("PyTorch", "PostgreSQL", "Docker", "GitHub Actions")),
+            RenderSkillGroup(
+                category="ML & Systems", items=("PyTorch", "PostgreSQL", "Docker", "GitHub Actions")
+            ),
         ),
     )
     pool_letter = TailoredCoverLetter(
@@ -1531,7 +1669,10 @@ def test_build_render_cv_data_avoids_duplicate_edu_prefixes_and_cleanly_joins_ad
         "Thesis: Bayesian Regime Switching",
         "Supervisors: Prof. Bob Jones",
     )
-    assert cv_data.additional == "Board member, Nordic Student Quant Society (2022–2024). Member of ACM."
+    assert (
+        cv_data.additional
+        == "Board member, Nordic Student Quant Society (2022–2024). Member of ACM."
+    )
     assert ".;" not in cv_data.additional
 
     # Fragment items join cleanly with "; "; mixed terminal punctuation joins with " " or "; " appropriately.
@@ -1543,13 +1684,14 @@ def test_build_render_cv_data_avoids_duplicate_edu_prefixes_and_cleanly_joins_ad
     )
 
     mixed_dossier = base.model_copy(
-        update={"additional": ("Hackathon winner!", "Norwegian (native)", "References available on request.")}
+        update={
+            "additional": (
+                "Hackathon winner!",
+                "Norwegian (native)",
+                "References available on request.",
+            )
+        }
     )
     assert build_render_cv_data(mixed_dossier, _clean_plan_round1()).additional == (
         "Hackathon winner! Norwegian (native); References available on request."
     )
-
-
-
-
-

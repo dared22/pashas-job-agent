@@ -42,21 +42,33 @@ def build_panel_client(secrets: SecretsConfig, model: str) -> OpenAICompatClient
     return OpenAICompatClient(
         api_key=secrets.effective_llm_api_key(),
         base_url=secrets.effective_llm_base_url() or DEFAULT_OPENAI_BASE_URL,
-        model=model, timeout=145, max_retries=1, max_completion_tokens=4300,
+        model=model,
+        timeout=145,
+        max_retries=1,
+        max_completion_tokens=4300,
         reasoning_effort="low" if secrets.uses_openrouter else None,
     )
 
 
 def build_critic_client(
-    secrets: SecretsConfig, *, timeout: float = 60.0, max_retries: int = 3,
-    backoff_base: float = 0.5, backoff_cap: float = 8.0, temperature: float | None = None,
+    secrets: SecretsConfig,
+    *,
+    timeout: float = 60.0,
+    max_retries: int = 3,
+    backoff_base: float = 0.5,
+    backoff_cap: float = 8.0,
+    temperature: float | None = None,
 ) -> OpenAICompatClient:
     """Build an OpenAICompatClient configured from ``secrets.effective_critic_*()``."""
     return OpenAICompatClient(
         api_key=secrets.effective_critic_api_key(),
         base_url=secrets.effective_critic_base_url() or DEFAULT_OPENAI_BASE_URL,
-        model=secrets.effective_critic_model(), timeout=timeout, max_retries=max_retries,
-        backoff_base=backoff_base, backoff_cap=backoff_cap, temperature=temperature,
+        model=secrets.effective_critic_model(),
+        timeout=timeout,
+        max_retries=max_retries,
+        backoff_base=backoff_base,
+        backoff_cap=backoff_cap,
+        temperature=temperature,
     )
 
 
@@ -65,25 +77,42 @@ def _enforce_pass_thresholds(critique: AdversarialCritique) -> AdversarialCritiq
         critique.overall_score >= MIN_OVERALL_PASS_SCORE
         and critique.human_authenticity >= MIN_HUMAN_AUTHENTICITY_PASS_SCORE
         and critique.claim_plausibility >= MIN_CLAIM_PLAUSIBILITY_PASS_SCORE
-        and min(critique.voice_match, critique.keyword_naturalness, critique.specificity) >= MIN_AXIS_SCORE
-        and (not isinstance(critique, DocumentReview) or min(critique.cv_score, critique.cover_letter_score) >= MIN_AXIS_SCORE)
+        and min(critique.voice_match, critique.keyword_naturalness, critique.specificity)
+        >= MIN_AXIS_SCORE
+        and (
+            not isinstance(critique, DocumentReview)
+            or min(critique.cv_score, critique.cover_letter_score) >= MIN_AXIS_SCORE
+        )
         and not critique.flagged_spans
     )
     verdict = "pass" if (critique.verdict == "pass" and meets) else "revise"
-    return critique if verdict == critique.verdict else critique.model_copy(update={"verdict": verdict})
+    return (
+        critique
+        if verdict == critique.verdict
+        else critique.model_copy(update={"verdict": verdict})
+    )
 
 
 def critique_application(
-    cv_pdf_text: str, cover_letter_pdf_text: str, snapshot: PostingSnapshot,
-    voice_samples: Sequence[str], critic_client: LLMClient, *,
-    dossier: CandidateDossier | None = None, case_response: str = "", separate_scores: bool = False,
+    cv_pdf_text: str,
+    cover_letter_pdf_text: str,
+    snapshot: PostingSnapshot,
+    voice_samples: Sequence[str],
+    critic_client: LLMClient,
+    *,
+    dossier: CandidateDossier | None = None,
+    case_response: str = "",
+    separate_scores: bool = False,
 ) -> AdversarialCritique:
     """Review both PDFs against the posting and, when available, the candidate's source facts."""
     payload: dict[str, object] = {
-        "target_role": snapshot.title, "target_company": snapshot.company,
-        "target_description_excerpt": snapshot.description, "target_requirements_excerpt": snapshot.requirements,
+        "target_role": snapshot.title,
+        "target_company": snapshot.company,
+        "target_description_excerpt": snapshot.description,
+        "target_requirements_excerpt": snapshot.requirements,
         "candidate_voice_samples": list(voice_samples),
-        "cv_pdf_text": cv_pdf_text, "cover_letter_pdf_text": cover_letter_pdf_text,
+        "cv_pdf_text": cv_pdf_text,
+        "cover_letter_pdf_text": cover_letter_pdf_text,
     }
     if dossier is not None:
         payload["candidate_evidence"] = _dossier_evidence(dossier)
@@ -99,14 +128,21 @@ def critique_application(
 
 
 def review_panel(
-    cv_text: str, letter_text: str, snapshot: PostingSnapshot, dossier: CandidateDossier,
-    reviewers: Sequence[LLMClient], *, case_response: str = "",
+    cv_text: str,
+    letter_text: str,
+    snapshot: PostingSnapshot,
+    dossier: CandidateDossier,
+    reviewers: Sequence[LLMClient],
+    *,
+    case_response: str = "",
 ) -> dict[str, DocumentReview]:
     """Run an independent multi-model review panel on PII-redacted rendered documents."""
     if len(reviewers) < 2 or len({c.model for c in reviewers}) != len(reviewers):
         raise ValueError("Supply at least two distinct review models.")
     ident = dossier.identity
-    pii = tuple(v for v in (ident.email, ident.phone, ident.linkedin, ident.github, ident.name) if v)
+    pii = tuple(
+        v for v in (ident.email, ident.phone, ident.linkedin, ident.github, ident.name) if v
+    )
 
     def _redact(text: str) -> str:
         for val in pii:
@@ -117,7 +153,16 @@ def review_panel(
     samples = tuple(_redact(s) for s in dossier.style.voice_samples)
 
     def _review(client: LLMClient) -> DocumentReview:
-        res = critique_application(r_cv, r_letter, snapshot, samples, client, dossier=dossier, case_response=case_response, separate_scores=True)
+        res = critique_application(
+            r_cv,
+            r_letter,
+            snapshot,
+            samples,
+            client,
+            dossier=dossier,
+            case_response=case_response,
+            separate_scores=True,
+        )
         if not isinstance(res, DocumentReview):
             raise TypeError("Panel reviewers must grade both documents.")
         return res
@@ -126,16 +171,30 @@ def review_panel(
         return dict(zip((c.model for c in reviewers), pool.map(_review, reviewers), strict=True))
 
 
-def panel_verdict(reviews: dict[str, DocumentReview], target: float = MIN_AXIS_SCORE) -> AdversarialCritique:
+def panel_verdict(
+    reviews: dict[str, DocumentReview], target: float = MIN_AXIS_SCORE
+) -> AdversarialCritique:
     """Use the weaker review on every axis; never average away a material objection."""
     if len(reviews) < 2 or not MIN_AXIS_SCORE <= target <= 10:
         raise ValueError("A complete review panel and a target between 8.5 and 10 are required.")
-    axes = ("human_authenticity", "voice_match", "keyword_naturalness", "claim_plausibility", "specificity")
+    axes = (
+        "human_authenticity",
+        "voice_match",
+        "keyword_naturalness",
+        "claim_plausibility",
+        "specificity",
+    )
     scores = {axis: min(getattr(r, axis) for r in reviews.values()) for axis in axes}
     overall = min(min(r.overall_score, r.cv_score, r.cover_letter_score) for r in reviews.values())
-    passed = min(overall, *scores.values()) >= target and all(r.verdict == "pass" for r in reviews.values())
-    return _enforce_pass_thresholds(AdversarialCritique(
-        **scores, overall_score=overall, verdict="pass" if passed else "revise",
-        summary="\n".join(r.summary for r in reviews.values()),
-        flagged_spans=tuple(span for r in reviews.values() for span in r.flagged_spans),
-    ))
+    passed = min(overall, *scores.values()) >= target and all(
+        r.verdict == "pass" for r in reviews.values()
+    )
+    return _enforce_pass_thresholds(
+        AdversarialCritique(
+            **scores,
+            overall_score=overall,
+            verdict="pass" if passed else "revise",
+            summary="\n".join(r.summary for r in reviews.values()),
+            flagged_spans=tuple(span for r in reviews.values() for span in r.flagged_spans),
+        )
+    )

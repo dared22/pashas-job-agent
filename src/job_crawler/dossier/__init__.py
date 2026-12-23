@@ -15,7 +15,13 @@ from job_crawler.dossier.store import (
 )
 
 __all__ = [
-    "DOSSIER_BOOTSTRAP_SYSTEM_PROMPT", "DossierError", "DossierValidationResult",
-    "MAX_VOICE_SAMPLES", "bootstrap_dossier_from_cv", "build_dossier_bootstrap_user_prompt",
-    "load_dossier", "save_dossier", "validate_dossier",
+    "DOSSIER_BOOTSTRAP_SYSTEM_PROMPT",
+    "DossierError",
+    "DossierValidationResult",
+    "MAX_VOICE_SAMPLES",
+    "bootstrap_dossier_from_cv",
+    "build_dossier_bootstrap_user_prompt",
+    "load_dossier",
+    "save_dossier",
+    "validate_dossier",
 ]

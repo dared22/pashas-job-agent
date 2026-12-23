@@ -34,23 +34,33 @@ def _extract_pdf(path: Path) -> tuple[str, int]:
     try:
         with _suppress_pypdf_logs(), path.open("rb") as fh:
             if not fh.read(1024).startswith(b"%PDF-"):
-                raise CVExtractionError(f"Failed to parse PDF CV '{path.name}': file is malformed or unreadable.")
+                raise CVExtractionError(
+                    f"Failed to parse PDF CV '{path.name}': file is malformed or unreadable."
+                )
             fh.seek(0)
             reader = PdfReader(fh)
             if reader.is_encrypted:
                 try:
                     ok = reader.decrypt("")
                 except Exception:
-                    raise CVExtractionError(f"CV PDF '{path.name}' is encrypted and cannot be read.") from None
+                    raise CVExtractionError(
+                        f"CV PDF '{path.name}' is encrypted and cannot be read."
+                    ) from None
                 if not ok:
-                    raise CVExtractionError(f"CV PDF '{path.name}' is password-protected and cannot be read.")
-            return "\n\n".join(t for p in reader.pages if (t := p.extract_text() or "").strip()), len(reader.pages)
+                    raise CVExtractionError(
+                        f"CV PDF '{path.name}' is password-protected and cannot be read."
+                    )
+            return "\n\n".join(
+                t for p in reader.pages if (t := p.extract_text() or "").strip()
+            ), len(reader.pages)
     except CVExtractionError:
         raise
     except OSError:
         raise CVExtractionError(f"Could not read PDF CV '{path.name}'.") from None
     except (PyPdfError, ValueError, KeyError, IndexError, TypeError, NotImplementedError):
-        raise CVExtractionError(f"Failed to parse PDF CV '{path.name}': file is malformed or unreadable.") from None
+        raise CVExtractionError(
+            f"Failed to parse PDF CV '{path.name}': file is malformed or unreadable."
+        ) from None
 
 
 def extract_cv(path: Path | str, *, max_bytes: int = DEFAULT_MAX_CV_BYTES) -> ExtractedCV:
@@ -64,7 +74,9 @@ def extract_cv(path: Path | str, *, max_bytes: int = DEFAULT_MAX_CV_BYTES) -> Ex
         if not cv_path.is_file():
             raise CVExtractionError(f"CV path is not a regular file: {cv_path}")
         if (ext := cv_path.suffix.lower()) not in SUPPORTED_CV_EXTENSIONS:
-            raise CVExtractionError(f"Unsupported CV file extension '{ext or '(none)'}' for '{cv_path.name}'. Supported formats: {', '.join(sorted(SUPPORTED_CV_EXTENSIONS))}.")
+            raise CVExtractionError(
+                f"Unsupported CV file extension '{ext or '(none)'}' for '{cv_path.name}'. Supported formats: {', '.join(sorted(SUPPORTED_CV_EXTENSIONS))}."
+            )
         size = cv_path.stat().st_size
     except CVExtractionError:
         raise
@@ -74,7 +86,9 @@ def extract_cv(path: Path | str, *, max_bytes: int = DEFAULT_MAX_CV_BYTES) -> Ex
     if size == 0:
         raise CVExtractionError(f"CV file '{cv_path.name}' is empty.")
     if size > max_bytes:
-        raise CVExtractionError(f"CV file '{cv_path.name}' is too large ({size:,} bytes; limit {max_bytes:,} bytes).")
+        raise CVExtractionError(
+            f"CV file '{cv_path.name}' is too large ({size:,} bytes; limit {max_bytes:,} bytes)."
+        )
 
     page_count: int | None = None
     if ext == ".pdf":
@@ -88,9 +102,15 @@ def extract_cv(path: Path | str, *, max_bytes: int = DEFAULT_MAX_CV_BYTES) -> Ex
             raise CVExtractionError(f"Could not read CV file '{cv_path.name}': {exc}") from exc
 
     norm = raw.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
-    cleaned = _EXCESS_BLANKS_RE.sub("\n\n", "\n".join(ln.rstrip() for ln in norm.split("\n")).strip())
+    cleaned = _EXCESS_BLANKS_RE.sub(
+        "\n\n", "\n".join(ln.rstrip() for ln in norm.split("\n")).strip()
+    )
     if not cleaned:
-        hint = " If this PDF is a scanned image without selectable text, export it as .txt or .md first." if ext == ".pdf" else ""
+        hint = (
+            " If this PDF is a scanned image without selectable text, export it as .txt or .md first."
+            if ext == ".pdf"
+            else ""
+        )
         raise CVExtractionError(f"No readable text could be extracted from '{cv_path.name}'.{hint}")
     return ExtractedCV(cv_path, cv_path.name, ext, cleaned, len(cleaned), page_count)
 

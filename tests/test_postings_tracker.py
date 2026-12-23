@@ -97,9 +97,17 @@ def test_models_are_frozen_and_validate_fields() -> None:
 
     # Reject path-traversal job_id and non-finite / bool numeric fields
     with pytest.raises(ValidationError):
-        PostingSnapshot(job_id="../escape", url="https://example.com/1", title="Eng", saved_at=NOW.isoformat())
+        PostingSnapshot(
+            job_id="../escape", url="https://example.com/1", title="Eng", saved_at=NOW.isoformat()
+        )
     with pytest.raises(ValidationError):
-        PostingSnapshot(job_id="abc123", url="https://example.com/1", title="Eng", score=True, saved_at=NOW.isoformat())
+        PostingSnapshot(
+            job_id="abc123",
+            url="https://example.com/1",
+            title="Eng",
+            score=True,
+            saved_at=NOW.isoformat(),
+        )
     with pytest.raises(ValidationError):
         ApplicationRecord(
             job_id="abc123",
@@ -158,7 +166,11 @@ def test_job_id_for_url_is_deterministic_across_canonical_variants() -> None:
         ("https://www.bindeleddet.no/jobs/789", None, "bindeleddet"),
         ("https://careers.acme.ai/roles/ml-engineer", None, "custom"),
         # Prefer apply_url when it points to a recognized ATS
-        ("https://www.finn.no/job/ad/123456", "https://boards.greenhouse.io/acme/jobs/1", "greenhouse"),
+        (
+            "https://www.finn.no/job/ad/123456",
+            "https://boards.greenhouse.io/acme/jobs/1",
+            "greenhouse",
+        ),
         # Fall back to primary url when apply_url is custom
         ("https://www.finn.no/job/ad/123456", "https://careers.acme.ai/apply/1", "finn"),
         # Strict hostname matching — reject lookalikes, path substrings, and non-HTTP schemes
@@ -200,7 +212,13 @@ def test_snapshot_roundtrip_and_lookup(tmp_path: Path) -> None:
     assert loaded == snap
 
     # Look up by primary URL variant and by alternate URL
-    assert load_posting_by_url("http://boards.greenhouse.io/nordicai/jobs/4242?gh_jid=4242&utm_campaign=test", postings_dir) == snap
+    assert (
+        load_posting_by_url(
+            "http://boards.greenhouse.io/nordicai/jobs/4242?gh_jid=4242&utm_campaign=test",
+            postings_dir,
+        )
+        == snap
+    )
     assert load_posting_by_url("https://finn.no/job/ad/987654", postings_dir) == snap
     assert load_posting_by_url("https://example.com/unknown", postings_dir) is None
     assert load_posting_by_url("not-a-url", postings_dir) is None
@@ -237,7 +255,9 @@ def test_list_posting_snapshots_orders_newest_first_and_skips_corrupt(tmp_path: 
         now=NOW - timedelta(hours=2),
     )
     snap_new = snapshot_from_candidate(
-        _sample_candidate(url="https://jobs.ashbyhq.com/acme/2", alternate_urls=(), title="Role New"),
+        _sample_candidate(
+            url="https://jobs.ashbyhq.com/acme/2", alternate_urls=(), title="Role New"
+        ),
         now=NOW,
     )
     save_posting_snapshot(snap_old, postings_dir)
@@ -288,7 +308,12 @@ def test_snapshot_resolves_apply_url_and_ats_from_alternate_urls(tmp_path: Path)
     # Explicit apply_url preserves fragments, ports, and routing query parameters verbatim
     routed_apply = "http://careers.nordicai.no:8080/apply?ref=grad#step-1"
     snap_routed = snapshot_from_candidate(
-        {**_sample_candidate(url="https://careers.nordicai.no/jobs/1", alternate_urls=()).model_dump(), "apply_url": routed_apply},
+        {
+            **_sample_candidate(
+                url="https://careers.nordicai.no/jobs/1", alternate_urls=()
+            ).model_dump(),
+            "apply_url": routed_apply,
+        },
         now=NOW,
     )
     assert snap_routed.apply_url == routed_apply
@@ -319,7 +344,9 @@ def test_snapshot_resolves_apply_url_and_ats_from_alternate_urls(tmp_path: Path)
 
 def test_two_run_alias_promotion_reuses_job_id_and_updates_both_urls(tmp_path: Path) -> None:
     profile = legacy_default_profile().model_copy(update={"coverage": CoverageConfig(mode="warn")})
-    sources = [SourceAttempt(id="linkedin_no", country="NO", status="ok", fetched_count=1, new_count=1)]
+    sources = [
+        SourceAttempt(id="linkedin_no", country="NO", status="ok", fetched_count=1, new_count=1)
+    ]
     postings_dir = tmp_path / "postings"
     store = ApplicationStore(tmp_path / "applications.json")
     ledger: dict = {"version": 2, "jobs": {}}
@@ -412,7 +439,9 @@ def test_linkedin_only_refresh_preserves_cached_greenhouse_apply_target(tmp_path
     # Later refresh supplies only LinkedIn URL without alternate_urls / apply_url
     t2 = NOW + timedelta(hours=6)
     refresh = snapshot_from_candidate(
-        _sample_candidate(url=linkedin_url, alternate_urls=(), description="Refreshed LinkedIn summary."),
+        _sample_candidate(
+            url=linkedin_url, alternate_urls=(), description="Refreshed LinkedIn summary."
+        ),
         now=t2,
     )
     save_posting_snapshot(refresh, postings_dir)
@@ -464,12 +493,19 @@ def test_linkedin_only_refresh_preserves_cached_greenhouse_apply_target(tmp_path
     custom_form = "https://careers.nordicai.no/apply/custom-form"
     t5 = NOW + timedelta(hours=24)
     custom_explicit = snapshot_from_candidate(
-        {**_sample_candidate(url=linkedin_url, alternate_urls=()).model_dump(), "apply_url": custom_form},
+        {
+            **_sample_candidate(url=linkedin_url, alternate_urls=()).model_dump(),
+            "apply_url": custom_form,
+        },
         now=t5,
     )
     save_posting_snapshot(custom_explicit, postings_dir)
     after_custom = load_posting_by_url(linkedin_url, postings_dir)
-    assert after_custom is not None and after_custom.ats_platform == "custom" and after_custom.apply_url_explicit is True
+    assert (
+        after_custom is not None
+        and after_custom.ats_platform == "custom"
+        and after_custom.apply_url_explicit is True
+    )
     assert store.upsert_from_snapshot(after_custom, now=t5).ats_platform == "custom"
 
     # Moving between two direct ATS boards (old Greenhouse sorts before new Lever) picks the fresher Lever target
@@ -482,7 +518,10 @@ def test_linkedin_only_refresh_preserves_cached_greenhouse_apply_target(tmp_path
         p_move,
     )
     save_posting_snapshot(
-        snapshot_from_candidate(_sample_candidate(url=li_move, alternate_urls=(lever_new,)), now=NOW + timedelta(hours=2)),
+        snapshot_from_candidate(
+            _sample_candidate(url=li_move, alternate_urls=(lever_new,)),
+            now=NOW + timedelta(hours=2),
+        ),
         p_move,
     )
     moved = load_posting_by_url(li_move, p_move)
@@ -503,7 +542,10 @@ def test_linkedin_only_refresh_preserves_cached_greenhouse_apply_target(tmp_path
     # LinkedIn-only targetless normal refresh after Greenhouse -> Lever move preserves Lever (never resurrects GH)
     # and does NOT advance target observation timestamp
     save_posting_snapshot(
-        snapshot_from_candidate(_sample_candidate(url=li_move, alternate_urls=(), description="Targetless refresh"), now=NOW + timedelta(hours=4)),
+        snapshot_from_candidate(
+            _sample_candidate(url=li_move, alternate_urls=(), description="Targetless refresh"),
+            now=NOW + timedelta(hours=4),
+        ),
         p_move,
     )
     after_targetless = load_posting_by_url(li_move, p_move)
@@ -513,7 +555,10 @@ def test_linkedin_only_refresh_preserves_cached_greenhouse_apply_target(tmp_path
 
     # Reconfirming Lever at T5 via reconciliation advances target timestamp; a delayed T3 normal save with GH cannot overwrite it
     reconcile_or_backfill_snapshot(
-        snapshot_from_candidate(_sample_candidate(url=li_move, alternate_urls=(lever_new,)), now=NOW + timedelta(hours=5)),
+        snapshot_from_candidate(
+            _sample_candidate(url=li_move, alternate_urls=(lever_new,)),
+            now=NOW + timedelta(hours=5),
+        ),
         p_move,
     )
     save_posting_snapshot(
@@ -529,14 +574,18 @@ def test_linkedin_only_refresh_preserves_cached_greenhouse_apply_target(tmp_path
     assert after_delayed_normal.ats_platform == "lever"
 
 
-def test_refresh_before_link_preserves_first_cache_id_and_out_of_order_write_keeps_newest(tmp_path: Path) -> None:
+def test_refresh_before_link_preserves_first_cache_id_and_out_of_order_write_keeps_newest(
+    tmp_path: Path,
+) -> None:
     postings_dir = tmp_path / "postings"
     url_a = "https://linkedin.com/jobs/view/7001"
     url_b = "https://boards.greenhouse.io/nordicai/jobs/7002"
     url_c = "https://finn.no/job/ad/7003"
 
     # Cache A at T0, cache B at T1, refresh A at T2 -> A still has earliest first_saved_at (T0 < T1)
-    snap_a_t0 = snapshot_from_candidate(_sample_candidate(url=url_a, alternate_urls=(), description="A v1"), now=NOW)
+    snap_a_t0 = snapshot_from_candidate(
+        _sample_candidate(url=url_a, alternate_urls=(), description="A v1"), now=NOW
+    )
     snap_b_t1 = snapshot_from_candidate(
         _sample_candidate(url=url_b, alternate_urls=(), description="B v1"),
         now=NOW + timedelta(minutes=10),
@@ -551,7 +600,12 @@ def test_refresh_before_link_preserves_first_cache_id_and_out_of_order_write_kee
 
     # Link A and B at T3 -> A must remain surviving job_id despite newer saved_at on A
     snap_link_t3 = snapshot_from_candidate(
-        _sample_candidate(url=url_b, alternate_urls=(url_a,), description="Linked newest JD", deadline="2026-12-01"),
+        _sample_candidate(
+            url=url_b,
+            alternate_urls=(url_a,),
+            description="Linked newest JD",
+            deadline="2026-12-01",
+        ),
         now=NOW + timedelta(minutes=30),
     )
     save_posting_snapshot(snap_link_t3, postings_dir)
@@ -562,7 +616,12 @@ def test_refresh_before_link_preserves_first_cache_id_and_out_of_order_write_kee
 
     # Delayed out-of-order older write (T2+5m < T3) with a new alias C must keep T3 payload while merging C
     delayed_older = snapshot_from_candidate(
-        _sample_candidate(url=url_a, alternate_urls=(url_c,), description="Stale delayed JD", deadline="2026-11-01"),
+        _sample_candidate(
+            url=url_a,
+            alternate_urls=(url_c,),
+            description="Stale delayed JD",
+            deadline="2026-11-01",
+        ),
         now=NOW + timedelta(minutes=25),
     )
     save_posting_snapshot(delayed_older, postings_dir)
@@ -584,7 +643,12 @@ def test_refresh_before_link_preserves_first_cache_id_and_out_of_order_write_kee
     )
     save_posting_snapshot(newer_inferred, postings_dir2)
     older_explicit = snapshot_from_candidate(
-        {**_sample_candidate(url=li_url, alternate_urls=(), description="Older explicit Lever").model_dump(), "apply_url": lever_url},
+        {
+            **_sample_candidate(
+                url=li_url, alternate_urls=(), description="Older explicit Lever"
+            ).model_dump(),
+            "apply_url": lever_url,
+        },
         now=NOW + timedelta(hours=1),
     )
     save_posting_snapshot(older_explicit, postings_dir2)
@@ -599,13 +663,17 @@ def test_refresh_before_link_preserves_first_cache_id_and_out_of_order_write_kee
     li_fill = "https://linkedin.com/jobs/view/7151"
     lever_fill = "https://jobs.lever.co/nordicai/7152"
     newer_no_apply = snapshot_from_candidate(
-        _sample_candidate(url=li_fill, alternate_urls=(), description="Newer LinkedIn JD without apply"),
+        _sample_candidate(
+            url=li_fill, alternate_urls=(), description="Newer LinkedIn JD without apply"
+        ),
         now=NOW + timedelta(hours=3),
     )
     save_posting_snapshot(newer_no_apply, postings_dir_fill)
     older_with_explicit = snapshot_from_candidate(
         {
-            **_sample_candidate(url=li_fill, alternate_urls=(), description="Older JD").model_dump(),
+            **_sample_candidate(
+                url=li_fill, alternate_urls=(), description="Older JD"
+            ).model_dump(),
             "apply_url": lever_fill,
         },
         now=NOW + timedelta(hours=1),
@@ -623,8 +691,12 @@ def test_refresh_before_link_preserves_first_cache_id_and_out_of_order_write_kee
     postings_dir3 = tmp_path / "postings_insert_order"
     u1 = "https://linkedin.com/jobs/view/7201"
     u2 = "https://boards.greenhouse.io/nordicai/jobs/7202"
-    s1 = snapshot_from_candidate(_sample_candidate(url=u1, alternate_urls=()), now=NOW + timedelta(hours=2))
-    s2 = snapshot_from_candidate(_sample_candidate(url=u2, alternate_urls=()), now=NOW + timedelta(hours=3))
+    s1 = snapshot_from_candidate(
+        _sample_candidate(url=u1, alternate_urls=()), now=NOW + timedelta(hours=2)
+    )
+    s2 = snapshot_from_candidate(
+        _sample_candidate(url=u2, alternate_urls=()), now=NOW + timedelta(hours=3)
+    )
     save_posting_snapshot(s1, postings_dir3)
     save_posting_snapshot(s2, postings_dir3)
     # Delayed refresh of B with saved_at BEFORE A's saved_at
@@ -649,7 +721,9 @@ def test_loaded_inferred_apply_url_does_not_promote_to_explicit_on_resave(tmp_pa
     gh_url = "https://boards.greenhouse.io/nordicai/jobs/7303"
 
     # Save LinkedIn + FINN (inferred apply_url) into cache_a, then reload by ID and by URL
-    inferred_finn = snapshot_from_candidate(_sample_candidate(url=li_url, alternate_urls=(finn_url,)), now=NOW)
+    inferred_finn = snapshot_from_candidate(
+        _sample_candidate(url=li_url, alternate_urls=(finn_url,)), now=NOW
+    )
     save_posting_snapshot(inferred_finn, cache_a)
     loaded_by_id = load_posting_snapshot(inferred_finn.job_id, cache_a)
     loaded_by_url = load_posting_by_url(li_url, cache_a)
@@ -657,7 +731,9 @@ def test_loaded_inferred_apply_url_does_not_promote_to_explicit_on_resave(tmp_pa
     assert loaded_by_id.apply_url == finn_url
 
     # Seed cache_b with Greenhouse target, then resave the loaded inferred FINN snapshot (newer timestamp)
-    gh_snap = snapshot_from_candidate(_sample_candidate(url=li_url, alternate_urls=(gh_url,)), now=NOW)
+    gh_snap = snapshot_from_candidate(
+        _sample_candidate(url=li_url, alternate_urls=(gh_url,)), now=NOW
+    )
     save_posting_snapshot(gh_snap, cache_b)
     save_posting_snapshot(
         loaded_by_id.model_copy(update={"saved_at": (NOW + timedelta(minutes=10)).isoformat()}),
@@ -680,7 +756,9 @@ def test_loaded_inferred_apply_url_does_not_promote_to_explicit_on_resave(tmp_pa
     assert after_url_resave.ats_platform == "greenhouse"
 
 
-def test_linking_two_independently_cached_urls_keeps_ids_resolvable_and_reconciles_store(tmp_path: Path) -> None:
+def test_linking_two_independently_cached_urls_keeps_ids_resolvable_and_reconciles_store(
+    tmp_path: Path,
+) -> None:
     postings_dir = tmp_path / "postings"
     store = ApplicationStore(tmp_path / "applications.json")
     url_a = "https://linkedin.com/jobs/view/111222"
@@ -706,7 +784,9 @@ def test_linking_two_independently_cached_urls_keeps_ids_resolvable_and_reconcil
         ats_score_after=89.0,
         now=NOW + timedelta(minutes=7),
     )
-    store.transition(rec_b.job_id, "submitted", note="Submitted on Greenhouse", now=NOW + timedelta(minutes=8))
+    store.transition(
+        rec_b.job_id, "submitted", note="Submitted on Greenhouse", now=NOW + timedelta(minutes=8)
+    )
 
     # Later crawl links url_b and url_a as aliases
     t_link = NOW + timedelta(hours=1)
@@ -744,11 +824,15 @@ def test_linking_two_independently_cached_urls_keeps_ids_resolvable_and_reconcil
     assert store.get_by_url(url_a) == reconciled
     assert store.get_by_url(url_b) == reconciled
 
-    noted_via_retired = store.add_note(rec_a.job_id, "Follow-up via retired ID", now=t_link + timedelta(minutes=1))
+    noted_via_retired = store.add_note(
+        rec_a.job_id, "Follow-up via retired ID", now=t_link + timedelta(minutes=1)
+    )
     assert noted_via_retired.job_id == reconciled.job_id
     assert "Follow-up via retired ID" in noted_via_retired.notes
 
-    scored_via_retired = store.record_packet(rec_a.job_id, critic_score=4.7, now=t_link + timedelta(minutes=2))
+    scored_via_retired = store.record_packet(
+        rec_a.job_id, critic_score=4.7, now=t_link + timedelta(minutes=2)
+    )
     assert scored_via_retired.critic_score == 4.7
 
     interviewed_via_retired = store.transition(
@@ -761,7 +845,9 @@ def test_linking_two_independently_cached_urls_keeps_ids_resolvable_and_reconcil
     assert len(store.list_records()) == 1
 
 
-def test_reconciliation_handles_conflicting_lifecycle_atomic_packets_and_repeated_notes(tmp_path: Path) -> None:
+def test_reconciliation_handles_conflicting_lifecycle_atomic_packets_and_repeated_notes(
+    tmp_path: Path,
+) -> None:
     store = ApplicationStore(tmp_path / "applications.json")
     url_a = "https://linkedin.com/jobs/view/601"
     url_b = "https://boards.greenhouse.io/nordicai/jobs/602"
@@ -780,7 +866,9 @@ def test_reconciliation_handles_conflicting_lifecycle_atomic_packets_and_repeate
         critic_score=3.5,
         now=NOW + timedelta(minutes=1),
     )
-    store.transition(rec_a.job_id, "withdrawn", note="Duplicate listing", now=NOW + timedelta(minutes=2))
+    store.transition(
+        rec_a.job_id, "withdrawn", note="Duplicate listing", now=NOW + timedelta(minutes=2)
+    )
 
     # Record B: submitted -> interviewing, with its own distinct packet (cv + cover letter + higher scores)
     rec_b = store.upsert_from_snapshot(snap_b, now=NOW + timedelta(minutes=3))
@@ -800,7 +888,9 @@ def test_reconciliation_handles_conflicting_lifecycle_atomic_packets_and_repeate
 
     # Reconcile A and B -> interviewing (with submission evidence) beats unsubmitted withdrawn,
     # and packet fields come atomically from B (never mixed with A)
-    linked = snapshot_from_candidate(_sample_candidate(url=url_b, alternate_urls=(url_a,)), now=NOW + timedelta(hours=1))
+    linked = snapshot_from_candidate(
+        _sample_candidate(url=url_b, alternate_urls=(url_a,)), now=NOW + timedelta(hours=1)
+    )
     merged = store.upsert_from_snapshot(linked, now=NOW + timedelta(hours=1))
     assert merged.status == "interviewing"
     assert merged.submitted_at == submit_time.isoformat()
@@ -818,7 +908,9 @@ def test_reconciliation_handles_conflicting_lifecycle_atomic_packets_and_repeate
     assert refreshed.notes.count("Pinged recruiter") == 2
 
 
-def test_store_initial_insert_registers_alternate_urls_and_recovers_submitted_at_on_merge(tmp_path: Path) -> None:
+def test_store_initial_insert_registers_alternate_urls_and_recovers_submitted_at_on_merge(
+    tmp_path: Path,
+) -> None:
     store = ApplicationStore(tmp_path / "applications.json")
     url_a = "https://linkedin.com/jobs/view/8101"
     url_b = "https://boards.greenhouse.io/nordicai/jobs/8102"
@@ -829,7 +921,9 @@ def test_store_initial_insert_registers_alternate_urls_and_recovers_submitted_at
     assert store.get_by_url(url_b) == rec_a
 
     # Subsequent B-only upsert returns the existing application instead of duplicating
-    snap_b_only = snapshot_from_candidate(_sample_candidate(url=url_b, alternate_urls=()), now=NOW + timedelta(hours=1))
+    snap_b_only = snapshot_from_candidate(
+        _sample_candidate(url=url_b, alternate_urls=()), now=NOW + timedelta(hours=1)
+    )
     rec_after_b = store.upsert_from_snapshot(snap_b_only, now=NOW + timedelta(hours=1))
     assert rec_after_b.job_id == rec_a.job_id
     assert len(store.list_records()) == 1
@@ -838,15 +932,21 @@ def test_store_initial_insert_registers_alternate_urls_and_recovers_submitted_at
     store2 = ApplicationStore(tmp_path / "applications2.json")
     url_x = "https://linkedin.com/jobs/view/8201"
     url_y = "https://jobs.lever.co/nordicai/8202"
-    rec_x = store2.upsert_from_snapshot(snapshot_from_candidate(_sample_candidate(url=url_x, alternate_urls=()), now=NOW), now=NOW)
-    rec_y = store2.upsert_from_snapshot(snapshot_from_candidate(_sample_candidate(url=url_y, alternate_urls=()), now=NOW), now=NOW)
+    rec_x = store2.upsert_from_snapshot(
+        snapshot_from_candidate(_sample_candidate(url=url_x, alternate_urls=()), now=NOW), now=NOW
+    )
+    rec_y = store2.upsert_from_snapshot(
+        snapshot_from_candidate(_sample_candidate(url=url_y, alternate_urls=()), now=NOW), now=NOW
+    )
     sub_ts = NOW + timedelta(minutes=10)
     store2.transition(rec_x.job_id, "submitted", now=sub_ts)
     store2.transition(rec_y.job_id, "interviewing", now=NOW + timedelta(minutes=20))
     assert store2.get(rec_y.job_id).submitted_at is None  # type: ignore[union-attr]
 
     reconciled = store2.upsert_from_snapshot(
-        snapshot_from_candidate(_sample_candidate(url=url_y, alternate_urls=(url_x,)), now=NOW + timedelta(hours=1)),
+        snapshot_from_candidate(
+            _sample_candidate(url=url_y, alternate_urls=(url_x,)), now=NOW + timedelta(hours=1)
+        ),
         now=NOW + timedelta(hours=1),
     )
     assert reconciled.status == "interviewing"
@@ -856,16 +956,24 @@ def test_store_initial_insert_registers_alternate_urls_and_recovers_submitted_at
     store3 = ApplicationStore(tmp_path / "applications3.json")
     u_m1 = "https://linkedin.com/jobs/view/8301"
     u_m2 = "https://boards.greenhouse.io/nordicai/jobs/8302"
-    r1 = store3.upsert_from_snapshot(snapshot_from_candidate(_sample_candidate(url=u_m1, alternate_urls=()), now=NOW), now=NOW)
-    r2 = store3.upsert_from_snapshot(snapshot_from_candidate(_sample_candidate(url=u_m2, alternate_urls=()), now=NOW), now=NOW)
+    r1 = store3.upsert_from_snapshot(
+        snapshot_from_candidate(_sample_candidate(url=u_m1, alternate_urls=()), now=NOW), now=NOW
+    )
+    r2 = store3.upsert_from_snapshot(
+        snapshot_from_candidate(_sample_candidate(url=u_m2, alternate_urls=()), now=NOW), now=NOW
+    )
     same_ts = NOW + timedelta(minutes=15)
     store3.transition(r1.job_id, "submitted", note="Applied", now=same_ts)
     store3.transition(r2.job_id, "submitted", note="Applied", now=same_ts)
     merged3 = store3.upsert_from_snapshot(
-        snapshot_from_candidate(_sample_candidate(url=u_m2, alternate_urls=(u_m1,)), now=NOW + timedelta(hours=1)),
+        snapshot_from_candidate(
+            _sample_candidate(url=u_m2, alternate_urls=(u_m1,)), now=NOW + timedelta(hours=1)
+        ),
         now=NOW + timedelta(hours=1),
     )
-    submitted_events = [tr for tr in merged3.history if tr.to_status == "submitted" and tr.at == same_ts.isoformat()]
+    submitted_events = [
+        tr for tr in merged3.history if tr.to_status == "submitted" and tr.at == same_ts.isoformat()
+    ]
     assert len(submitted_events) == 2
 
 
@@ -881,7 +989,9 @@ def test_concurrent_redirect_read_during_chained_merge_never_returns_none(
 
     # Create C earliest, then B, then link A -> B so .aliases.json has A -> B
     snap_c = snapshot_from_candidate(_sample_candidate(url=url_c, alternate_urls=()), now=NOW)
-    snap_b = snapshot_from_candidate(_sample_candidate(url=url_b, alternate_urls=()), now=NOW + timedelta(minutes=1))
+    snap_b = snapshot_from_candidate(
+        _sample_candidate(url=url_b, alternate_urls=()), now=NOW + timedelta(minutes=1)
+    )
     save_posting_snapshot(snap_c, postings_dir)
     save_posting_snapshot(snap_b, postings_dir)
     snap_a_to_b = snapshot_from_candidate(
@@ -1010,7 +1120,9 @@ def test_runner_postings_dir_hook_persists_eligible_snapshots(tmp_path: Path) ->
     assert snaps[0].score == res_optin.eligible[0]["score"]
 
 
-def test_runner_postings_dir_hook_is_best_effort_on_write_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_runner_postings_dir_hook_is_best_effort_on_write_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     profile = legacy_default_profile().model_copy(update={"coverage": CoverageConfig(mode="warn")})
     sources = [SourceAttempt(id="finn", country="NO", status="ok", fetched_count=1, new_count=1)]
     good = _sample_candidate(
@@ -1037,7 +1149,15 @@ def test_runner_postings_dir_hook_is_best_effort_on_write_error(tmp_path: Path, 
     monkeypatch.setattr("job_crawler.pipeline.runner.save_posting_snapshot", _boom)
     postings_dir = tmp_path / "p"
     ledger: dict = {"version": 2, "jobs": {}}
-    result = run_pipeline([unscored_good], sources, profile, ledger, now=NOW, commit_ledger=True, postings_dir=postings_dir)
+    result = run_pipeline(
+        [unscored_good],
+        sources,
+        profile,
+        ledger,
+        now=NOW,
+        commit_ledger=True,
+        postings_dir=postings_dir,
+    )
     assert len(result.eligible) == 1
     expected_score = result.eligible[0]["score"]
     assert isinstance(expected_score, int)
@@ -1136,7 +1256,14 @@ def test_runner_postings_dir_hook_is_best_effort_on_write_error(tmp_path: Path, 
             deadline="2026-11-20",
         )
         c_second = c_first.model_copy(update={"alternate_urls": (pair[1],)})
-        run_pipeline([c_first, c_second], sources, profile, {"version": 2, "jobs": {}}, now=NOW, postings_dir=p_order)
+        run_pipeline(
+            [c_first, c_second],
+            sources,
+            profile,
+            {"version": 2, "jobs": {}},
+            now=NOW,
+            postings_dir=p_order,
+        )
         saved_order = load_posting_by_url(c_first.url, p_order)
         assert saved_order is not None
         assert saved_order.apply_url == routed_gh_url
@@ -1287,7 +1414,14 @@ def test_runner_postings_dir_hook_is_best_effort_on_write_error(tmp_path: Path, 
             deadline="2026-11-20",
         ).model_dump(),
     }
-    run_pipeline([row_iso_a, row_iso_b], sources, profile, {"version": 2, "jobs": {}}, now=NOW, postings_dir=p_set_iso)
+    run_pipeline(
+        [row_iso_a, row_iso_b],
+        sources,
+        profile,
+        {"version": 2, "jobs": {}},
+        now=NOW,
+        postings_dir=p_set_iso,
+    )
     snap_iso_a = load_posting_by_url(url_iso_a, p_set_iso)
     snap_iso_b = load_posting_by_url(url_iso_b, p_set_iso)
     assert snap_iso_a is not None and snap_iso_b is not None
@@ -1363,7 +1497,9 @@ def test_runner_postings_dir_hook_is_best_effort_on_write_error(tmp_path: Path, 
     # Suppressed candidate can explicitly move apply_url from external target back to the cached primary URL
     ext_apply_url = "https://jobs.lever.co/sintef/external-1"
     save_posting_snapshot(
-        preserved_pd.model_copy(update={"apply_url": ext_apply_url, "apply_url_explicit": True, "ats_platform": "lever"}),
+        preserved_pd.model_copy(
+            update={"apply_url": ext_apply_url, "apply_url_explicit": True, "ats_platform": "lever"}
+        ),
         postings_dir_pd,
     )
     pd_run3_back_to_primary = {
@@ -1389,7 +1525,9 @@ def test_runner_postings_dir_hook_is_best_effort_on_write_error(tmp_path: Path, 
     postings_dir_fault = tmp_path / "p_merge_faults"
     u_a = "https://linkedin.com/jobs/view/7501"
     u_b = "https://boards.greenhouse.io/nordicai/jobs/7502"
-    s_a = snapshot_from_candidate(_sample_candidate(url=u_a, alternate_urls=(), description="Old A"), now=NOW)
+    s_a = snapshot_from_candidate(
+        _sample_candidate(url=u_a, alternate_urls=(), description="Old A"), now=NOW
+    )
     s_b = snapshot_from_candidate(
         _sample_candidate(url=u_b, alternate_urls=(), description="Old B"),
         now=NOW + timedelta(minutes=1),
@@ -1447,7 +1585,9 @@ def test_runner_postings_dir_hook_is_best_effort_on_write_error(tmp_path: Path, 
     # 3) Transient os.replace OSError during staged-payload recovery propagates without deleting superseded files
     # or clearing the journal; retrying completes recovery and resolves both IDs
     postings_dir_rec = tmp_path / "p_recovery_fault"
-    s_r1 = snapshot_from_candidate(_sample_candidate(url=u_a, alternate_urls=(), description="Rec Old A"), now=NOW)
+    s_r1 = snapshot_from_candidate(
+        _sample_candidate(url=u_a, alternate_urls=(), description="Rec Old A"), now=NOW
+    )
     s_r2 = snapshot_from_candidate(
         _sample_candidate(url=u_b, alternate_urls=(), description="Rec Old B"),
         now=NOW + timedelta(minutes=1),
@@ -1484,7 +1624,10 @@ def test_runner_postings_dir_hook_is_best_effort_on_write_error(tmp_path: Path, 
     monkeypatch.setattr(Path, "read_text", _fail_meta_read_text)
     with pytest.raises(OSError):
         save_posting_snapshot(
-            snapshot_from_candidate(_sample_candidate(url="https://jobs.ashbyhq.com/nordicai/999", alternate_urls=()), now=NOW),
+            snapshot_from_candidate(
+                _sample_candidate(url="https://jobs.ashbyhq.com/nordicai/999", alternate_urls=()),
+                now=NOW,
+            ),
             postings_dir_fault,
         )
     monkeypatch.undo()
@@ -1522,7 +1665,9 @@ def test_runner_postings_dir_hook_is_best_effort_on_write_error(tmp_path: Path, 
     assert intact.ats_platform == "greenhouse"
 
 
-def test_runner_postings_dir_handles_unselected_mapping_with_unhashable_compensation_basis(tmp_path: Path) -> None:
+def test_runner_postings_dir_handles_unselected_mapping_with_unhashable_compensation_basis(
+    tmp_path: Path,
+) -> None:
     profile = legacy_default_profile().model_copy(update={"coverage": CoverageConfig(mode="warn")})
     sources = [SourceAttempt(id="finn", country="NO", status="ok", fetched_count=1, new_count=1)]
     mapping_cand = {
@@ -1605,9 +1750,14 @@ def test_detect_ghost_signals_stale_reposted_and_deadlines() -> None:
         now=datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc),
     )
     # 22:30 UTC on Dec 5 = 23:30 CET (Oslo) -> still Dec 5 in Oslo -> NOT expired
-    assert detect_ghost_signals(finn_snap, now=datetime(2026, 12, 5, 22, 30, tzinfo=timezone.utc)) == ()
+    assert (
+        detect_ghost_signals(finn_snap, now=datetime(2026, 12, 5, 22, 30, tzinfo=timezone.utc))
+        == ()
+    )
     # 23:30 UTC on Dec 5 = 00:30 CET on Dec 6 (Oslo) -> expired under Oslo date rule
-    finn_expired = detect_ghost_signals(finn_snap, now=datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc))
+    finn_expired = detect_ghost_signals(
+        finn_snap, now=datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc)
+    )
     assert any(w.startswith("expired_deadline:") for w in finn_expired)
 
     # source="linkedin" + source_id="finn" with employer URL preserves both fields across save/reload & uses Oslo date
@@ -1628,10 +1778,15 @@ def test_detect_ghost_signals_stale_reposted_and_deadlines() -> None:
     assert finn_both_sources_snap.source_id == "finn"
     reloaded_finn = PostingSnapshot.model_validate(finn_both_sources_snap.model_dump(mode="json"))
     assert reloaded_finn.source == "linkedin" and reloaded_finn.source_id == "finn"
-    assert detect_ghost_signals(reloaded_finn, now=datetime(2026, 12, 5, 22, 30, tzinfo=timezone.utc)) == ()
+    assert (
+        detect_ghost_signals(reloaded_finn, now=datetime(2026, 12, 5, 22, 30, tzinfo=timezone.utc))
+        == ()
+    )
     assert any(
         w.startswith("expired_deadline:")
-        for w in detect_ghost_signals(reloaded_finn, now=datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc))
+        for w in detect_ghost_signals(
+            reloaded_finn, now=datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc)
+        )
     )
 
     # Non-FINN posting with a FINN apply_url uses UTC date (matching pipeline hard_gate)
@@ -1649,7 +1804,12 @@ def test_detect_ghost_signals_stale_reposted_and_deadlines() -> None:
         now=datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc),
     )
     assert non_finn_with_finn_apply.ats_platform == "finn"
-    assert detect_ghost_signals(non_finn_with_finn_apply, now=datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc)) == ()
+    assert (
+        detect_ghost_signals(
+            non_finn_with_finn_apply, now=datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc)
+        )
+        == ()
+    )
 
     # Rolling job >30d with no deadline should NOT trigger stale or missing_deadline
     rolling_snap = snapshot_from_candidate(
@@ -1663,7 +1823,9 @@ def test_detect_ghost_signals_stale_reposted_and_deadlines() -> None:
         _sample_candidate(posted_at="2026-10-10", deadline=None, rolling=None),
         now=NOW,
     )
-    assert any(w.startswith("missing_deadline:") for w in detect_ghost_signals(missing_dl_snap, now=NOW))
+    assert any(
+        w.startswith("missing_deadline:") for w in detect_ghost_signals(missing_dl_snap, now=NOW)
+    )
 
     # Repeated reposting pattern: first_seen 45d ago, posted_at refreshed 5d ago
     repost_snap = snapshot_from_candidate(
@@ -1757,7 +1919,9 @@ def test_application_store_full_lifecycle(tmp_path: Path) -> None:
 
     # Re-upserting snapshot refreshes metadata without clobbering status/packet/notes
     t3 = NOW + timedelta(minutes=20)
-    refreshed_snap = snap.model_copy(update={"title": "Junior ML Research Engineer (Updated)", "score": 90})
+    refreshed_snap = snap.model_copy(
+        update={"title": "Junior ML Research Engineer (Updated)", "score": 90}
+    )
     refreshed = store.upsert_from_snapshot(refreshed_snap, now=t3)
     assert refreshed.status == "packet_ready"
     assert refreshed.title == "Junior ML Research Engineer (Updated)"
@@ -1804,7 +1968,10 @@ def test_application_store_full_lifecycle(tmp_path: Path) -> None:
     # Lookups & listings
     assert store.get(snap.job_id) == noted
     assert store.get("nonexistent") is None
-    assert store.get_by_url("http://boards.greenhouse.io/nordicai/jobs/4242?gh_jid=4242&utm_source=x") == noted
+    assert (
+        store.get_by_url("http://boards.greenhouse.io/nordicai/jobs/4242?gh_jid=4242&utm_source=x")
+        == noted
+    )
     assert store.get_by_url("https://example.com/missing") is None
     assert store.get_by_url("bad-url") is None
 
@@ -1839,7 +2006,9 @@ def test_application_store_error_handling(tmp_path: Path) -> None:
         store.list_records(status="bogus")  # type: ignore[arg-type]
 
     # record_packet rejects non-finite float scores
-    snap_bad = snapshot_from_candidate(_sample_candidate(url="https://jobs.ashbyhq.com/acme/bad"), now=NOW)
+    snap_bad = snapshot_from_candidate(
+        _sample_candidate(url="https://jobs.ashbyhq.com/acme/bad"), now=NOW
+    )
     store.upsert_from_snapshot(snap_bad, now=NOW)
     with pytest.raises(ValidationError):
         store.record_packet(snap_bad.job_id, ats_score_after=math.inf)

@@ -22,13 +22,21 @@ from job_crawler.models.config import CandidateProfile, SourceStatus
 DEFAULT_HTTP_TIMEOUT = 20.0
 DEFAULT_USER_AGENT = "job-crawler/0.1 (+https://github.com/job-crawler)"
 BLOCKED_HTTP_STATUSES = frozenset({401, 403, 429})
-TRACKING_QUERY_PARAMS = frozenset("fbclid gclid gh_src ref referrer source trk trackingid utm_campaign utm_content utm_medium utm_source utm_term".split())
+TRACKING_QUERY_PARAMS = frozenset(
+    "fbclid gclid gh_src ref referrer source trk trackingid utm_campaign utm_content utm_medium utm_source utm_term".split()
+)
 _SKIP_CONTENT_TAGS = frozenset({"script", "style", "noscript", "svg", "template"})
-_BLOCK_TAGS = frozenset("address article aside blockquote br dd div dl dt figcaption figure footer h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section table td th tr ul".split())
+_BLOCK_TAGS = frozenset(
+    "address article aside blockquote br dd div dl dt figcaption figure footer h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section table td th tr ul".split()
+)
 _BOARD_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _SEGMENT_SPLIT_RE = re.compile(r"[,;/|()]+")
 
-_GEO = json.loads(resources.files("job_crawler.config.data").joinpath("geo_lookup.json").read_text(encoding="utf-8"))
+_GEO = json.loads(
+    resources.files("job_crawler.config.data")
+    .joinpath("geo_lookup.json")
+    .read_text(encoding="utf-8")
+)
 _compile_geo = lambda mapping: tuple(
     (re.compile(rf"(?<!\w){re.escape(p)}(?!\w)", re.IGNORECASE), c)
     for p, c in sorted(((p, c) for c, ps in mapping.items() for p in ps), key=lambda x: -len(x[0]))
@@ -85,7 +93,11 @@ def clean_text(value: object) -> str:
 
 
 def is_safe_http_url(url: str | None) -> bool:
-    if not isinstance(url, str) or not (s := url.strip()) or any(ch.isspace() or ord(ch) < 32 for ch in s):
+    if (
+        not isinstance(url, str)
+        or not (s := url.strip())
+        or any(ch.isspace() or ord(ch) < 32 for ch in s)
+    ):
         return False
     try:
         p = urlsplit(s)
@@ -96,7 +108,11 @@ def is_safe_http_url(url: str | None) -> bool:
 
 def strip_tracking_params(url: str) -> str:
     p = urlsplit(url.strip())
-    pairs = sorted((k, v) for k, v in parse_qsl(p.query, keep_blank_values=False) if k.lower() not in TRACKING_QUERY_PARAMS and not k.lower().startswith("utm_"))
+    pairs = sorted(
+        (k, v)
+        for k, v in parse_qsl(p.query, keep_blank_values=False)
+        if k.lower() not in TRACKING_QUERY_PARAMS and not k.lower().startswith("utm_")
+    )
     return urlunsplit((p.scheme.lower(), p.netloc, p.path, urlencode(pairs), ""))
 
 
@@ -104,8 +120,16 @@ def is_safe_board_slug(slug: str) -> bool:
     return bool(slug) and ".." not in slug and bool(_BOARD_SLUG_RE.fullmatch(slug))
 
 
-def http_client_cm(client: httpx.Client | None, timeout: float = DEFAULT_HTTP_TIMEOUT) -> AbstractContextManager[httpx.Client]:
-    return nullcontext(client) if client is not None else httpx.Client(timeout=timeout, headers={"User-Agent": DEFAULT_USER_AGENT}, follow_redirects=True)
+def http_client_cm(
+    client: httpx.Client | None, timeout: float = DEFAULT_HTTP_TIMEOUT
+) -> AbstractContextManager[httpx.Client]:
+    return (
+        nullcontext(client)
+        if client is not None
+        else httpx.Client(
+            timeout=timeout, headers={"User-Agent": DEFAULT_USER_AGENT}, follow_redirects=True
+        )
+    )
 
 
 def classify_http_status(status_code: int) -> SourceStatus:
@@ -113,16 +137,34 @@ def classify_http_status(status_code: int) -> SourceStatus:
 
 
 def fetch_json(
-    client: httpx.Client, url: str, *, label: str, params: Mapping[str, Any] | None = None,
-    headers: Mapping[str, str] | None = None, follow_redirects: bool | None = None,
+    client: httpx.Client,
+    url: str,
+    *,
+    label: str,
+    params: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
+    follow_redirects: bool | None = None,
 ) -> tuple[Any, SourceStatus | None, str | None, int | None]:
-    kw = {k: v for k, v in (("params", params), ("headers", headers), ("follow_redirects", follow_redirects)) if v is not None}
+    kw = {
+        k: v
+        for k, v in (
+            ("params", params),
+            ("headers", headers),
+            ("follow_redirects", follow_redirects),
+        )
+        if v is not None
+    }
     try:
         resp = client.get(url, **kw)
     except httpx.HTTPError as exc:
         return None, "error", f"{label} request failed: {exc}", None
     if resp.status_code != 200:
-        return None, classify_http_status(resp.status_code), f"{label} returned HTTP {resp.status_code}", resp.status_code
+        return (
+            None,
+            classify_http_status(resp.status_code),
+            f"{label} returned HTTP {resp.status_code}",
+            resp.status_code,
+        )
     try:
         return resp.json(), None, None, 200
     except ValueError as exc:
@@ -140,12 +182,16 @@ def parse_iso_datetime(value: object) -> datetime | None:
         except ValueError:
             return None
     try:
-        return (parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed).astimezone(timezone.utc)
+        return (
+            parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+        ).astimezone(timezone.utc)
     except (OverflowError, OSError, ValueError):
         return None
 
 
-def parse_epoch_timestamp(value: object, *, ms_threshold: float = 1e10, inclusive: bool = False) -> datetime | None:
+def parse_epoch_timestamp(
+    value: object, *, ms_threshold: float = 1e10, inclusive: bool = False
+) -> datetime | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
@@ -167,7 +213,12 @@ def try_normalize_country(value: object) -> str | None:
         return None
 
 
-def infer_country(location: str | None, *, default_country: str | None = None, preferred_countries: Sequence[str] = ()) -> str | None:
+def infer_country(
+    location: str | None,
+    *,
+    default_country: str | None = None,
+    preferred_countries: Sequence[str] = (),
+) -> str | None:
     default_code = try_normalize_country(default_country)
     if not location or not (text := location.strip()):
         return default_code
@@ -210,7 +261,9 @@ def infer_country(location: str | None, *, default_country: str | None = None, p
 def fallback_attempt_country(profile: CandidateProfile, explicit: str | None = None) -> str:
     if explicit and (norm := try_normalize_country(explicit)):
         return norm
-    return (profile.geography.primary_countries or profile.geography.secondary_countries or ("EU",))[0]
+    return (
+        profile.geography.primary_countries or profile.geography.secondary_countries or ("EU",)
+    )[0]
 
 
 def country_display_name(code: str) -> str:

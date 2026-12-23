@@ -18,7 +18,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 _LOCKS_GUARD, _LOG_LOCK = threading.Lock(), threading.Lock()
 _THREAD_LOCKS: dict[Path, threading.Lock] = {}
-_SUPPRESSED: ContextVar[tuple[tuple[tuple[str, ...], int], ...]] = ContextVar("_suppressed_log_rules", default=())
+_SUPPRESSED: ContextVar[tuple[tuple[tuple[str, ...], int], ...]] = ContextVar(
+    "_suppressed_log_rules", default=()
+)
 
 
 def ensure_utc(dt: datetime | None = None) -> datetime:
@@ -40,7 +42,9 @@ def _atomic_replace(path: Path, data: str | bytes, *, binary: bool) -> Path:
     parent, tmp = path.parent.resolve(), None
     kw: dict[str, Any] = {"mode": "wb"} if binary else {"mode": "w", "encoding": "utf-8"}
     try:
-        with tempfile.NamedTemporaryFile(dir=parent, prefix=f".{path.name}.", suffix=".tmp", delete=False, **kw) as fh:
+        with tempfile.NamedTemporaryFile(
+            dir=parent, prefix=f".{path.name}.", suffix=".tmp", delete=False, **kw
+        ) as fh:
             tmp = Path(fh.name)
             fh.write(data)
             fh.flush()
@@ -54,14 +58,22 @@ def _atomic_replace(path: Path, data: str | bytes, *, binary: bool) -> Path:
     return parent
 
 
-def atomic_write_text(path: Path, content: str, *, on_replaced: Callable[[Path], None] | None = None) -> Path:
+def atomic_write_text(
+    path: Path, content: str, *, on_replaced: Callable[[Path], None] | None = None
+) -> Path:
     parent = _atomic_replace(path, content, binary=False)
     if on_replaced is not None:
         on_replaced(parent)
     return path
 
 
-def atomic_write_bytes(path: Path, data: bytes, *, fsync_fn: Callable[[Path], None] | None = fsync_directory, on_replaced: Callable[[], None] | None = None) -> Path:
+def atomic_write_bytes(
+    path: Path,
+    data: bytes,
+    *,
+    fsync_fn: Callable[[Path], None] | None = fsync_directory,
+    on_replaced: Callable[[], None] | None = None,
+) -> Path:
     parent = _atomic_replace(path, data, binary=True)
     if on_replaced is not None:
         on_replaced()
@@ -70,8 +82,12 @@ def atomic_write_bytes(path: Path, data: bytes, *, fsync_fn: Callable[[Path], No
     return path
 
 
-def atomic_write_json(path: Path, payload: Any, *, fsync_fn: Callable[[Path], None] | None = fsync_directory) -> Path:
-    return atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n", on_replaced=fsync_fn)
+def atomic_write_json(
+    path: Path, payload: Any, *, fsync_fn: Callable[[Path], None] | None = fsync_directory
+) -> Path:
+    return atomic_write_text(
+        path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n", on_replaced=fsync_fn
+    )
 
 
 @contextlib.contextmanager
@@ -102,14 +118,24 @@ def strip_url_userinfo(url: str) -> str:
         return "[REDACTED_URL]" if "@" in url else url
     if "@" in url and (not p.netloc or not p.hostname):
         return "[REDACTED_URL]"
-    if p.username is None and p.password is None and "@" not in p.netloc and not p.query and not p.fragment:
+    if (
+        p.username is None
+        and p.password is None
+        and "@" not in p.netloc
+        and not p.query
+        and not p.fragment
+    ):
         return url
     return urlunsplit((p.scheme, format_hostport(p.hostname or "", port), p.path, "", ""))
 
 
 class _ContextLogFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        return not any(record.levelno <= lvl and any(record.name == p or record.name.startswith(f"{p}.") for p in prefixes) for prefixes, lvl in _SUPPRESSED.get())
+        return not any(
+            record.levelno <= lvl
+            and any(record.name == p or record.name.startswith(f"{p}.") for p in prefixes)
+            for prefixes, lvl in _SUPPRESSED.get()
+        )
 
 
 _LOG_FILTER = _ContextLogFilter()
@@ -119,7 +145,15 @@ _LOG_FILTER = _ContextLogFilter()
 def suppress_sdk_logs(prefixes: tuple[str, ...], max_level: int) -> Iterator[None]:
     with _LOG_LOCK:
         dots = tuple(f"{p}." for p in prefixes)
-        for lg in [logging.getLogger(), *(logging.getLogger(p) for p in prefixes), *(o for n, o in list(logging.Logger.manager.loggerDict.items()) if isinstance(o, logging.Logger) and n.startswith(dots))]:
+        for lg in [
+            logging.getLogger(),
+            *(logging.getLogger(p) for p in prefixes),
+            *(
+                o
+                for n, o in list(logging.Logger.manager.loggerDict.items())
+                if isinstance(o, logging.Logger) and n.startswith(dots)
+            ),
+        ]:
             if (lg.name in prefixes or lg.name.startswith(dots)) and _LOG_FILTER not in lg.filters:
                 lg.addFilter(_LOG_FILTER)
             for h in list(lg.handlers):
@@ -134,7 +168,21 @@ def suppress_sdk_logs(prefixes: tuple[str, ...], max_level: int) -> Iterator[Non
 
 @contextlib.contextmanager
 def suppress_pypdf_logs() -> Iterator[None]:
-    saved = [(o, o.level) for n in ("pypdf", *(k for k in list(logging.root.manager.loggerDict) if k.startswith("pypdf."))) if isinstance(o := (logging.getLogger("pypdf") if n == "pypdf" else logging.root.manager.loggerDict.get(n)), logging.Logger)]
+    saved = [
+        (o, o.level)
+        for n in (
+            "pypdf",
+            *(k for k in list(logging.root.manager.loggerDict) if k.startswith("pypdf.")),
+        )
+        if isinstance(
+            o := (
+                logging.getLogger("pypdf")
+                if n == "pypdf"
+                else logging.root.manager.loggerDict.get(n)
+            ),
+            logging.Logger,
+        )
+    ]
     for lg, _ in saved:
         lg.setLevel(logging.CRITICAL + 1)
     if (lr := logging.lastResort) is not None and _LOG_FILTER not in lr.filters:

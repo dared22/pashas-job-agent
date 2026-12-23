@@ -7,11 +7,25 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from job_crawler.models._types import (
-    BlankableCountryCode, CountryCode, CountryTuple, FitScoreFloat, FrozenModel,
-    ReqStr, ThresholdFloat, normalize_country_code, normalize_country_tuple,
+    BlankableCountryCode,
+    CountryCode,
+    CountryTuple,
+    FitScoreFloat,
+    FrozenModel,
+    ReqStr,
+    ThresholdFloat,
+    normalize_country_code,
+    normalize_country_tuple,
 )
 
 SourceStatus = Literal["ok", "nothing_new", "blocked", "stale", "error", "skipped"]
@@ -106,7 +120,9 @@ class LimitsConfig(FrozenModel):
 class CoverageConfig(BaseModel):
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
     mode: Literal["warn", "error"] = "warn"
-    minimum_per_country: MappingProxyType[str, int] = Field(default_factory=lambda: MappingProxyType({}))
+    minimum_per_country: MappingProxyType[str, int] = Field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
     @field_validator("minimum_per_country", mode="before")
     @classmethod
@@ -121,7 +137,9 @@ class CoverageConfig(BaseModel):
                 raise ValueError(f"country code key must be a string, got {k!r}")
             code = normalize_country_code(k, strict=True)
             if isinstance(v, bool) or not isinstance(v, int) or v < 0:
-                raise ValueError(f"minimum coverage for {code} must be a non-negative integer, got {v!r}")
+                raise ValueError(
+                    f"minimum coverage for {code} must be a non-negative integer, got {v!r}"
+                )
             out[code] = v
         return MappingProxyType(out)
 
@@ -172,8 +190,13 @@ class CandidateProfile(FrozenModel):
             seen.add(t.id)
         return self
 
-    def track_map(self) -> dict[str, TrackConfig]: return {t.id: t for t in self.tracks}
-    def all_target_countries(self) -> tuple[str, ...]: return normalize_country_tuple((*self.geography.primary_countries, *self.geography.secondary_countries), strict=True)
+    def track_map(self) -> dict[str, TrackConfig]:
+        return {t.id: t for t in self.tracks}
+
+    def all_target_countries(self) -> tuple[str, ...]:
+        return normalize_country_tuple(
+            (*self.geography.primary_countries, *self.geography.secondary_countries), strict=True
+        )
 
 
 class BoardTarget(FrozenModel):

@@ -110,7 +110,10 @@ def _sample_cv() -> RenderCVData:
         ),
         skills=(
             RenderSkillGroup(category="Languages", items=("Python", "C++", "SQL", "R")),
-            RenderSkillGroup(category="ML & Data", items=("PyTorch", "scikit-learn", "Hugging Face", "PostgreSQL")),
+            RenderSkillGroup(
+                category="ML & Data",
+                items=("PyTorch", "scikit-learn", "Hugging Face", "PostgreSQL"),
+            ),
             RenderSkillGroup(category="Infrastructure", items=("Docker", "Kubernetes", "CI/CD")),
         ),
         additional="Board member, Nordic Student Quant Society (2024-2026). References available on request.",
@@ -253,9 +256,7 @@ def test_special_characters_and_typst_injection_safety(tmp_path: Path) -> None:
                 role="Systems Engineer #1 ($100k+)",
                 organization="Skjærgård C++ & C# Labs",
                 dates="2025 - 2026",
-                bullets=(
-                    RenderBullet(id="b-special", text=tricky_text, priority=1),
-                ),
+                bullets=(RenderBullet(id="b-special", text=tricky_text, priority=1),),
             ),
         ),
         publications=(
@@ -269,7 +270,9 @@ def test_special_characters_and_typst_injection_safety(tmp_path: Path) -> None:
             ),
         ),
         skills=(
-            RenderSkillGroup(category="Core #1", items=("C++", "C#", ".NET", "A/B testing", "CI/CD")),
+            RenderSkillGroup(
+                category="Core #1", items=("C++", "C#", ".NET", "A/B testing", "CI/CD")
+            ),
         ),
     )
 
@@ -278,7 +281,18 @@ def test_special_characters_and_typst_injection_safety(tmp_path: Path) -> None:
 
     assert result.page_count == 1
     text = result.extracted_text
-    for token in ("Åse Ødegård-Bær", "C++", "C#", ".NET", "$1.2M", "#tags", "@mentions", "*stars*", "<brackets>", "æøåÆØÅ"):
+    for token in (
+        "Åse Ødegård-Bær",
+        "C++",
+        "C#",
+        ".NET",
+        "$1.2M",
+        "#tags",
+        "@mentions",
+        "*stars*",
+        "<brackets>",
+        "æøåÆØÅ",
+    ):
         assert token in text
 
     ats = check_pdf_ats_parseability(
@@ -479,13 +493,20 @@ def test_overflow_auto_compaction_from_two_pages_to_one_page(tmp_path: Path) -> 
                 degree="Exchange Year",
                 institution="University of California, Berkeley",
                 dates="2024 - 2025",
-                highlights=("Coursework in deep learning, optimization, statistics, and quantitative finance.",),
+                highlights=(
+                    "Coursework in deep learning, optimization, statistics, and quantitative finance.",
+                ),
             ),
         ),
         projects=projects,
         skills=(
-            RenderSkillGroup(category="Languages", items=("Python", "C++", "SQL", "Rust", "TypeScript")),
-            RenderSkillGroup(category="ML & Systems", items=("PyTorch", "scikit-learn", "Kubernetes", "Docker", "PostgreSQL", "CI/CD")),
+            RenderSkillGroup(
+                category="Languages", items=("Python", "C++", "SQL", "Rust", "TypeScript")
+            ),
+            RenderSkillGroup(
+                category="ML & Systems",
+                items=("PyTorch", "scikit-learn", "Kubernetes", "Docker", "PostgreSQL", "CI/CD"),
+            ),
             RenderSkillGroup(category="Spoken", items=("Norwegian (native)", "English (fluent)")),
         ),
         additional="Open-source maintainer, competitive programmer, and board member of the Nordic Quant Society.",
@@ -533,7 +554,15 @@ def test_overflow_auto_compaction_from_two_pages_to_one_page(tmp_path: Path) -> 
         compacted_pdf,
         expected_name="Henrik Solheim",
         expected_email="henrik.solheim@example.org",
-        expected_sections=("Profile", "Experience", "Publications", "Education", "Projects", "Skills", "Additional"),
+        expected_sections=(
+            "Profile",
+            "Experience",
+            "Publications",
+            "Education",
+            "Projects",
+            "Skills",
+            "Additional",
+        ),
         max_pages=1,
     )
     assert ats.passed is True
@@ -542,9 +571,11 @@ def test_overflow_auto_compaction_from_two_pages_to_one_page(tmp_path: Path) -> 
 
 
 def test_cover_letter_paragraphs_have_visible_space_in_the_pdf(tmp_path: Path) -> None:
-    letter = _sample_cover_letter().model_copy(update={
-        "paragraphs": ("Alpha " + "analysis " * 35 + "Omega", "Beta", "Gamma"),
-    })
+    letter = _sample_cover_letter().model_copy(
+        update={
+            "paragraphs": ("Alpha " + "analysis " * 35 + "Omega", "Beta", "Gamma"),
+        }
+    )
     pdf = tmp_path / "paragraphs.pdf"
     render_cover_letter_pdf(letter, pdf)
     positions = {}
@@ -640,7 +671,9 @@ def test_renderer_error_handling_and_validation(tmp_path: Path) -> None:
     assert not target.exists()
 
 
-def test_ats_check_detects_failures_and_artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ats_check_detects_failures_and_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     out_pdf = tmp_path / "cv.pdf"
     render_cv_pdf(_sample_cv(), out_pdf)
 
@@ -661,7 +694,10 @@ def test_ats_check_detects_failures_and_artifacts(tmp_path: Path, monkeypatch: p
     # Verify soft hyphen and replacement char detection.
     monkeypatch.setattr(
         "job_crawler.documents.ats_check.extract_pdf_text",
-        lambda _p: ("Ada Lindholm\nada.lindholm@example.org\nExperi\u00adence\nBroken\ufffdChar", 2),
+        lambda _p: (
+            "Ada Lindholm\nada.lindholm@example.org\nExperi\u00adence\nBroken\ufffdChar",
+            2,
+        ),
     )
     flagged = check_pdf_ats_parseability(
         out_pdf,
@@ -704,19 +740,19 @@ def test_keyword_coverage_tech_symbols_aliases_and_weighting() -> None:
             "scikit-learn",
             "CI/CD",
             "A/B testing",
-            "PyTorch",       # matched via Torch alias
-            "PostgreSQL",    # matched directly & via Postgres
-            "Kubernetes",    # matched via K8s alias
+            "PyTorch",  # matched via Torch alias
+            "PostgreSQL",  # matched directly & via Postgres
+            "Kubernetes",  # matched via K8s alias
             "Hugging Face",  # matched via HF alias
-            "Rust",          # missing, in dossier -> reframeable
-            "CUDA",          # missing, not in dossier -> true gap
+            "Rust",  # missing, in dossier -> reframeable
+            "CUDA",  # missing, not in dossier -> true gap
         ),
         nice_to_have=(
             "R",
-            "C",             # must NOT falsely match C++ or C#
-            "Java",          # must NOT falsely match JavaScript
-            "FastAPI",       # missing, in dossier -> reframeable
-            "Scala",         # missing, not in dossier -> true gap
+            "C",  # must NOT falsely match C++ or C#
+            "Java",  # must NOT falsely match JavaScript
+            "FastAPI",  # missing, in dossier -> reframeable
+            "Scala",  # missing, not in dossier -> true gap
         ),
         dossier_skills=("Rust", "Fast API", "Go"),
         alias_map={"FastAPI": ("Fast API",)},
@@ -726,8 +762,16 @@ def test_keyword_coverage_tech_symbols_aliases_and_weighting() -> None:
     assert report.must_have_total == 12
     assert report.nice_to_have_total == 5
     assert set(report.covered_must_have) == {
-        "C++", "C#", ".NET", "scikit-learn", "CI/CD", "A/B testing",
-        "PyTorch", "PostgreSQL", "Kubernetes", "Hugging Face",
+        "C++",
+        "C#",
+        ".NET",
+        "scikit-learn",
+        "CI/CD",
+        "A/B testing",
+        "PyTorch",
+        "PostgreSQL",
+        "Kubernetes",
+        "Hugging Face",
     }
     assert report.missing_must_have == ("Rust", "CUDA")
     assert report.covered_nice_to_have == ("R",)
@@ -763,7 +807,9 @@ def test_keyword_coverage_boundary_and_edge_cases() -> None:
     assert must_only.must_have_coverage == 50.0
 
     # Only nice_to_have -> 100% weight on nice_to_have.
-    nice_only = compute_keyword_coverage("Built with K8s", must_have=(), nice_to_have=("Kubernetes", "Terraform"))
+    nice_only = compute_keyword_coverage(
+        "Built with K8s", must_have=(), nice_to_have=("Kubernetes", "Terraform")
+    )
     assert nice_only.weighted_score == 50.0
     assert nice_only.must_have_coverage == 100.0
 
@@ -795,8 +841,12 @@ def test_keyword_coverage_boundary_and_edge_cases() -> None:
     assert no_cross_skill.true_gaps == ("Learning Python",)
 
 
-def test_renderers_refuse_to_publish_over_limit_and_preserve_existing_output(tmp_path: Path) -> None:
-    filler = "Long-form quantitative research narrative covering models, data, and evaluation. " * 30
+def test_renderers_refuse_to_publish_over_limit_and_preserve_existing_output(
+    tmp_path: Path,
+) -> None:
+    filler = (
+        "Long-form quantitative research narrative covering models, data, and evaluation. " * 30
+    )
     huge_cv = RenderCVData(
         name="Ada Lindholm",
         email="ada.lindholm@example.org",
@@ -827,7 +877,9 @@ def test_renderers_refuse_to_publish_over_limit_and_preserve_existing_output(tmp
     assert cl_target.read_bytes() == b"previous-cl"
 
 
-def test_renderer_ignores_whitespace_only_bullets_without_dropping_visible_bullets(tmp_path: Path) -> None:
+def test_renderer_ignores_whitespace_only_bullets_without_dropping_visible_bullets(
+    tmp_path: Path,
+) -> None:
     cv = RenderCVData(
         name="Ada Lindholm",
         email="ada@example.org",
@@ -884,7 +936,15 @@ def test_sparse_cv_expands_typography_for_higher_vertical_fill(tmp_path: Path) -
         out_pdf,
         expected_name="Ada Lindholm",
         expected_email="ada.lindholm@example.org",
-        expected_sections=("Profile", "Experience", "Publications", "Education", "Projects", "Skills", "Additional"),
+        expected_sections=(
+            "Profile",
+            "Experience",
+            "Publications",
+            "Education",
+            "Projects",
+            "Skills",
+            "Additional",
+        ),
         max_pages=1,
     )
     assert ats.passed is True
@@ -1015,7 +1075,9 @@ def test_svg_fill_ratio_measures_exact_glyph_and_path_bounds_under_transforms() 
         b"</svg>"
     )
     expected_scaled_glyph = round((730.0 - 36.0) / 768.0, 4)
-    assert _measure_svg_fill_ratio(scaled_glyph_svg, margin_y_in=0.5) == pytest.approx(expected_scaled_glyph, abs=1e-4)
+    assert _measure_svg_fill_ratio(scaled_glyph_svg, margin_y_in=0.5) == pytest.approx(
+        expected_scaled_glyph, abs=1e-4
+    )
 
     # 2. Positively scaled glyph group near page bottom (y in [0, 18] scaled 3x -> bottom at 754pt).
     pos_scaled_svg = (
@@ -1026,7 +1088,9 @@ def test_svg_fill_ratio_measures_exact_glyph_and_path_bounds_under_transforms() 
         b"</svg>"
     )
     expected_pos_scaled = round((754.0 - 36.0) / 768.0, 4)
-    assert _measure_svg_fill_ratio(pos_scaled_svg, margin_y_in=0.5) == pytest.approx(expected_pos_scaled, abs=1e-4)
+    assert _measure_svg_fill_ratio(pos_scaled_svg, margin_y_in=0.5) == pytest.approx(
+        expected_pos_scaled, abs=1e-4
+    )
 
     # 3. Non-background vertical path extending well below its group's translate origin (680 + 95 = 775pt).
     vertical_path_svg = (
@@ -1036,7 +1100,9 @@ def test_svg_fill_ratio_measures_exact_glyph_and_path_bounds_under_transforms() 
         b"</svg>"
     )
     expected_path = round((775.0 - 36.0) / 768.0, 4)
-    assert _measure_svg_fill_ratio(vertical_path_svg, margin_y_in=0.5) == pytest.approx(expected_path, abs=1e-4)
+    assert _measure_svg_fill_ratio(vertical_path_svg, margin_y_in=0.5) == pytest.approx(
+        expected_path, abs=1e-4
+    )
 
     # 4. Real Typst SVG with bottom descenders ('g', 'p', 'q', 'y') measures beyond bare glyph baseline.
     descender_cv = _sample_cv().model_copy(update={"additional": "Typography check: gypqjy."})
@@ -1049,19 +1115,25 @@ def test_svg_fill_ratio_measures_exact_glyph_and_path_bounds_under_transforms() 
     assert isinstance(real_svg, bytes)
     _, baseline_max_y = _svg_max_glyph_bounds(real_svg.decode())
     margin_y_pt = 0.53 * 72.0
-    baseline_only_fill = round((baseline_max_y - margin_y_pt) / (841.88976378 - 2.0 * margin_y_pt), 4)
+    baseline_only_fill = round(
+        (baseline_max_y - margin_y_pt) / (841.88976378 - 2.0 * margin_y_pt), 4
+    )
     measured_fill = _measure_svg_fill_ratio(real_svg, margin_y_in=0.53)
     assert measured_fill > baseline_only_fill
     assert measured_fill == pytest.approx(baseline_only_fill, abs=0.01)
 
 
-def test_ats_name_and_email_require_exact_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ats_name_and_email_require_exact_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     pdf = tmp_path / "placeholder.pdf"
     monkeypatch.setattr(
         "job_crawler.documents.ats_check.extract_pdf_text",
         lambda _p: ("Ada Lindholmer\nContact: old-ada.lindholm@example.org.invalid\nExperience", 1),
     )
-    check = check_pdf_ats_parseability(pdf, expected_name="Ada Lindholm", expected_email="ada.lindholm@example.org")
+    check = check_pdf_ats_parseability(
+        pdf, expected_name="Ada Lindholm", expected_email="ada.lindholm@example.org"
+    )
     assert check.found_name is False
     assert check.found_email is False
     assert check.passed is False
@@ -1070,7 +1142,9 @@ def test_ats_name_and_email_require_exact_identity(tmp_path: Path, monkeypatch: 
         "job_crawler.documents.ats_check.extract_pdf_text",
         lambda _p: ("Ada\nLindholm\nOslo | ADA.Lindholm@example.org.\nExperience", 1),
     )
-    ok = check_pdf_ats_parseability(pdf, expected_name="Ada Lindholm", expected_email="ada.lindholm@example.org")
+    ok = check_pdf_ats_parseability(
+        pdf, expected_name="Ada Lindholm", expected_email="ada.lindholm@example.org"
+    )
     assert ok.found_name is True
     assert ok.found_email is True
     assert ok.passed is True
@@ -1121,7 +1195,9 @@ def test_ats_identity_hyphen_apostrophe_and_combining_mark_boundaries(
     pdf = tmp_path / "placeholder.pdf"
 
     def _check(text: str, name: str, email: str) -> ATSParseCheck:
-        monkeypatch.setattr("job_crawler.documents.ats_check.extract_pdf_text", lambda _p: (text, 1))
+        monkeypatch.setattr(
+            "job_crawler.documents.ats_check.extract_pdf_text", lambda _p: (text, 1)
+        )
         return check_pdf_ats_parseability(pdf, expected_name=name, expected_email=email)
 
     impostor = _check("Ada Lindholm-Sørensen\nO'ada@example.org", "Ada Lindholm", "ada@example.org")
@@ -1133,14 +1209,18 @@ def test_ats_identity_hyphen_apostrophe_and_combining_mark_boundaries(
     assert prefixed.found_email is True
 
     apostrophe = _check(
-        "Ada O'Neill-Berg\nOslo | 'ada.o'neill@example.org'", "Ada O'Neill-Berg", "ada.o'neill@example.org"
+        "Ada O'Neill-Berg\nOslo | 'ada.o'neill@example.org'",
+        "Ada O'Neill-Berg",
+        "ada.o'neill@example.org",
     )
     assert apostrophe.found_name is True
     assert apostrophe.found_email is True
     assert apostrophe.passed is True
 
     # Combining marks (e.g. Devanagari vowel signs) are part of the word in CV text and dossier entries.
-    devanagari = compute_keyword_coverage("\u0915\u093e", must_have=("\u0915",), dossier_skills=("\u0915\u093e",))
+    devanagari = compute_keyword_coverage(
+        "\u0915\u093e", must_have=("\u0915",), dossier_skills=("\u0915\u093e",)
+    )
     assert devanagari.covered_must_have == ()
     assert devanagari.true_gaps == ("\u0915",)
     decomposed = compute_keyword_coverage("Ro\u0308r", must_have=("Ro",))
@@ -1148,7 +1228,9 @@ def test_ats_identity_hyphen_apostrophe_and_combining_mark_boundaries(
 
     # Unquoted leading apostrophe in email local part is preserved (neither stripped to match another
     # address nor broken when matching itself).
-    leading_ap_mismatch = _check("Ada Lindholm\n'ada@example.org", "Ada Lindholm", "ada@example.org")
+    leading_ap_mismatch = _check(
+        "Ada Lindholm\n'ada@example.org", "Ada Lindholm", "ada@example.org"
+    )
     assert leading_ap_mismatch.found_email is False
     leading_ap_exact = _check("Ada Lindholm\n'ada@example.org", "Ada Lindholm", "'ada@example.org")
     assert leading_ap_exact.found_email is True
@@ -1168,23 +1250,31 @@ def test_ats_identity_hyphen_apostrophe_and_combining_mark_boundaries(
     bridged = _check("Ada ada@example.org Lindholm", "Ada Lindholm", "ada@example.org")
     assert bridged.found_name is False
     assert bridged.passed is False
-    pipe_email = _check("Ada Lindholm\nOslo  |  ada|jobs@example.org", "Ada Lindholm", "ada|jobs@example.org")
+    pipe_email = _check(
+        "Ada Lindholm\nOslo  |  ada|jobs@example.org", "Ada Lindholm", "ada|jobs@example.org"
+    )
     assert pipe_email.found_name is True
     assert pipe_email.found_email is True
     assert pipe_email.passed is True
-    wrapped_name = _check("Ada Nord-\nHansen\nada@example.org", "Ada Nord-Hansen", "ada@example.org")
+    wrapped_name = _check(
+        "Ada Nord-\nHansen\nada@example.org", "Ada Nord-Hansen", "ada@example.org"
+    )
     assert wrapped_name.found_name is True
     assert wrapped_name.passed is True
 
     # Bracketed IP email literals require a clean token boundary and accept paired curly quotes.
     bracket_tail = _check("Ada Lindholm\nada@[192.0.2.1]draft", "Ada Lindholm", "ada@[192.0.2.1]")
     assert bracket_tail.found_email is False
-    bracket_quoted = _check("Ada Lindholm\n\u201cada@[192.0.2.1]\u201d", "Ada Lindholm", "ada@[192.0.2.1]")
+    bracket_quoted = _check(
+        "Ada Lindholm\n\u201cada@[192.0.2.1]\u201d", "Ada Lindholm", "ada@[192.0.2.1]"
+    )
     assert bracket_quoted.found_email is True
     assert bracket_quoted.passed is True
 
     # Nonbreaking hyphen in both expected and extracted candidate names must match verbatim.
-    nb_hyphen_name = _check("Ada Lindholm\u2011Berg\nada@example.org", "Ada Lindholm\u2011Berg", "ada@example.org")
+    nb_hyphen_name = _check(
+        "Ada Lindholm\u2011Berg\nada@example.org", "Ada Lindholm\u2011Berg", "ada@example.org"
+    )
     assert nb_hyphen_name.found_name is True
     assert nb_hyphen_name.passed is True
 
@@ -1194,7 +1284,13 @@ def test_keyword_compound_fragments_and_multichar_casefold() -> None:
     compounds = compute_keyword_coverage(
         "Built Objective-C and Objective\u2011C apps for R&D teams, go-to-market planning, and config.js files.",
         must_have=("C", "R", "JavaScript", "Go"),
-        dossier_skills=("Objective-C", "Objective\u2011C", "R&D", "go-to-market planning", "config.js"),
+        dossier_skills=(
+            "Objective-C",
+            "Objective\u2011C",
+            "R&D",
+            "go-to-market planning",
+            "config.js",
+        ),
     )
     assert compounds.covered_must_have == ()
     assert compounds.reframeable_in_dossier == ()
@@ -1241,7 +1337,13 @@ def test_keyword_compound_fragments_and_multichar_casefold() -> None:
     versions = compute_keyword_coverage(
         "Developed with Python 3.12 and OAuth 2.0, edited config.js, report3.1.csv, report3.1-backup.csv, and report3.1..csv.",
         must_have=("Python 3", "OAuth 2", "Python 2", "JavaScript", "report3"),
-        dossier_skills=("Python 3.11", "OAuth 2.0draft", "report3.1.csv", "report3.1-backup.csv", "report3.1..csv"),
+        dossier_skills=(
+            "Python 3.11",
+            "OAuth 2.0draft",
+            "report3.1.csv",
+            "report3.1-backup.csv",
+            "report3.1..csv",
+        ),
     )
     assert versions.covered_must_have == ("Python 3", "OAuth 2")
     assert versions.missing_must_have == ("Python 2", "JavaScript", "report3")
@@ -1262,7 +1364,13 @@ def test_keyword_compound_fragments_and_multichar_casefold() -> None:
     email_and_file = compute_keyword_coverage(
         "Contact python@example.org or python@[192.0.2.1]. Maintained sql-based.csv, sql-based_export.csv, and sql-based..csv.",
         must_have=("Python", "SQL"),
-        dossier_skills=("python@example.org", "python@[192.0.2.1]", "sql-based.csv", "sql-based_export.csv", "sql-based..csv"),
+        dossier_skills=(
+            "python@example.org",
+            "python@[192.0.2.1]",
+            "sql-based.csv",
+            "sql-based_export.csv",
+            "sql-based..csv",
+        ),
     )
     assert email_and_file.covered_must_have == ()
     assert email_and_file.reframeable_in_dossier == ()
@@ -1350,7 +1458,9 @@ def _svg_max_glyph_bounds(svg_text: str) -> tuple[float, float]:
         transform = elem.attrib.get("transform", "")
         cx, cy, csx, csy = ox, oy, sx, sy
         for fn, args_str in re.findall(r"(translate|scale|matrix)\(([^)]+)\)", transform):
-            nums = [float(n) for n in re.findall(r"[-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?", args_str)]
+            nums = [
+                float(n) for n in re.findall(r"[-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?", args_str)
+            ]
             if fn == "translate" and nums:
                 cx += csx * nums[0]
                 if len(nums) >= 2:
@@ -1414,7 +1524,9 @@ def test_long_unbroken_tokens_wrap_within_page_bounds_and_keep_email_intact(tmp_
     assert cv_res.page_count == 1
     assert "\u200b" not in cv_res.extracted_text
     assert "\u00ad" not in cv_res.extracted_text
-    cv_ats = check_pdf_ats_parseability(cv_pdf, expected_name=wide_short_name, expected_email=long_email)
+    cv_ats = check_pdf_ats_parseability(
+        cv_pdf, expected_name=wide_short_name, expected_email=long_email
+    )
     assert cv_ats.found_name is True
     assert cv_ats.found_email is True
     assert cv_ats.passed is True
@@ -1427,8 +1539,14 @@ def test_long_unbroken_tokens_wrap_within_page_bounds_and_keep_email_intact(tmp_
     ).decode()
     assert 0.0 < _svg_max_glyph_x(cv_svg) < 595.0
     # Oversized date moved to its own line below the title rather than overlapping it on the same row.
-    title_lines = [idx for idx, ln in enumerate(cv_res.extracted_text.splitlines()) if "Senior Quantitative Research" in ln]
-    date_lines = [idx for idx, ln in enumerate(cv_res.extracted_text.splitlines()) if "2020-2026" in ln]
+    title_lines = [
+        idx
+        for idx, ln in enumerate(cv_res.extracted_text.splitlines())
+        if "Senior Quantitative Research" in ln
+    ]
+    date_lines = [
+        idx for idx, ln in enumerate(cv_res.extracted_text.splitlines()) if "2020-2026" in ln
+    ]
     assert title_lines and date_lines and min(date_lines) > max(title_lines)
 
     cl = RenderCoverLetterData(
@@ -1446,7 +1564,9 @@ def test_long_unbroken_tokens_wrap_within_page_bounds_and_keep_email_intact(tmp_
     assert cl_res.page_count == 1
     assert "\u200b" not in cl_res.extracted_text
     assert "\u00ad" not in cl_res.extracted_text
-    cl_ats = check_pdf_ats_parseability(cl_pdf, expected_name=wide_short_name, expected_email=long_email)
+    cl_ats = check_pdf_ats_parseability(
+        cl_pdf, expected_name=wide_short_name, expected_email=long_email
+    )
     assert cl_ats.found_name is True
     assert cl_ats.found_email is True
     assert cl_ats.passed is True
@@ -1466,7 +1586,9 @@ def test_oversized_blocks_break_across_pages_instead_of_clipping(tmp_path: Path)
 
     from job_crawler.documents import DEFAULT_COVER_LETTER_TEMPLATE, DEFAULT_CV_TEMPLATE
 
-    huge_text = ("Quantitative modeling and stochastic optimization across multi-asset portfolios. " * 220).strip()
+    huge_text = (
+        "Quantitative modeling and stochastic optimization across multi-asset portfolios. " * 220
+    ).strip()
     a4_height_pt = 842.0
 
     def _assert_all_svg_pages_within_a4(template: Path, payload: dict[str, object]) -> int:
@@ -1489,16 +1611,24 @@ def test_oversized_blocks_break_across_pages_instead_of_clipping(tmp_path: Path)
         email="ada@example.org",
         publications=(RenderPublication(authors="A. Lindholm", title=huge_text),),
     )
-    pub_pages = _assert_all_svg_pages_within_a4(DEFAULT_CV_TEMPLATE, huge_pub_cv.model_dump(mode="json"))
+    pub_pages = _assert_all_svg_pages_within_a4(
+        DEFAULT_CV_TEMPLATE, huge_pub_cv.model_dump(mode="json")
+    )
     pub_res = render_cv_pdf(huge_pub_cv, tmp_path / "pub_multi.pdf", max_pages=pub_pages)
     assert pub_res.page_count == pub_pages
 
     huge_skill_cv = RenderCVData(
         name="Ada Lindholm",
         email="ada@example.org",
-        skills=(RenderSkillGroup(category="Systems", items=tuple(f"QuantitativeSkill-{i}" for i in range(1200))),),
+        skills=(
+            RenderSkillGroup(
+                category="Systems", items=tuple(f"QuantitativeSkill-{i}" for i in range(1200))
+            ),
+        ),
     )
-    skill_pages = _assert_all_svg_pages_within_a4(DEFAULT_CV_TEMPLATE, huge_skill_cv.model_dump(mode="json"))
+    skill_pages = _assert_all_svg_pages_within_a4(
+        DEFAULT_CV_TEMPLATE, huge_skill_cv.model_dump(mode="json")
+    )
     skill_res = render_cv_pdf(huge_skill_cv, tmp_path / "skill_multi.pdf", max_pages=skill_pages)
     assert skill_res.page_count == skill_pages
 
@@ -1508,7 +1638,9 @@ def test_oversized_blocks_break_across_pages_instead_of_clipping(tmp_path: Path)
         paragraphs=("Short intro.",),
         signature_name=huge_text,
     )
-    sig_pages = _assert_all_svg_pages_within_a4(DEFAULT_COVER_LETTER_TEMPLATE, huge_sig_cl.model_dump(mode="json"))
+    sig_pages = _assert_all_svg_pages_within_a4(
+        DEFAULT_COVER_LETTER_TEMPLATE, huge_sig_cl.model_dump(mode="json")
+    )
     sig_res = render_cover_letter_pdf(huge_sig_cl, tmp_path / "sig_multi.pdf", max_pages=sig_pages)
     assert sig_res.page_count == sig_pages
 
@@ -1523,7 +1655,9 @@ def test_directory_fsync_failure_reports_published_state(
     target = tmp_path / "published.pdf"
     target.write_bytes(b"old-content")
 
-    with pytest.raises(DocumentRenderError, match="published.*directory durability sync failed") as exc_info:
+    with pytest.raises(
+        DocumentRenderError, match="published.*directory durability sync failed"
+    ) as exc_info:
         render_cv_pdf(_sample_cv(), target)
 
     assert exc_info.value.published is True
@@ -1580,4 +1714,3 @@ def test_additional_section_punctuation_join_avoids_period_semicolon(tmp_path: P
     fragment_text, _ = extract_pdf_bytes_text(fragment_pdf)
     fragment_norm = " ".join(fragment_text.split())
     assert "Norwegian (native); English (fluent)" in fragment_norm
-

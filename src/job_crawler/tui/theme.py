@@ -6,7 +6,12 @@ from rich.text import Text
 from textual.theme import Theme
 
 from job_crawler.cli.theme import (
-    AMBER_WARNING, CORAL_ERROR, CYAN_ACCENT, MINT_SUCCESS, ORCHID_ACCENT, PINK_PRIMARY,
+    AMBER_WARNING,
+    CORAL_ERROR,
+    CYAN_ACCENT,
+    MINT_SUCCESS,
+    ORCHID_ACCENT,
+    PINK_PRIMARY,
 )
 
 BG_CANVAS, BG_CHROME, BG_SURFACE = "#0B0C11", "#0F1119", "#131520"
@@ -17,19 +22,36 @@ FG_LOGO_LEFT, FG_LOGO_LEFT_SHADE = "#9EA3BA", "#51566D"
 FG_LOGO_RIGHT, FG_LOGO_RIGHT_SHADE = PINK_PRIMARY, "#A5278B"
 
 PASHAS_THEME = Theme(
-    name="pashas-pink", primary=PINK_PRIMARY, secondary=CYAN_ACCENT, accent=ORCHID_ACCENT,
-    warning=AMBER_WARNING, error=CORAL_ERROR, success=MINT_SUCCESS, foreground=FG_PRIMARY,
-    background=BG_CANVAS, surface=BG_SURFACE, panel=BG_PANEL, boost=BG_HOVER, dark=True,
+    name="pashas-pink",
+    primary=PINK_PRIMARY,
+    secondary=CYAN_ACCENT,
+    accent=ORCHID_ACCENT,
+    warning=AMBER_WARNING,
+    error=CORAL_ERROR,
+    success=MINT_SUCCESS,
+    foreground=FG_PRIMARY,
+    background=BG_CANVAS,
+    surface=BG_SURFACE,
+    panel=BG_PANEL,
+    boost=BG_HOVER,
+    dark=True,
 )
 
 _GLYPHS: dict[str, tuple[str, ...]] = {
-    k: tuple(v.split("|")) for k, v in {
-        "P": "XXXX |X  XX|XXXX |SS   |XX   ", "A": " XXX |XX XX|XXXXX|SS SS|XX XX",
-        "S": " XXXX|XX   | XXX |   SS|XXXX ", "H": "XX XX|XX XX|XXXXX|SS SS|XX XX",
-        "J": "  XXX|   XX|   XX|SS SS| XXX ", "O": " XXX |XX XX|XX XX|SS SS| XXX ",
-        "B": "XXXX |XX XX|XXXX |SS SS|XXXX ", "G": " XXXX|XX   |XX XX|SS SS| XXXX",
-        "E": "XXXXX|XX   |XXXX |SS   |XXXXX", "N": "XX XX|XXXXX|XXXXX|SS SS|XX XX",
-        "T": "XXXXX|  XX |  XX |  SS |  XX ", " ": "  |  |  |  |  ",
+    k: tuple(v.split("|"))
+    for k, v in {
+        "P": "XXXX |X  XX|XXXX |SS   |XX   ",
+        "A": " XXX |XX XX|XXXXX|SS SS|XX XX",
+        "S": " XXXX|XX   | XXX |   SS|XXXX ",
+        "H": "XX XX|XX XX|XXXXX|SS SS|XX XX",
+        "J": "  XXX|   XX|   XX|SS SS| XXX ",
+        "O": " XXX |XX XX|XX XX|SS SS| XXX ",
+        "B": "XXXX |XX XX|XXXX |SS SS|XXXX ",
+        "G": " XXXX|XX   |XX XX|SS SS| XXXX",
+        "E": "XXXXX|XX   |XXXX |SS   |XXXXX",
+        "N": "XX XX|XXXXX|XXXXX|SS SS|XX XX",
+        "T": "XXXXX|  XX |  XX |  SS |  XX ",
+        " ": "  |  |  |  |  ",
     }.items()
 }
 
@@ -42,14 +64,19 @@ def _word_rows(word: str, main: str, shade: str) -> list[Text]:
             if idx:
                 rows[r].append(" ")
             for px in glyph[r]:
-                rows[r].append("█" if px in "XS" else " ", style=main if px == "X" else (shade if px == "S" else ""))
+                rows[r].append(
+                    "█" if px in "XS" else " ",
+                    style=main if px == "X" else (shade if px == "S" else ""),
+                )
     return rows
 
 
 def render_brand_logo(width: int = 100) -> Text:
     """Render responsive two-tone block-art logo for `PashasJobAgent`."""
     if width < 54:
-        return Text.assemble(("Pashas", f"bold {FG_LOGO_LEFT}"), ("JobAgent", f"bold {PINK_PRIMARY}"))
+        return Text.assemble(
+            ("Pashas", f"bold {FG_LOGO_LEFT}"), ("JobAgent", f"bold {PINK_PRIMARY}")
+        )
     left = _word_rows("PASHAS", FG_LOGO_LEFT, FG_LOGO_LEFT_SHADE)
     right = _word_rows("JOBAGENT", FG_LOGO_RIGHT, FG_LOGO_RIGHT_SHADE)
     out = Text(justify="center")

@@ -14,28 +14,49 @@ from _helpers import json_response, make_lead
 from pydantic import ValidationError
 
 from job_crawler.config.settings import (
-    DEFAULT_JEV_MODEL, OPENROUTER_BASE_URL, OPENROUTER_DECISIONS_URL, SecretsConfig, load_secrets,
+    DEFAULT_JEV_MODEL,
+    OPENROUTER_BASE_URL,
+    OPENROUTER_DECISIONS_URL,
+    SecretsConfig,
+    load_secrets,
 )
 from job_crawler.llm import (
-    NO_TRACK_MATCH, JevAuthenticationError, JevError, LLMResponseError,
-    OpenRouterJevClient, build_full_text_questions, looks_non_english,
+    NO_TRACK_MATCH,
+    JevAuthenticationError,
+    JevError,
+    LLMResponseError,
+    OpenRouterJevClient,
+    build_full_text_questions,
+    looks_non_english,
 )
 from job_crawler.models import (
-    CandidateInfo, CandidateProfile, HardGatesConfig, JevConfig,
-    RawLead, TrackConfig, TriageClient, VerifiedCandidate,
+    CandidateInfo,
+    CandidateProfile,
+    HardGatesConfig,
+    JevConfig,
+    RawLead,
+    TrackConfig,
+    TriageClient,
+    VerifiedCandidate,
 )
 
 
 def _sample_profile() -> CandidateProfile:
     return CandidateProfile(
-        candidate=CandidateInfo(summary="MSc ML student targeting early-career AI research and ML engineering."),
+        candidate=CandidateInfo(
+            summary="MSc ML student targeting early-career AI research and ML engineering."
+        ),
         tracks=(
             TrackConfig(
-                id="ai_research", name="AI Research", description="Research engineering and time-series ML",
+                id="ai_research",
+                name="AI Research",
+                description="Research engineering and time-series ML",
                 title_keywords=("research engineer", "applied scientist"),
             ),
             TrackConfig(
-                id="ai_engineering", name="AI Engineering", description="Applied ML systems and PyTorch",
+                id="ai_engineering",
+                name="AI Engineering",
+                description="Applied ML systems and PyTorch",
                 title_keywords=("ml engineer", "ai engineer"),
             ),
         ),
@@ -45,13 +66,18 @@ def _sample_profile() -> CandidateProfile:
 
 def _sample_lead() -> RawLead:
     return make_lead(
-        title="Junior ML Engineer", url="https://example.com/jobs/123",
-        source_id="greenhouse", description="PyTorch role",
+        title="Junior ML Engineer",
+        url="https://example.com/jobs/123",
+        source_id="greenhouse",
+        description="PyTorch role",
     )
 
 
 def _jev_client(
-    handler: Callable[[httpx.Request], httpx.Response], *, api_key: str = "sk-or-test", **kwargs: Any,
+    handler: Callable[[httpx.Request], httpx.Response],
+    *,
+    api_key: str = "sk-or-test",
+    **kwargs: Any,
 ) -> OpenRouterJevClient:
     def _checked(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST" and str(request.url) == OPENROUTER_DECISIONS_URL, (
@@ -65,7 +91,9 @@ def _jev_client(
 def test_secrets_jev_key_resolution_and_isolation(tmp_path) -> None:
     # Plain OpenAI key must NOT be used for OpenRouter Decisions API even with a slash model.
     openai_only = load_secrets(
-        cwd=tmp_path, env={"OPENAI_API_KEY": "sk-openai-only", "OPENAI_MODEL": "deepseek/deepseek-v4"}, home=tmp_path,
+        cwd=tmp_path,
+        env={"OPENAI_API_KEY": "sk-openai-only", "OPENAI_MODEL": "deepseek/deepseek-v4"},
+        home=tmp_path,
     )
     assert openai_only.has_jev is False
     assert openai_only.effective_jev_api_key() is None
@@ -74,7 +102,11 @@ def test_secrets_jev_key_resolution_and_isolation(tmp_path) -> None:
 
     or_secrets = load_secrets(
         cwd=tmp_path,
-        env={"OPENROUTER_API_KEY": "sk-or-secret-123", "JEV_MODEL": "typesafe/jev-latest", "JEV_API_URL": "https://openrouter.ai/api/alpha/decisions"},
+        env={
+            "OPENROUTER_API_KEY": "sk-or-secret-123",
+            "JEV_MODEL": "typesafe/jev-latest",
+            "JEV_API_URL": "https://openrouter.ai/api/alpha/decisions",
+        },
         home=tmp_path,
     )
     assert or_secrets.has_jev is True
@@ -90,7 +122,11 @@ def test_jev_config_and_candidate_validation() -> None:
     cfg = JevConfig()
     assert cfg.enabled is False
     assert cfg.broad_recall is False
-    assert (cfg.model, cfg.reject_threshold, cfg.non_english_reject_threshold) == (DEFAULT_JEV_MODEL, 0.88, 0.95)
+    assert (cfg.model, cfg.reject_threshold, cfg.non_english_reject_threshold) == (
+        DEFAULT_JEV_MODEL,
+        0.88,
+        0.95,
+    )
 
     for fn in (
         lambda: JevConfig(model="   "),
@@ -100,14 +136,26 @@ def test_jev_config_and_candidate_validation() -> None:
         with pytest.raises(ValidationError):
             fn()
 
-    cand = VerifiedCandidate(title="Role", url="https://example.com/1", jev_fit_score=4.25, jev_exceeds_max_years=False)
+    cand = VerifiedCandidate(
+        title="Role", url="https://example.com/1", jev_fit_score=4.25, jev_exceeds_max_years=False
+    )
     assert cand.jev_fit_score == 4.25
     assert cand.jev_exceeds_max_years is False
 
 
 def test_looks_non_english_detection() -> None:
-    assert looks_non_english("Vi søker en dyktig utvikler. Arbeidsoppgaver inkluderer maskinlæring. Søknadsfrist 15. mars.") is True
-    assert looks_non_english("We are hiring a Junior Machine Learning Engineer in Oslo to build PyTorch forecasting models.") is False
+    assert (
+        looks_non_english(
+            "Vi søker en dyktig utvikler. Arbeidsoppgaver inkluderer maskinlæring. Søknadsfrist 15. mars."
+        )
+        is True
+    )
+    assert (
+        looks_non_english(
+            "We are hiring a Junior Machine Learning Engineer in Oslo to build PyTorch forecasting models."
+        )
+        is False
+    )
 
 
 def test_triage_metadata_wire_format_and_parsing() -> None:
@@ -116,21 +164,36 @@ def test_triage_metadata_wire_format_and_parsing() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == "Bearer sk-or-test"
         captured.append(json.loads(request.content.decode("utf-8")))
-        return json_response({
-            "id": "dec-1", "model": "typesafe/jev-1.14",
-            "answers": {
-                "is_plausible_match": {"type": "noul", "noul": 0.91},
-                "is_senior_or_irrelevant": {"type": "noul", "noul": 0.08},
-                "coarse_track": {"type": "choice", "choice": "ai_engineering", "probabilities": {"ai_engineering": 0.84, "ai_research": 0.12, "none": 0.04}},
-            },
-        })
+        return json_response(
+            {
+                "id": "dec-1",
+                "model": "typesafe/jev-1.14",
+                "answers": {
+                    "is_plausible_match": {"type": "noul", "noul": 0.91},
+                    "is_senior_or_irrelevant": {"type": "noul", "noul": 0.08},
+                    "coarse_track": {
+                        "type": "choice",
+                        "choice": "ai_engineering",
+                        "probabilities": {
+                            "ai_engineering": 0.84,
+                            "ai_research": 0.12,
+                            "none": 0.04,
+                        },
+                    },
+                },
+            }
+        )
 
     with _jev_client(handler) as client:
         assert isinstance(client, TriageClient)
         result = client.triage_metadata(_sample_lead(), _sample_profile())
 
     assert len(captured) == 1 and captured[0]["model"] == DEFAULT_JEV_MODEL
-    assert set(captured[0]["questions"].keys()) == {"is_plausible_match", "is_senior_or_irrelevant", "coarse_track"}
+    assert set(captured[0]["questions"].keys()) == {
+        "is_plausible_match",
+        "is_senior_or_irrelevant",
+        "coarse_track",
+    }
     assert result.is_plausible_match_prob == pytest.approx(0.91)
     assert result.is_senior_or_irrelevant_prob == pytest.approx(0.08)
     assert result.coarse_track == "ai_engineering"
@@ -153,14 +216,24 @@ def test_triage_full_text_score_normalization_and_refusal() -> None:
             "track": {"type": "choice", "choice": "ai_research", "confidence": 0.9},
             "seniority": {"type": "choice", "choice": "junior", "confidence": 0.87},
             "profile_fit": {
-                "type": "score", "score": 3.5, "confidence": 0.82,
-                "legend": {"0": "Unrelated", "1": "Weak", "2": "Plausible", "3": "Strong", "4": "Ideal"},
+                "type": "score",
+                "score": 3.5,
+                "confidence": 0.82,
+                "legend": {
+                    "0": "Unrelated",
+                    "1": "Weak",
+                    "2": "Plausible",
+                    "3": "Strong",
+                    "4": "Ideal",
+                },
             },
         },
     }
     with _jev_client(lambda _r: json_response(payload)) as client:
         res = client.triage_full_text(
-            _sample_lead(), "We are looking for a Junior Research Engineer to work on forecasting models in PyTorch.", _sample_profile(),
+            _sample_lead(),
+            "We are looking for a Junior Research Engineer to work on forecasting models in PyTorch.",
+            _sample_profile(),
         )
 
     assert res.is_valid_single_posting_prob == pytest.approx(0.99)
@@ -174,7 +247,16 @@ def test_triage_full_text_score_normalization_and_refusal() -> None:
 
 
 def test_triage_full_text_handles_one_indexed_score_legend() -> None:
-    payload = {"model": "typesafe/jev-1.14", "answers": {"profile_fit": {"type": "score", "score": 4.2, "legend": {"1": "a", "2": "b", "3": "c", "4": "d", "5": "e"}}}}
+    payload = {
+        "model": "typesafe/jev-1.14",
+        "answers": {
+            "profile_fit": {
+                "type": "score",
+                "score": 4.2,
+                "legend": {"1": "a", "2": "b", "3": "c", "4": "d", "5": "e"},
+            }
+        },
+    }
     with _jev_client(lambda _r: json_response(payload)) as client:
         res = client.triage_full_text(_sample_lead(), "Full posting text", _sample_profile())
     assert res.profile_fit_score == pytest.approx(4.2)
@@ -195,9 +277,15 @@ def test_jev_retries_on_429_and_529_and_blocks_redirects() -> None:
 
     with _jev_client(handler, max_retries=2, sleep_fn=sleeps.append) as client:
         res = client.triage_metadata(_sample_lead(), _sample_profile())
-    assert calls == 3 and sleeps[0] == pytest.approx(1.2) and res.is_plausible_match_prob == pytest.approx(0.8)
+    assert (
+        calls == 3
+        and sleeps[0] == pytest.approx(1.2)
+        and res.is_plausible_match_prob == pytest.approx(0.8)
+    )
 
-    with _jev_client(lambda _r: httpx.Response(302, headers={"Location": "https://evil.example/steal"})) as client:
+    with _jev_client(
+        lambda _r: httpx.Response(302, headers={"Location": "https://evil.example/steal"})
+    ) as client:
         with pytest.raises(JevError, match="redirect"):
             client.triage_metadata(_sample_lead(), _sample_profile())
 
@@ -210,7 +298,9 @@ def test_jev_auth_and_invalid_json_errors_never_leak_secret() -> None:
             client.triage_metadata(_sample_lead(), _sample_profile())
         assert secret not in str(exc_info.value)
 
-    with _jev_client(lambda _r: httpx.Response(200, text='{"answers": NaN}'), api_key=secret) as client:
+    with _jev_client(
+        lambda _r: httpx.Response(200, text='{"answers": NaN}'), api_key=secret
+    ) as client:
         with pytest.raises(LLMResponseError):
             client.triage_metadata(_sample_lead(), _sample_profile())
 
@@ -228,11 +318,17 @@ def test_jev_rejects_remote_http_and_userinfo_endpoints_before_sending() -> None
         ("https://user:pass@openrouter.ai/api/alpha/decisions", "userinfo"),
     ):
         with pytest.raises(JevError, match=match):
-            OpenRouterJevClient(api_key="sk-or-test", api_url=bad_url, transport=httpx.MockTransport(fail_if_called))
+            OpenRouterJevClient(
+                api_key="sk-or-test", api_url=bad_url, transport=httpx.MockTransport(fail_if_called)
+            )
     assert called is False
 
     # Loopback HTTP remains permitted for local mocks/proxies.
-    with OpenRouterJevClient(api_key="sk-or-test", api_url="http://127.0.0.1:8080/decisions", transport=httpx.MockTransport(fail_if_called)) as client:
+    with OpenRouterJevClient(
+        api_key="sk-or-test",
+        api_url="http://127.0.0.1:8080/decisions",
+        transport=httpx.MockTransport(fail_if_called),
+    ) as client:
         assert client.endpoint == "http://127.0.0.1:8080/decisions"
 
 
@@ -254,6 +350,7 @@ def test_jev_retries_remote_protocol_error_and_wraps_proxy_error() -> None:
         (httpx.RemoteProtocolError("Server disconnected"), 1, "RemoteProtocolError"),
         (httpx.ProxyError("Proxy tunnel failed"), 0, "ProxyError"),
     ):
+
         def _raise(_r: httpx.Request, err: Exception = exc) -> httpx.Response:
             raise err
 
@@ -272,24 +369,36 @@ def test_jev_treats_out_of_range_and_oversized_numbers_as_missing() -> None:
     )
     with _jev_client(lambda _r: httpx.Response(200, text=raw_body)) as client:
         res = client.triage_full_text(_sample_lead(), "Full text", _sample_profile())
-    assert (res.is_open_prob, res.phd_required_prob, res.pure_frontend_prob, res.profile_fit_score, res.track_confidence) == (None, None, None, None, None)
+    assert (
+        res.is_open_prob,
+        res.phd_required_prob,
+        res.pure_frontend_prob,
+        res.profile_fit_score,
+        res.track_confidence,
+    ) == (None, None, None, None, None)
     assert res.track == "ai_research"
 
 
 def test_jev_track_named_none_does_not_collide_with_no_match_sentinel() -> None:
-    profile = CandidateProfile(tracks=(
-        TrackConfig(id="none", name="None Track", description="Explicit track named none"),
-        TrackConfig(id="ai_research", name="AI Research"),
-    ))
+    profile = CandidateProfile(
+        tracks=(
+            TrackConfig(id="none", name="None Track", description="Explicit track named none"),
+            TrackConfig(id="ai_research", name="AI Research"),
+        )
+    )
     captured_criteria: list[dict[str, str]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         q = json.loads(request.content.decode("utf-8"))["questions"]
         captured_criteria.append((q.get("coarse_track") or q["track"])["criteria"])
-        return json_response({"answers": {
-            "coarse_track": {"type": "choice", "choice": "none", "confidence": 0.9},
-            "track": {"type": "choice", "choice": NO_TRACK_MATCH, "confidence": 0.92},
-        }})
+        return json_response(
+            {
+                "answers": {
+                    "coarse_track": {"type": "choice", "choice": "none", "confidence": 0.9},
+                    "track": {"type": "choice", "choice": NO_TRACK_MATCH, "confidence": 0.92},
+                }
+            }
+        )
 
     with _jev_client(handler) as client:
         meta = client.triage_metadata(_sample_lead(), profile)
@@ -299,16 +408,24 @@ def test_jev_track_named_none_does_not_collide_with_no_match_sentinel() -> None:
 
 
 def test_jev_zero_max_years_criteria_aligns_with_months_requirement() -> None:
-    profile = CandidateProfile(tracks=(TrackConfig(id="ai_research", name="AI Research"),), hard_gates=HardGatesConfig(max_years_required=0))
+    profile = CandidateProfile(
+        tracks=(TrackConfig(id="ai_research", name="AI Research"),),
+        hard_gates=HardGatesConfig(max_years_required=0),
+    )
     years_q = build_full_text_questions(profile)["exceeds_max_years"]
-    assert "months" in years_q["instructions"].lower() and "months" in years_q["criteria"]["true"].lower()
+    assert (
+        "months" in years_q["instructions"].lower()
+        and "months" in years_q["criteria"]["true"].lower()
+    )
     assert "at least 1" not in years_q["criteria"]["true"].lower()
 
 
 def test_jev_loopback_http_ignores_env_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.evil.example:8888")
     monkeypatch.setenv("ALL_PROXY", "http://proxy.evil.example:8888")
-    with OpenRouterJevClient(api_key="sk-or-test", api_url="http://127.0.0.1:8080/decisions") as client:
+    with OpenRouterJevClient(
+        api_key="sk-or-test", api_url="http://127.0.0.1:8080/decisions"
+    ) as client:
         assert client._http_client._trust_env is False
         assert client._http_client._mounts == {}
 
@@ -328,6 +445,7 @@ def test_jev_suppresses_child_httpcore_debug_only_during_request() -> None:
     root_logger.setLevel(logging.DEBUG)
     child_logger.setLevel(logging.DEBUG)
     try:
+
         def handler_fn(_r: httpx.Request) -> httpx.Response:
             child_logger.debug("inside-jev-sensitive-header")
             return json_response({"answers": {}})
@@ -345,6 +463,19 @@ def test_jev_suppresses_child_httpcore_debug_only_during_request() -> None:
 
 
 def test_jev_rejects_oversized_score_legend() -> None:
-    payload = {"answers": {"profile_fit": {"type": "score", "score": 6.5, "legend": {str(i): f"level {i}" for i in range(8)}}}}
+    payload = {
+        "answers": {
+            "profile_fit": {
+                "type": "score",
+                "score": 6.5,
+                "legend": {str(i): f"level {i}" for i in range(8)},
+            }
+        }
+    }
     with _jev_client(lambda _r: json_response(payload)) as client:
-        assert client.triage_full_text(_sample_lead(), "Full text", _sample_profile()).profile_fit_score is None
+        assert (
+            client.triage_full_text(
+                _sample_lead(), "Full text", _sample_profile()
+            ).profile_fit_score
+            is None
+        )

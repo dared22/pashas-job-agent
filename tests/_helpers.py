@@ -50,7 +50,8 @@ class FakeLLMClient:
 
 
 def make_http_client(
-    handler: Callable[[httpx.Request], httpx.Response], **kwargs: Any,
+    handler: Callable[[httpx.Request], httpx.Response],
+    **kwargs: Any,
 ) -> httpx.Client:
     return httpx.Client(transport=httpx.MockTransport(handler), **kwargs)
 

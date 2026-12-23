@@ -13,7 +13,9 @@ if TYPE_CHECKING:
     from job_crawler.models.config import CandidateProfile, RawLead
 
 T = TypeVar("T", bound=BaseModel)
-LedgerStatus = Literal["reported", "pending_delivery", "eligible_unreported", "rejected", "legacy_seen"]
+LedgerStatus = Literal[
+    "reported", "pending_delivery", "eligible_unreported", "rejected", "legacy_seen"
+]
 CompBasis = Literal["employer_disclosed", "estimate"]
 DeliveryChannelType = Literal["terminal", "telegram"]
 ChunkStatus = Literal["pending", "sent", "failed"]
@@ -200,7 +202,9 @@ class TriageClient(Protocol):
     @property
     def endpoint(self) -> str: ...
     def triage_metadata(self, lead: RawLead, profile: CandidateProfile) -> MetadataTriageResult: ...
-    def triage_full_text(self, lead: RawLead, posting_text: str, profile: CandidateProfile) -> FullTextTriageResult: ...
+    def triage_full_text(
+        self, lead: RawLead, posting_text: str, profile: CandidateProfile
+    ) -> FullTextTriageResult: ...
 
 
 @runtime_checkable

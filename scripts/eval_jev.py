@@ -19,21 +19,33 @@ from job_crawler.llm import NO_TRACK_MATCH, JevError, LLMError, OpenRouterJevCli
 from job_crawler.models import CandidateProfile, RawLead
 
 _BOOL_FIELDS = (
-    ("is_open", "is_open_prob"), ("phd_required", "phd_required_prob"),
-    ("security_clearance", "security_clearance_prob"), ("exceeds_max_years", "exceeds_max_years_prob"),
-    ("pure_frontend", "pure_frontend_prob"), ("nontechnical_pm", "nontechnical_pm_prob"),
+    ("is_open", "is_open_prob"),
+    ("phd_required", "phd_required_prob"),
+    ("security_clearance", "security_clearance_prob"),
+    ("exceeds_max_years", "exceeds_max_years_prob"),
+    ("pure_frontend", "pure_frontend_prob"),
+    ("nontechnical_pm", "nontechnical_pm_prob"),
 )
 
 
 def _bool_metrics(pairs: list[tuple[bool, bool]], *, labeled: int) -> dict[str, Any]:
     ans = len(pairs)
-    tp, fp, fn, tn = sum(p and t for p, t in pairs), sum(p and not t for p, t in pairs), sum(not p and t for p, t in pairs), sum(not p and not t for p, t in pairs)
+    tp, fp, fn, tn = (
+        sum(p and t for p, t in pairs),
+        sum(p and not t for p, t in pairs),
+        sum(not p and t for p, t in pairs),
+        sum(not p and not t for p, t in pairs),
+    )
     prec, rec = (tp / (tp + fp) if (tp + fp) else 1.0), (tp / (tp + fn) if (tp + fn) else 1.0)
     f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) else 0.0
     return {
-        "labeled": labeled, "answered": ans, "missing": max(0, labeled - ans),
-        "accuracy": round((tp + tn) / ans, 4) if ans else None, "precision": round(prec, 4) if ans else None,
-        "recall": round(rec, 4) if ans else None, "f1": round(f1, 4) if ans else None,
+        "labeled": labeled,
+        "answered": ans,
+        "missing": max(0, labeled - ans),
+        "accuracy": round((tp + tn) / ans, 4) if ans else None,
+        "precision": round(prec, 4) if ans else None,
+        "recall": round(rec, 4) if ans else None,
+        "f1": round(f1, 4) if ans else None,
     }
 
 
@@ -43,7 +55,9 @@ def _validate_threshold(name: str, value: float) -> float:
     return float(value)
 
 
-def _resolve_profile(*, profile: CandidateProfile | None = None, profile_path: Path | None = None) -> CandidateProfile:
+def _resolve_profile(
+    *, profile: CandidateProfile | None = None, profile_path: Path | None = None
+) -> CandidateProfile:
     if profile is not None:
         return profile
     if profile_path is not None:
@@ -64,29 +78,50 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
         except json.JSONDecodeError as exc:
             raise ValueError(f"Invalid JSON in {path}:{lineno}: {exc.msg}") from None
         if not isinstance(parsed, dict):
-            raise ValueError(f"Expected JSON object in {path}:{lineno}, got {type(parsed).__name__}")
+            raise ValueError(
+                f"Expected JSON object in {path}:{lineno}, got {type(parsed).__name__}"
+            )
         records.append(parsed)
     return records
 
 
 def evaluate_dataset(
-    records: list[dict[str, Any]], *, client: OpenRouterJevClient,
-    profile: CandidateProfile | None = None, profile_path: Path | None = None,
-    threshold: float | None = None, non_english_threshold: float | None = None,
+    records: list[dict[str, Any]],
+    *,
+    client: OpenRouterJevClient,
+    profile: CandidateProfile | None = None,
+    profile_path: Path | None = None,
+    threshold: float | None = None,
+    non_english_threshold: float | None = None,
 ) -> dict[str, Any]:
     for idx, rec in enumerate(records, start=1):
         if not isinstance(rec, dict):
             raise ValueError(f"Expected JSON object at record #{idx}, got {type(rec).__name__}")
     prof = _resolve_profile(profile=profile, profile_path=profile_path)
-    eff_t = _validate_threshold("threshold", prof.jev.reject_threshold if threshold is None else float(threshold))
-    eff_ne = _validate_threshold("non_english_threshold", prof.jev.non_english_reject_threshold if non_english_threshold is None else float(non_english_threshold))
+    eff_t = _validate_threshold(
+        "threshold", prof.jev.reject_threshold if threshold is None else float(threshold)
+    )
+    eff_ne = _validate_threshold(
+        "non_english_threshold",
+        prof.jev.non_english_reject_threshold
+        if non_english_threshold is None
+        else float(non_english_threshold),
+    )
     latencies: list[float] = []
     by_field, field_labeled = {n: [] for n, _ in _BOOL_FIELDS}, {n: 0 for n, _ in _BOOL_FIELDS}
     by_lang, lang_labeled = {"en": [], "non_en": []}, {"en": 0, "non_en": 0}
     track_pairs, track_labeled = [], 0
 
     for idx, rec in enumerate(records):
-        lead = RawLead(title=str(rec.get("title") or f"Job {idx}"), company=str(rec.get("company") or ""), location=str(rec.get("location") or ""), country=rec.get("country"), url=str(rec.get("url") or f"https://example.com/eval/{idx}"), source_id="eval", description=str(rec.get("posting_text") or ""))
+        lead = RawLead(
+            title=str(rec.get("title") or f"Job {idx}"),
+            company=str(rec.get("company") or ""),
+            location=str(rec.get("location") or ""),
+            country=rec.get("country"),
+            url=str(rec.get("url") or f"https://example.com/eval/{idx}"),
+            source_id="eval",
+            description=str(rec.get("posting_text") or ""),
+        )
         t0 = time.perf_counter()
         result = client.triage_full_text(lead, lead.description or "", prof)
         latencies.append((time.perf_counter() - t0) * 1000.0)
@@ -94,16 +129,29 @@ def evaluate_dataset(
             continue
         thresh = eff_ne if result.detected_non_english else eff_t
         raw_lang = str(rec.get("language") or "").strip().lower()
-        bucket = ("en" if raw_lang == "en" else "non_en") if raw_lang else ("non_en" if result.detected_non_english else "en")
+        bucket = (
+            ("en" if raw_lang == "en" else "non_en")
+            if raw_lang
+            else ("non_en" if result.detected_non_english else "en")
+        )
         for lkey, pattr in _BOOL_FIELDS:
             if lkey in labels and isinstance(labels[lkey], bool):
-                field_labeled[lkey] += 1; lang_labeled[bucket] += 1
+                field_labeled[lkey] += 1
+                lang_labeled[bucket] += 1
                 if (prob := getattr(result, pattr)) is not None:
-                    pair = ((prob >= thresh) if lkey != "is_open" else (prob > (1.0 - thresh)), labels[lkey])
-                    by_field[lkey].append(pair); by_lang[bucket].append(pair)
+                    pair = (
+                        (prob >= thresh) if lkey != "is_open" else (prob > (1.0 - thresh)),
+                        labels[lkey],
+                    )
+                    by_field[lkey].append(pair)
+                    by_lang[bucket].append(pair)
         if "track" in labels:
             raw_tr = labels["track"]
-            truth = NO_TRACK_MATCH if raw_tr is None else (c if isinstance(raw_tr, str) and (c := raw_tr.strip().lower()) else None)
+            truth = (
+                NO_TRACK_MATCH
+                if raw_tr is None
+                else (c if isinstance(raw_tr, str) and (c := raw_tr.strip().lower()) else None)
+            )
             if truth is not None:
                 track_labeled += 1
                 if result.track is not None:
@@ -111,15 +159,33 @@ def evaluate_dataset(
 
     sorted_lat = sorted(latencies)
     p95_idx = min(len(sorted_lat) - 1, int(0.95 * len(sorted_lat))) if sorted_lat else 0
-    fields: dict[str, Any] = {n: _bool_metrics(by_field[n], labeled=field_labeled[n]) for n, _ in _BOOL_FIELDS if field_labeled[n] > 0}
+    fields: dict[str, Any] = {
+        n: _bool_metrics(by_field[n], labeled=field_labeled[n])
+        for n, _ in _BOOL_FIELDS
+        if field_labeled[n] > 0
+    }
     if track_labeled > 0:
         ans, correct = len(track_pairs), sum(p == t for p, t in track_pairs)
-        fields["track"] = {"labeled": track_labeled, "answered": ans, "missing": max(0, track_labeled - ans), "correct": correct, "accuracy": round(correct / ans, 4) if ans else None}
+        fields["track"] = {
+            "labeled": track_labeled,
+            "answered": ans,
+            "missing": max(0, track_labeled - ans),
+            "correct": correct,
+            "accuracy": round(correct / ans, 4) if ans else None,
+        }
     return {
-        "model": client.model, "count": len(records), "threshold": eff_t, "non_english_threshold": eff_ne,
+        "model": client.model,
+        "count": len(records),
+        "threshold": eff_t,
+        "non_english_threshold": eff_ne,
         "latency_ms_p50": round(statistics.median(sorted_lat), 1) if sorted_lat else 0.0,
         "latency_ms_p95": round(sorted_lat[p95_idx], 1) if sorted_lat else 0.0,
-        "fields": fields, "languages": {lang: _bool_metrics(by_lang[lang], labeled=lang_labeled[lang]) for lang in ("en", "non_en") if lang_labeled[lang] > 0},
+        "fields": fields,
+        "languages": {
+            lang: _bool_metrics(by_lang[lang], labeled=lang_labeled[lang])
+            for lang in ("en", "non_en")
+            if lang_labeled[lang] > 0
+        },
     }
 
 
@@ -137,16 +203,37 @@ def main(argv: list[str] | None = None) -> int:
     secrets = load_secrets(paths=resolve_paths())
     try:
         profile = _resolve_profile(profile_path=args.profile)
-        eff_t = _validate_threshold("threshold", profile.jev.reject_threshold if args.threshold is None else args.threshold)
-        eff_ne = _validate_threshold("non_english_threshold", profile.jev.non_english_reject_threshold if args.non_english_threshold is None else args.non_english_threshold)
+        eff_t = _validate_threshold(
+            "threshold", profile.jev.reject_threshold if args.threshold is None else args.threshold
+        )
+        eff_ne = _validate_threshold(
+            "non_english_threshold",
+            profile.jev.non_english_reject_threshold
+            if args.non_english_threshold is None
+            else args.non_english_threshold,
+        )
         records = _load_jsonl(args.dataset)
     except (FileNotFoundError, OSError, UnicodeDecodeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    model = args.model.strip() if isinstance(args.model, str) and args.model.strip() else secrets.effective_jev_model(profile.jev.model)
+    model = (
+        args.model.strip()
+        if isinstance(args.model, str) and args.model.strip()
+        else secrets.effective_jev_model(profile.jev.model)
+    )
     try:
-        with OpenRouterJevClient(api_key=secrets.effective_jev_api_key(), api_url=secrets.effective_jev_api_url(), model=model) as client:
-            summary = evaluate_dataset(records, client=client, profile=profile, threshold=eff_t, non_english_threshold=eff_ne)
+        with OpenRouterJevClient(
+            api_key=secrets.effective_jev_api_key(),
+            api_url=secrets.effective_jev_api_url(),
+            model=model,
+        ) as client:
+            summary = evaluate_dataset(
+                records,
+                client=client,
+                profile=profile,
+                threshold=eff_t,
+                non_english_threshold=eff_ne,
+            )
     except (JevError, LLMError, ValueError) as exc:
         print(f"Jev evaluation failed: {_redact_secrets(str(exc), secrets)}", file=sys.stderr)
         return 1

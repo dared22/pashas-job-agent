@@ -25,17 +25,31 @@ _TECH_CHARS = frozenset("_+#")
 _HYPHEN_CHARS = frozenset("-\u2010\u2011\u2012\u2013")
 _HYPHEN_TRANS = str.maketrans({ch: "-" for ch in "\u2010\u2011\u2012\u2013"})
 _STRICT_JOINERS = frozenset("&.")
-_DESCRIPTIVE_SUFFIXES = frozenset({"based", "powered", "driven", "native", "backed", "first", "only"})
+_DESCRIPTIVE_SUFFIXES = frozenset(
+    {"based", "powered", "driven", "native", "backed", "first", "only"}
+)
 _NAME_JOINERS = frozenset("-'\u2019\u2010\u2011")
 
 _DEFAULT_SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
-    ("pytorch", "torch"), ("postgresql", "postgres"), ("kubernetes", "k8s"),
-    ("hugging face", "huggingface", "hf"), ("scikit-learn", "sklearn", "scikit learn"),
-    ("ci/cd", "cicd", "ci-cd"), ("a/b testing", "ab testing", "a/b test", "a/b tests"),
-    ("c++", "cpp"), ("c#", "csharp"), (".net", "dotnet"), ("javascript", "js"), ("typescript", "ts"),
-    ("large language models", "large language model", "llms", "llm"), ("amazon web services", "aws"),
-    ("google cloud platform", "gcp"), ("microsoft azure", "azure"), ("natural language processing", "nlp"),
-    ("machine learning", "ml"), ("deep learning", "dl"),
+    ("pytorch", "torch"),
+    ("postgresql", "postgres"),
+    ("kubernetes", "k8s"),
+    ("hugging face", "huggingface", "hf"),
+    ("scikit-learn", "sklearn", "scikit learn"),
+    ("ci/cd", "cicd", "ci-cd"),
+    ("a/b testing", "ab testing", "a/b test", "a/b tests"),
+    ("c++", "cpp"),
+    ("c#", "csharp"),
+    (".net", "dotnet"),
+    ("javascript", "js"),
+    ("typescript", "ts"),
+    ("large language models", "large language model", "llms", "llm"),
+    ("amazon web services", "aws"),
+    ("google cloud platform", "gcp"),
+    ("microsoft azure", "azure"),
+    ("natural language processing", "nlp"),
+    ("machine learning", "ml"),
+    ("deep learning", "dl"),
 )
 DEFAULT_TECH_ALIASES: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {group[0]: group[1:] for group in _DEFAULT_SYNONYM_GROUPS}
@@ -100,12 +114,19 @@ def extract_pdf_text(pdf_path: Path) -> tuple[str, int]:
 
 def _rejoin_hyphen_wraps(text: str) -> str:
     return _HYPHEN_WRAP_RE.sub(
-        lambda m: m.group(1) if _is_tech(text[m.start() - 1] if m.start() else "") and _is_word(text[m.end()] if m.end() < len(text) else "") else m.group(0),
+        lambda m: (
+            m.group(1)
+            if _is_tech(text[m.start() - 1] if m.start() else "")
+            and _is_word(text[m.end()] if m.end() < len(text) else "")
+            else m.group(0)
+        ),
         text,
     )
 
 
-def _search_bounded(text: str, pattern: re.Pattern[str], ok_fn: Callable[[str, int, int], bool]) -> bool:
+def _search_bounded(
+    text: str, pattern: re.Pattern[str], ok_fn: Callable[[str, int, int], bool]
+) -> bool:
     pos = 0
     while (m := pattern.search(text, pos)) is not None:
         if ok_fn(text, m.start(), m.end()):
@@ -141,7 +162,13 @@ def _contains_term(text: str, term: str) -> bool:
             return False
         if (b1 in _STRICT_JOINERS or b1 in _HYPHEN_CHARS) and _is_tech(b2):
             return False
-        if a1 in _STRICT_JOINERS and _is_word(a2) and not (a1 == "." and cleaned[-1].isdigit() and _is_valid_version_continuation(src, end)):
+        if (
+            a1 in _STRICT_JOINERS
+            and _is_word(a2)
+            and not (
+                a1 == "." and cleaned[-1].isdigit() and _is_valid_version_continuation(src, end)
+            )
+        ):
             return False
         if a1 in _HYPHEN_CHARS and _is_word(a2):
             s_end = end + 1
@@ -177,7 +204,12 @@ def _contains_name(text: str, name: str) -> bool:
         b1, b2 = (src[start - 1] if start > 0 else ""), (src[start - 2] if start > 1 else "")
         a1, a2 = (src[end] if end < len(src) else ""), (src[end + 1] if end + 1 < len(src) else "")
         nch = lambda c: c == "_" or _is_word(c)  # noqa: E731
-        return not (nch(b1) or nch(a1) or (b1 in _NAME_JOINERS and nch(b2)) or (a1 in _NAME_JOINERS and nch(a2)))
+        return not (
+            nch(b1)
+            or nch(a1)
+            or (b1 in _NAME_JOINERS and nch(b2))
+            or (a1 in _NAME_JOINERS and nch(a2))
+        )
 
     folded = _rejoin_hyphen_wraps(_norm(text)).casefold()
     return any(_search_bounded(seg, pat, _ok) for seg in _EMAIL_TOKEN_RE.split(folded))
@@ -188,7 +220,10 @@ def _contains_email(text: str, email: str) -> bool:
     for tok in _EMAIL_TOKEN_RE.findall(text):
         trimmed = tok.rstrip(".")
         if trimmed.casefold() == target or any(
-            len(trimmed) >= 2 and trimmed[0] == lq and trimmed[-1] == rq and trimmed[1:-1].rstrip(".").casefold() == target
+            len(trimmed) >= 2
+            and trimmed[0] == lq
+            and trimmed[-1] == rq
+            and trimmed[1:-1].rstrip(".").casefold() == target
             for lq, rq in _EMAIL_QUOTE_PAIRS
         ):
             return True
@@ -196,8 +231,12 @@ def _contains_email(text: str, email: str) -> bool:
 
 
 def check_pdf_ats_parseability(
-    pdf_path: Path, *, expected_name: str, expected_email: str,
-    expected_sections: Sequence[str] = (), max_pages: int = 1,
+    pdf_path: Path,
+    *,
+    expected_name: str,
+    expected_email: str,
+    expected_sections: Sequence[str] = (),
+    max_pages: int = 1,
 ) -> ATSParseCheck:
     """Validate that a rendered PDF round-trips cleanly through pypdf for ATS compatibility."""
     if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
@@ -227,7 +266,11 @@ def check_pdf_ats_parseability(
         if (sc := _collapse(sec)) and (sk := sc.casefold()) not in seen_secs:
             seen_secs.add(sk)
             esc = re.escape(sc).replace(r"\ ", r"\s+")
-            (found_secs if re.search(rf"(?im)^[ \t]*{esc}[ \t]*:?[ \t]*$", raw_text) else missing_secs).append(sc)
+            (
+                found_secs
+                if re.search(rf"(?im)^[ \t]*{esc}[ \t]*:?[ \t]*$", raw_text)
+                else missing_secs
+            ).append(sc)
     if missing_secs:
         issues.append(f"Missing expected sections: {', '.join(missing_secs)}")
 
@@ -237,18 +280,28 @@ def check_pdf_ats_parseability(
     if has_repl:
         issues.append("Extracted text contains Unicode replacement (U+FFFD) characters.")
     return ATSParseCheck(
-        passed=not issues, page_count=page_count, found_name=found_name, found_email=found_email,
-        found_sections=tuple(found_secs), missing_sections=tuple(missing_secs),
-        has_soft_hyphens=has_soft, has_replacement_chars=has_repl, issues=tuple(issues),
+        passed=not issues,
+        page_count=page_count,
+        found_name=found_name,
+        found_email=found_email,
+        found_sections=tuple(found_secs),
+        missing_sections=tuple(missing_secs),
+        has_soft_hyphens=has_soft,
+        has_replacement_chars=has_repl,
+        issues=tuple(issues),
     )
 
 
-def _build_synonym_lookup(alias_map: Mapping[str, Sequence[str]] | None) -> dict[str, frozenset[str]]:
+def _build_synonym_lookup(
+    alias_map: Mapping[str, Sequence[str]] | None,
+) -> dict[str, frozenset[str]]:
     """Build a transitive bidirectional case-folded equivalence lookup from default + custom aliases."""
     adj: dict[str, set[str]] = {}
     pairs = [(g[0], a) for g in _DEFAULT_SYNONYM_GROUPS for a in g[1:]]
     if alias_map:
-        pairs.extend((c, a) for c, als in alias_map.items() for a in _ensure_seq(als, f"alias_map[{c!r}]"))
+        pairs.extend(
+            (c, a) for c, als in alias_map.items() for a in _ensure_seq(als, f"alias_map[{c!r}]")
+        )
     for a, b in pairs:
         ca, cb = _canonical_keyword(a), _canonical_keyword(b)
         if ca and cb:
@@ -282,25 +335,43 @@ def _equivalence_key(keyword: str, synonym_lookup: Mapping[str, frozenset[str]])
 
 
 def compute_keyword_coverage(
-    cv_text: str, *, must_have: Sequence[str], nice_to_have: Sequence[str] = (),
-    dossier_skills: Sequence[str] = (), alias_map: Mapping[str, Sequence[str]] | None = None,
+    cv_text: str,
+    *,
+    must_have: Sequence[str],
+    nice_to_have: Sequence[str] = (),
+    dossier_skills: Sequence[str] = (),
+    alias_map: Mapping[str, Sequence[str]] | None = None,
 ) -> KeywordCoverageReport:
     """Score weighted keyword coverage of CV text and classify missed terms as reframeable vs true gaps."""
-    for name, val in (("must_have", must_have), ("nice_to_have", nice_to_have), ("dossier_skills", dossier_skills)):
+    for name, val in (
+        ("must_have", must_have),
+        ("nice_to_have", nice_to_have),
+        ("dossier_skills", dossier_skills),
+    ):
         _ensure_seq(val, name)
     norm_cv, syn, seen = _norm(cv_text), _build_synonym_lookup(alias_map), set()
 
     def _dedupe(items: Sequence[str]) -> tuple[str, ...]:
-        return tuple(c for raw in items if (c := _collapse(raw)) and (k := _equivalence_key(c, syn)) not in seen and not seen.add(k))
+        return tuple(
+            c
+            for raw in items
+            if (c := _collapse(raw))
+            and (k := _equivalence_key(c, syn)) not in seen
+            and not seen.add(k)
+        )
 
     clean_must, clean_nice = _dedupe(must_have), _dedupe(nice_to_have)
     dossier_entries = [c for s in dossier_skills if (c := _collapse(s))]
-    dossier_variants = {v for e in dossier_entries for k in (_canonical_keyword(e),) for v in (k, *syn.get(k, ()))}
+    dossier_variants = {
+        v for e in dossier_entries for k in (_canonical_keyword(e),) for v in (k, *syn.get(k, ()))
+    }
 
     def _part(kws: tuple[str, ...]) -> tuple[list[str], list[str]]:
         hit, miss = [], []
         for kw in kws:
-            (hit if any(_contains_term(norm_cv, v) for v in _expand_variants(kw, syn)) else miss).append(kw)
+            (
+                hit if any(_contains_term(norm_cv, v) for v in _expand_variants(kw, syn)) else miss
+            ).append(kw)
         return hit, miss
 
     cov_must, miss_must = _part(clean_must)
@@ -308,15 +379,25 @@ def compute_keyword_coverage(
     reframeable, true_gaps = [], []
     for kw in (*miss_must, *miss_nice):
         vs = _expand_variants(kw, syn)
-        in_dos = any(_canonical_keyword(v) in dossier_variants for v in vs) or any(_contains_term(e, v) for e in dossier_entries for v in vs)
+        in_dos = any(_canonical_keyword(v) in dossier_variants for v in vs) or any(
+            _contains_term(e, v) for e in dossier_entries for v in vs
+        )
         (reframeable if in_dos else true_gaps).append(kw)
 
     mt, nt = len(clean_must), len(clean_nice)
     mr, nr = (len(cov_must) / mt) if mt else 1.0, (len(cov_nice) / nt) if nt else 1.0
-    weighted = round(((0.65 * mr + 0.35 * nr) if (mt and nt) else (mr if mt else (nr if nt else 1.0))) * 100.0, 2)
+    weighted = round(
+        ((0.65 * mr + 0.35 * nr) if (mt and nt) else (mr if mt else (nr if nt else 1.0))) * 100.0, 2
+    )
     return KeywordCoverageReport(
-        must_have_total=mt, nice_to_have_total=nt, covered_must_have=tuple(cov_must),
-        covered_nice_to_have=tuple(cov_nice), missing_must_have=tuple(miss_must),
-        missing_nice_to_have=tuple(miss_nice), reframeable_in_dossier=tuple(reframeable),
-        true_gaps=tuple(true_gaps), weighted_score=weighted, must_have_coverage=round(mr * 100.0, 2),
+        must_have_total=mt,
+        nice_to_have_total=nt,
+        covered_must_have=tuple(cov_must),
+        covered_nice_to_have=tuple(cov_nice),
+        missing_must_have=tuple(miss_must),
+        missing_nice_to_have=tuple(miss_nice),
+        reframeable_in_dossier=tuple(reframeable),
+        true_gaps=tuple(true_gaps),
+        weighted_score=weighted,
+        must_have_coverage=round(mr * 100.0, 2),
     )

@@ -16,7 +16,13 @@ from typer.testing import CliRunner
 
 from _helpers import json_response, make_http_client
 from job_crawler.cli.app import (
-    CLIContext, CLIServices, DeliverOptions, RunOptions, RunResult, _redact_secrets, create_app,
+    CLIContext,
+    CLIServices,
+    DeliverOptions,
+    RunOptions,
+    RunResult,
+    _redact_secrets,
+    create_app,
 )
 from job_crawler.cli.components import DoctorCheck
 from job_crawler.config.io import default_sources_config, legacy_default_profile
@@ -31,7 +37,10 @@ from job_crawler.models import DigestArtifact, SelectedJob
 from job_crawler.models import SourceAttempt
 from job_crawler.tui.app import PashasJobAgentApp, ViewId
 from job_crawler.tui.backend import (
-    TUIBackend, detect_pasted_api_key, inspect_path_input, normalize_dropped_path,
+    TUIBackend,
+    detect_pasted_api_key,
+    inspect_path_input,
+    normalize_dropped_path,
 )
 from job_crawler.tui.modals import CVFileBrowserModal, CVOnboardingModal, ModelPickerModal
 from job_crawler.tui.theme import render_brand_logo
@@ -71,33 +80,95 @@ async def _home_cmd(pilot: Any, text: str) -> None:
 
 
 def _sample_run(dry_run: bool = False) -> RunResult:
-    job = SelectedJob(title="Graduate Machine Learning Engineer", company="Fjord AI AS", location="Oslo, Norway", country="NO", url=_SAMPLE_URL, source="finn", lane="ai_engineering", seniority="graduate", score=88, signals=("PyTorch", "Python", "time series"), deadline="2026-11-20", why="Strong PyTorch and time-series forecasting fit in Oslo.")
-    art = DigestArtifact(generated_at="2026-10-15T10:00:00+00:00", message=f"💼 JOB RADAR · 15 OCT\n1 fresh match\n\n🔗 {_SAMPLE_URL}", selected_urls=(job.url,), selected_jobs=(job,), sources=(SourceAttempt(id="finn", country="NO", status="ok", fetched_count=12, new_count=1),), warnings=())
-    rec = build_delivery_record(art.message, delivery_id="deliv-001", channel="telegram", selected_urls=(job.url,))
-    return RunResult(artifact=art, dry_run=dry_run, delivery_result=None if dry_run else DeliveryResult(record=rec, delivered=True, sent_chunks=1, failed_chunks=0, total_chunks=1))
+    job = SelectedJob(
+        title="Graduate Machine Learning Engineer",
+        company="Fjord AI AS",
+        location="Oslo, Norway",
+        country="NO",
+        url=_SAMPLE_URL,
+        source="finn",
+        lane="ai_engineering",
+        seniority="graduate",
+        score=88,
+        signals=("PyTorch", "Python", "time series"),
+        deadline="2026-11-20",
+        why="Strong PyTorch and time-series forecasting fit in Oslo.",
+    )
+    art = DigestArtifact(
+        generated_at="2026-10-15T10:00:00+00:00",
+        message=f"💼 JOB RADAR · 15 OCT\n1 fresh match\n\n🔗 {_SAMPLE_URL}",
+        selected_urls=(job.url,),
+        selected_jobs=(job,),
+        sources=(
+            SourceAttempt(id="finn", country="NO", status="ok", fetched_count=12, new_count=1),
+        ),
+        warnings=(),
+    )
+    rec = build_delivery_record(
+        art.message, delivery_id="deliv-001", channel="telegram", selected_urls=(job.url,)
+    )
+    return RunResult(
+        artifact=art,
+        dry_run=dry_run,
+        delivery_result=None
+        if dry_run
+        else DeliveryResult(
+            record=rec, delivered=True, sent_chunks=1, failed_chunks=0, total_chunks=1
+        ),
+    )
 
 
 def _setup_workspace(tmp_path: Path) -> tuple[TUIBackend, list[RunOptions], list[DeliverOptions]]:
-    paths = resolve_paths(config_dir=tmp_path / "config", state_dir=tmp_path / "state", home=tmp_path)
+    paths = resolve_paths(
+        config_dir=tmp_path / "config", state_dir=tmp_path / "state", home=tmp_path
+    )
     save_profile(legacy_default_profile(), paths.profile_path)
     save_sources(default_sources_config(), paths.sources_path)
     paths.last_digest_path.parent.mkdir(parents=True, exist_ok=True)
-    paths.last_digest_path.write_text(f"💼 JOB RADAR · 15 OCT\n🔗 {_SAMPLE_URL}\n", encoding="utf-8")
-    rec = build_delivery_record(f"💼 JOB RADAR · 15 OCT\n🔗 {_SAMPLE_URL}", delivery_id="deliv-existing", channel="telegram", selected_urls=(_SAMPLE_URL,))
+    paths.last_digest_path.write_text(
+        f"💼 JOB RADAR · 15 OCT\n🔗 {_SAMPLE_URL}\n", encoding="utf-8"
+    )
+    rec = build_delivery_record(
+        f"💼 JOB RADAR · 15 OCT\n🔗 {_SAMPLE_URL}",
+        delivery_id="deliv-existing",
+        channel="telegram",
+        selected_urls=(_SAMPLE_URL,),
+    )
     DeliveryStore(paths.deliveries_path).upsert(rec)
 
     run_calls: list[RunOptions] = []
     deliv_calls: list[DeliverOptions] = []
     svcs = CLIServices(
         run_handler=lambda _c, o: (run_calls.append(o), _sample_run(dry_run=o.dry_run))[1],
-        deliver_handler=lambda _c, o: (deliv_calls.append(o), DeliveryResult(record=rec, delivered=True, sent_chunks=1, failed_chunks=0, total_chunks=1))[1],
-        doctor_network_checker=lambda _c, _p, _s: [DoctorCheck("Network: FINN.no", "ok", "Job search reachable (HTTP 200)"), DoctorCheck("Network: LLM", "ok", "Reachable (HTTP 200)")],
+        deliver_handler=lambda _c, o: (
+            deliv_calls.append(o),
+            DeliveryResult(
+                record=rec, delivered=True, sent_chunks=1, failed_chunks=0, total_chunks=1
+            ),
+        )[1],
+        doctor_network_checker=lambda _c, _p, _s: [
+            DoctorCheck("Network: FINN.no", "ok", "Job search reachable (HTTP 200)"),
+            DoctorCheck("Network: LLM", "ok", "Reachable (HTTP 200)"),
+        ],
     )
-    return TUIBackend(paths=paths, services=svcs, env={"OPENAI_API_KEY": "sk-test-tui", "OPENAI_MODEL": "gpt-4o-mini"}, home=tmp_path), run_calls, deliv_calls
+    return (
+        TUIBackend(
+            paths=paths,
+            services=svcs,
+            env={"OPENAI_API_KEY": "sk-test-tui", "OPENAI_MODEL": "gpt-4o-mini"},
+            home=tmp_path,
+        ),
+        run_calls,
+        deliv_calls,
+    )
 
 
 def test_brand_logo_responsive_tiers() -> None:
-    wide, medium, compact = render_brand_logo(120).plain, render_brand_logo(65).plain, render_brand_logo(40).plain
+    wide, medium, compact = (
+        render_brand_logo(120).plain,
+        render_brand_logo(65).plain,
+        render_brand_logo(40).plain,
+    )
     assert "█" in wide and len(wide.splitlines()) == 5
     assert "█" in medium and len(medium.splitlines()) > 5
     assert "PashasJobAgent" in compact
@@ -125,7 +196,11 @@ def test_tui_navigation_home_quick_bar_and_crawl_flow(tmp_path: Path) -> None:
 
             await _go(pilot, "discover")
             await _click(pilot, app, "#btn-run-dry", wait_workers=True)
-            assert len(run_calls) == 1 and run_calls[0].dry_run is True and app.query_one("#discover-table", DataTable).row_count == 1
+            assert (
+                len(run_calls) == 1
+                and run_calls[0].dry_run is True
+                and app.query_one("#discover-table", DataTable).row_count == 1
+            )
             det = _rendered(app.query_one("#discover-detail", Static))
             assert "Graduate Machine Learning Engineer" in det and _SAMPLE_URL in det
 
@@ -136,7 +211,11 @@ def test_tui_navigation_home_quick_bar_and_crawl_flow(tmp_path: Path) -> None:
             await _go(pilot, "profile")
             app.query_one("#prof-primary-countries", Input).value = "NO, NL, CH"
             await _click(pilot, app, "#btn-profile-save")
-            assert load_profile(backend.paths.profile_path).geography.primary_countries == ("NO", "NL", "CH")
+            assert load_profile(backend.paths.profile_path).geography.primary_countries == (
+                "NO",
+                "NL",
+                "CH",
+            )
 
             await _go(pilot, "deliveries")
             assert app.query_one("#deliveries-table", DataTable).row_count == 1
@@ -158,7 +237,9 @@ def test_tui_navigation_home_quick_bar_and_crawl_flow(tmp_path: Path) -> None:
 
             await _go(pilot, "schedule")
             await _click(pilot, app, "#btn-sched-launchd")
-            assert "com.pashasjobagent.job-crawler" in _rendered(app.query_one("#sched-output", Static))
+            assert "com.pashasjobagent.job-crawler" in _rendered(
+                app.query_one("#sched-output", Static)
+            )
 
     asyncio.run(_run())
 
@@ -230,15 +311,30 @@ def test_tui_model_switcher_chinese_models_and_openrouter_key(tmp_path: Path) ->
             await _click(pilot, app.screen, "#model-save")
 
             meta = _rendered(app.query_one("#home-meta-bar", Static))
-            assert "deepseek/deepseek-v4.1-flash" in meta and "OpenRouter" in meta and _file_mode(backend.paths.config_env_path) == 0o600
+            assert (
+                "deepseek/deepseek-v4.1-flash" in meta
+                and "OpenRouter" in meta
+                and _file_mode(backend.paths.config_env_path) == 0o600
+            )
             loaded = load_secrets(paths=backend.paths, env={}, home=tmp_path)
-            assert loaded.openai_model == "deepseek/deepseek-v4.1-flash" and loaded.uses_openrouter is True
-            assert loaded.effective_llm_base_url() == OPENROUTER_BASE_URL and loaded.effective_llm_api_key() == "sk-or-v1-secret-test-123"
-            assert "sk-or-v1-secret-test-123" not in _redact_secrets("leak sk-or-v1-secret-test-123 here", loaded)
+            assert (
+                loaded.openai_model == "deepseek/deepseek-v4.1-flash"
+                and loaded.uses_openrouter is True
+            )
+            assert (
+                loaded.effective_llm_base_url() == OPENROUTER_BASE_URL
+                and loaded.effective_llm_api_key() == "sk-or-v1-secret-test-123"
+            )
+            assert "sk-or-v1-secret-test-123" not in _redact_secrets(
+                "leak sk-or-v1-secret-test-123 here", loaded
+            )
 
             client = OpenAICompatClient.from_secrets(loaded)
             try:
-                assert client.model == "deepseek/deepseek-v4.1-flash" and "openrouter.ai" in client.base_url
+                assert (
+                    client.model == "deepseek/deepseek-v4.1-flash"
+                    and "openrouter.ai" in client.base_url
+                )
             finally:
                 client.close()
 
@@ -250,7 +346,10 @@ def test_tui_model_switcher_chinese_models_and_openrouter_key(tmp_path: Path) ->
             await _press(pilot, "m")
             app.screen.query_one("#model-custom-id", Input).value = "qwen/qwen4-max"
             await _click(pilot, app.screen, "#model-save")
-            assert app.snapshot.secrets.openai_model == "qwen/qwen4-max" and app.snapshot.secrets.uses_openrouter is True
+            assert (
+                app.snapshot.secrets.openai_model == "qwen/qwen4-max"
+                and app.snapshot.secrets.uses_openrouter is True
+            )
 
             app.action_open_model_picker()
             await pilot.pause()
@@ -258,7 +357,11 @@ def test_tui_model_switcher_chinese_models_and_openrouter_key(tmp_path: Path) ->
             app.screen.query_one("#model-provider", Select).value = "openai"
             await _click(pilot, app.screen, "#model-save")
             rel = load_secrets(paths=backend.paths, env={}, home=tmp_path)
-            assert rel.openai_model == "gpt-4.1-mini" and rel.openai_base_url is None and rel.uses_openrouter is False
+            assert (
+                rel.openai_model == "gpt-4.1-mini"
+                and rel.openai_base_url is None
+                and rel.uses_openrouter is False
+            )
 
     asyncio.run(_run())
 
@@ -268,12 +371,20 @@ def test_fetch_openrouter_models_merges_live_catalog_and_excludes_batch_tee(tmp_
 
     def handler(req: httpx.Request) -> httpx.Response:
         assert (req.method, str(req.url)) == ("GET", f"{OPENROUTER_BASE_URL}/models")
-        return json_response({"data": [
-            {"id": "qwen/qwen4-max", "name": "Qwen 4 Max", "context_length": 256000},
-            {"id": "qwen/qwen4-next-custom", "name": "Qwen 4 Next", "context_length": 131072},
-            {"id": "deepseek/deepseek-v4.1-flash:batch", "name": "Ignore Batch"},
-            {"id": "qwen/qwen4-35b-a3b:tee", "name": "Ignore TEE"},
-        ]})
+        return json_response(
+            {
+                "data": [
+                    {"id": "qwen/qwen4-max", "name": "Qwen 4 Max", "context_length": 256000},
+                    {
+                        "id": "qwen/qwen4-next-custom",
+                        "name": "Qwen 4 Next",
+                        "context_length": 131072,
+                    },
+                    {"id": "deepseek/deepseek-v4.1-flash:batch", "name": "Ignore Batch"},
+                    {"id": "qwen/qwen4-35b-a3b:tee", "name": "Ignore TEE"},
+                ]
+            }
+        )
 
     with make_http_client(handler) as client:
         by_id = {m.model_id: m for m in backend.fetch_openrouter_models(client=client)}
@@ -281,7 +392,10 @@ def test_fetch_openrouter_models_merges_live_catalog_and_excludes_batch_tee(tmp_
         assert k in by_id
     for k in ("deepseek/deepseek-v4.1-flash:batch", "qwen/qwen4-35b-a3b:tee"):
         assert k not in by_id
-    assert by_id["qwen/qwen4-next-custom"].origin == "China" and "131k ctx" in by_id["qwen/qwen4-next-custom"].notes
+    assert (
+        by_id["qwen/qwen4-next-custom"].origin == "China"
+        and "131k ctx" in by_id["qwen/qwen4-next-custom"].notes
+    )
 
 
 def test_tui_worker_errors_stay_inline_without_crashing(tmp_path: Path) -> None:
@@ -290,7 +404,8 @@ def test_tui_worker_errors_stay_inline_without_crashing(tmp_path: Path) -> None:
     cv.write_text("# Candidate\nPython PyTorch ML\n", encoding="utf-8")
     backend.services = CLIServices(
         init_handler=lambda _c, _o: (_ for _ in ()).throw(RuntimeError("model not found 404")),  # type: ignore[arg-type]
-        run_handler=backend.services.run_handler, deliver_handler=backend.services.deliver_handler,
+        run_handler=backend.services.run_handler,
+        deliver_handler=backend.services.deliver_handler,
         doctor_network_checker=backend.services.doctor_network_checker,
     )
 
@@ -318,7 +433,20 @@ def test_tui_telegram_guided_setup_detect_and_test(tmp_path: Path) -> None:
         if key == ("GET", f"{tg_base}/getMe"):
             return json_response({"ok": True, "result": {"username": "pashas_job_bot"}})
         if key == ("GET", f"{tg_base}/getUpdates?limit=20"):
-            return json_response({"ok": True, "result": [{"update_id": 1, "message": {"chat": {"id": 987654321, "first_name": "Pasha"}, "text": "/start"}}]})
+            return json_response(
+                {
+                    "ok": True,
+                    "result": [
+                        {
+                            "update_id": 1,
+                            "message": {
+                                "chat": {"id": 987654321, "first_name": "Pasha"},
+                                "text": "/start",
+                            },
+                        }
+                    ],
+                }
+            )
         if key == ("POST", f"{tg_base}/sendMessage"):
             sent.append(json.loads(req.content.decode("utf-8")))
             return json_response({"ok": True, "result": {"message_id": 42}})
@@ -327,11 +455,16 @@ def test_tui_telegram_guided_setup_detect_and_test(tmp_path: Path) -> None:
     with make_http_client(handler) as client:
         bot, cid, msg = backend.detect_telegram_chat("123456:SECRET_TOK", client=client)
         assert bot == "pashas_job_bot" and cid == "987654321" and "@pashas_job_bot" in msg
-        assert "987654321" in backend.send_telegram_test_message(bot_token="123456:SECRET_TOK", chat_id=cid, client=client)
+        assert "987654321" in backend.send_telegram_test_message(
+            bot_token="123456:SECRET_TOK", chat_id=cid, client=client
+        )
         assert sent[0]["chat_id"] == "987654321"
 
     def fail_handler(req: httpx.Request) -> httpx.Response:
-        assert (req.method, str(req.url)) == ("GET", "https://api.telegram.org/bot999999:NEVER_LEAK_THIS/getMe")
+        assert (req.method, str(req.url)) == (
+            "GET",
+            "https://api.telegram.org/bot999999:NEVER_LEAK_THIS/getMe",
+        )
         return httpx.Response(401, json={"ok": False, "description": "Unauthorized"})
 
     with make_http_client(fail_handler) as client:
@@ -340,7 +473,10 @@ def test_tui_telegram_guided_setup_detect_and_test(tmp_path: Path) -> None:
         assert "NEVER_LEAK_THIS" not in str(exc.value)
 
     def ok_false_handler(req: httpx.Request) -> httpx.Response:
-        assert (req.method, str(req.url)) == ("GET", "https://api.telegram.org/bot999999:NEVER_LEAK_THIS/getMe")
+        assert (req.method, str(req.url)) == (
+            "GET",
+            "https://api.telegram.org/bot999999:NEVER_LEAK_THIS/getMe",
+        )
         return json_response({"ok": False, "description": "Bad request for 999999:NEVER_LEAK_THIS"})
 
     with make_http_client(ok_false_handler) as client:
@@ -348,7 +484,11 @@ def test_tui_telegram_guided_setup_detect_and_test(tmp_path: Path) -> None:
             backend.detect_telegram_chat("999999:NEVER_LEAK_THIS", client=client)
         assert "[REDACTED]" in str(exc.value) and "NEVER_LEAK_THIS" not in str(exc.value)
 
-    backend.detect_telegram_chat = lambda _tok=None, **_kw: ("pashas_job_bot", "987654321", "Connected to @pashas_job_bot — detected Chat ID 987654321 (Pasha).")  # type: ignore[method-assign]
+    backend.detect_telegram_chat = lambda _tok=None, **_kw: (
+        "pashas_job_bot",
+        "987654321",
+        "Connected to @pashas_job_bot — detected Chat ID 987654321 (Pasha).",
+    )  # type: ignore[method-assign]
     backend.send_telegram_test_message = lambda **_kw: "Test message sent to Chat ID 987654321!"  # type: ignore[method-assign]
 
     async def _run() -> None:
@@ -363,8 +503,13 @@ def test_tui_telegram_guided_setup_detect_and_test(tmp_path: Path) -> None:
             assert app.screen.query_one("#tg-chat-id", Input).value == "987654321"
             await _click(pilot, app.screen, "#tg-save-test", wait_workers=True)
             loaded = load_secrets(paths=backend.paths, env={}, home=tmp_path)
-            assert loaded.get_telegram_bot_token() == "123456:TEST_BOT_TOKEN" and loaded.telegram_chat_id == "987654321"
-            assert loaded.has_telegram is True and _file_mode(backend.paths.config_env_path) == 0o600
+            assert (
+                loaded.get_telegram_bot_token() == "123456:TEST_BOT_TOKEN"
+                and loaded.telegram_chat_id == "987654321"
+            )
+            assert (
+                loaded.has_telegram is True and _file_mode(backend.paths.config_env_path) == 0o600
+            )
 
     asyncio.run(_run())
 
@@ -396,14 +541,22 @@ def test_path_normalization_and_cv_inspection(tmp_path: Path) -> None:
     assert docx_file not in dir_res.candidates
 
     partial_res = inspect_path_input(str(cv_dir / "Pash"), home=tmp_path)
-    assert partial_res is not None and partial_res.kind == "partial" and cv_file in partial_res.candidates
+    assert (
+        partial_res is not None
+        and partial_res.kind == "partial"
+        and cv_file in partial_res.candidates
+    )
 
     for cmd in ("finn", "profile", "deepseek", "run", "Fjord"):
         assert inspect_path_input(cmd, home=tmp_path) is None
 
     # OpenRouter API key detection masks secret
     key_info = detect_pasted_api_key("sk-or-v1-abcdef1234567890wxyz")
-    assert key_info is not None and key_info[0] == "openrouter" and "abcdef1234567890" not in key_info[1]
+    assert (
+        key_info is not None
+        and key_info[0] == "openrouter"
+        and "abcdef1234567890" not in key_info[1]
+    )
     assert detect_pasted_api_key("hello world") is None
 
 
@@ -454,7 +607,9 @@ def test_home_main_box_accepts_cv_path_and_auto_previews(tmp_path: Path) -> None
 
 
 def test_guided_first_run_setup_checklist_file_browser_and_schedule_presets(tmp_path: Path) -> None:
-    paths = resolve_paths(config_dir=tmp_path / "config", state_dir=tmp_path / "state", home=tmp_path)
+    paths = resolve_paths(
+        config_dir=tmp_path / "config", state_dir=tmp_path / "state", home=tmp_path
+    )
     backend = TUIBackend(paths=paths, env={}, home=tmp_path)
 
     async def _run() -> None:
@@ -481,13 +636,17 @@ def test_guided_first_run_setup_checklist_file_browser_and_schedule_presets(tmp_
             await _click(pilot, app, "#btn-step-model")
             assert isinstance(app.screen, ModelPickerModal)
             app.screen.query_one("#model-custom-id", Input).value = "deepseek/deepseek-v4.1-flash"
-            app.screen.query_one("#model-openrouter-key", Input).value = "sk-or-v1-setupkey1234567890"
+            app.screen.query_one(
+                "#model-openrouter-key", Input
+            ).value = "sk-or-v1-setupkey1234567890"
             await _click(pilot, app.screen, "#model-save")
             assert app.query_one("#home-setup-card").display is True
             assert app.query_one("#btn-step-model", Button).has_class("-step-done")
             assert app.query_one("#btn-step-cv", Button).variant == "primary"
             assert "1 of 2" in _rendered(app.query_one("#home-setup-title", Static))
-            assert "deepseek/deepseek-v4.1-flash" in _rendered(app.query_one("#status-pill-box", Static))
+            assert "deepseek/deepseek-v4.1-flash" in _rendered(
+                app.query_one("#status-pill-box", Static)
+            )
 
             # Complete Step 2 (save profile) -> Setup card collapses into Ready Quick Actions
             save_profile(legacy_default_profile(), paths.profile_path)

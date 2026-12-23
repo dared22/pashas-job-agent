@@ -17,7 +17,9 @@ from job_crawler.onboarding.prompts import MAX_CV_PROMPT_CHARS, prepare_cv_text_
 MAX_VOICE_SAMPLES = 5
 MIN_BULLET_CHARS, MIN_BULLET_WORDS, MAX_BULLET_CHARS = 15, 3, 300
 
-_EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.[A-Za-z]{2,}$")
+_EMAIL_RE = re.compile(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.[A-Za-z]{2,}$"
+)
 _HOST_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 _LEADING_BULLET_RE = re.compile(r"^(?:[•●▪◦‣–—-]\s+|\*\s+)")
 _PLACEHOLDER_RE = re.compile(r"\b(?:TODO|TBD|FIXME|lorem\s+ipsum)\b|\[insert\b", re.IGNORECASE)
@@ -77,11 +79,22 @@ def save_dossier(dossier: CandidateDossier, path: Path | str) -> Path:
 
 def _is_valid_email(value: str) -> bool:
     local, sep, _ = value.partition("@")
-    return bool(value and sep) and ".." not in value and not local.startswith(".") and not local.endswith(".") and _EMAIL_RE.fullmatch(value) is not None
+    return (
+        bool(value and sep)
+        and ".." not in value
+        and not local.startswith(".")
+        and not local.endswith(".")
+        and _EMAIL_RE.fullmatch(value) is not None
+    )
 
 
 def _is_valid_url(value: str) -> bool:
-    if not value or _WHITESPACE_OR_CTL_RE.search(value) or "\\" in value or value.startswith(("//", ":")):
+    if (
+        not value
+        or _WHITESPACE_OR_CTL_RE.search(value)
+        or "\\" in value
+        or value.startswith(("//", ":"))
+    ):
         return False
     if match := _EXPLICIT_SCHEME_RE.match(value):
         head, rest = match.group(1), match.group(2)
@@ -101,14 +114,26 @@ def _is_valid_url(value: str) -> bool:
     except ValueError:
         return False
     if (
-        parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not (host := parsed.hostname)
-        or parsed.username is not None or parsed.password is not None or "@" in parsed.netloc
-        or parsed.netloc.endswith(":") or (port is not None and not (1 <= port <= 65535))
-        or ".." in host or host.startswith(".") or host.endswith(".")
+        parsed.scheme.lower() not in ("http", "https")
+        or not parsed.netloc
+        or not (host := parsed.hostname)
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or parsed.netloc.endswith(":")
+        or (port is not None and not (1 <= port <= 65535))
+        or ".." in host
+        or host.startswith(".")
+        or host.endswith(".")
     ):
         return False
     labels = host.split(".")
-    return len(labels) >= 2 and all(_HOST_LABEL_RE.fullmatch(lb) for lb in labels) and len(labels[-1]) >= 2 and labels[-1].isalpha()
+    return (
+        len(labels) >= 2
+        and all(_HOST_LABEL_RE.fullmatch(lb) for lb in labels)
+        and len(labels[-1]) >= 2
+        and labels[-1].isalpha()
+    )
 
 
 def validate_dossier(dossier: CandidateDossier) -> DossierValidationResult:
@@ -129,7 +154,11 @@ def validate_dossier(dossier: CandidateDossier) -> DossierValidationResult:
     ):
         if raw_url and not _is_valid_url(raw_url):
             errors.append(f"{msg_prefix}: {raw_url!r}")
-    warnings.extend(f"publication '{p.id}' highlight_author {p.highlight_author!r} does not appear in authors" for p in dossier.publications if p.highlight_author and p.highlight_author not in p.authors)
+    warnings.extend(
+        f"publication '{p.id}' highlight_author {p.highlight_author!r} does not appear in authors"
+        for p in dossier.publications
+        if p.highlight_author and p.highlight_author not in p.authors
+    )
 
     if not dossier.experiences and not dossier.education:
         errors.append("dossier must contain at least one experience or education entry")
@@ -143,12 +172,16 @@ def validate_dossier(dossier: CandidateDossier) -> DossierValidationResult:
     if not dossier.skills:
         warnings.append("no skill groups provided")
     else:
-        warnings.extend(f"skill group '{g.category}' has no items" for g in dossier.skills if not g.items)
+        warnings.extend(
+            f"skill group '{g.category}' has no items" for g in dossier.skills if not g.items
+        )
 
     banned = tuple((p, p.casefold()) for p in dossier.style.banned_phrases)
     if dossier.profile_summary and banned:
         low_sum = dossier.profile_summary.casefold()
-        warnings.extend(f"profile_summary contains banned phrase {p!r}" for p, lo in banned if lo in low_sum)
+        warnings.extend(
+            f"profile_summary contains banned phrase {p!r}" for p, lo in banned if lo in low_sum
+        )
 
     for section, entries in (("experience", dossier.experiences), ("project", dossier.projects)):
         for entry in entries:
@@ -157,29 +190,69 @@ def validate_dossier(dossier: CandidateDossier) -> DossierValidationResult:
             for b in entry.bullets:
                 text = b.text
                 if len(text) < MIN_BULLET_CHARS or len(text.split()) < MIN_BULLET_WORDS:
-                    warnings.append(f"bullet '{b.id}' is very short ({len(text)} chars, {len(text.split())} words)")
+                    warnings.append(
+                        f"bullet '{b.id}' is very short ({len(text)} chars, {len(text.split())} words)"
+                    )
                 if len(text) > MAX_BULLET_CHARS:
-                    warnings.append(f"bullet '{b.id}' is very long ({len(text)} chars); consider tightening")
+                    warnings.append(
+                        f"bullet '{b.id}' is very long ({len(text)} chars); consider tightening"
+                    )
                 if _LEADING_BULLET_RE.match(text):
                     warnings.append(f"bullet '{b.id}' starts with a redundant bullet marker")
                 if "\u00ad" in text or "\ufffd" in text:
-                    warnings.append(f"bullet '{b.id}' contains soft-hyphen or replacement characters")
+                    warnings.append(
+                        f"bullet '{b.id}' contains soft-hyphen or replacement characters"
+                    )
                 if _PLACEHOLDER_RE.search(text):
                     warnings.append(f"bullet '{b.id}' appears to contain placeholder text")
                 if banned:
                     low = text.casefold()
-                    warnings.extend(f"bullet '{b.id}' contains banned phrase {p!r}" for p, lo in banned if lo in low)
+                    warnings.extend(
+                        f"bullet '{b.id}' contains banned phrase {p!r}"
+                        for p, lo in banned
+                        if lo in low
+                    )
     return DossierValidationResult(valid=not errors, errors=tuple(errors), warnings=tuple(warnings))
 
 
-def build_dossier_bootstrap_user_prompt(cv_text: str, *, max_chars: int = MAX_CV_PROMPT_CHARS) -> str:
+def build_dossier_bootstrap_user_prompt(
+    cv_text: str, *, max_chars: int = MAX_CV_PROMPT_CHARS
+) -> str:
     bounded, truncated = prepare_cv_text_for_llm(cv_text, max_chars=max_chars)
-    note = f"\nNote: The CV was truncated to the first {len(bounded):,} characters.\n" if truncated else "\n"
+    note = (
+        f"\nNote: The CV was truncated to the first {len(bounded):,} characters.\n"
+        if truncated
+        else "\n"
+    )
     return f"Parse the candidate CV below into the structured CandidateDossier JSON schema. Include every section present in the CV without inventing any metrics, dates, skills, or facts.{note}\n<cv_text>\n{bounded}\n</cv_text>"
 
 
-def bootstrap_dossier_from_cv(cv_path: Path | str, llm_client: LLMClient, *, max_chars: int = MAX_CV_PROMPT_CHARS) -> CandidateDossier:
+def bootstrap_dossier_from_cv(
+    cv_path: Path | str, llm_client: LLMClient, *, max_chars: int = MAX_CV_PROMPT_CHARS
+) -> CandidateDossier:
     extracted = extract_cv(cv_path)
-    dossier = llm_client.complete_json(DOSSIER_BOOTSTRAP_SYSTEM_PROMPT, build_dossier_bootstrap_user_prompt(extracted.text, max_chars=max_chars), CandidateDossier)
-    indexed = sorted(((b.priority, idx, b.text) for idx, b in enumerate(b for e in (*dossier.experiences, *dossier.projects) for b in e.bullets)), key=lambda x: x[:2])
-    return dossier.model_copy(update={"style": dossier.style.model_copy(update={"voice_samples": tuple(dict.fromkeys(t for _, _, t in indexed))[:MAX_VOICE_SAMPLES]})})
+    dossier = llm_client.complete_json(
+        DOSSIER_BOOTSTRAP_SYSTEM_PROMPT,
+        build_dossier_bootstrap_user_prompt(extracted.text, max_chars=max_chars),
+        CandidateDossier,
+    )
+    indexed = sorted(
+        (
+            (b.priority, idx, b.text)
+            for idx, b in enumerate(
+                b for e in (*dossier.experiences, *dossier.projects) for b in e.bullets
+            )
+        ),
+        key=lambda x: x[:2],
+    )
+    return dossier.model_copy(
+        update={
+            "style": dossier.style.model_copy(
+                update={
+                    "voice_samples": tuple(dict.fromkeys(t for _, _, t in indexed))[
+                        :MAX_VOICE_SAMPLES
+                    ]
+                }
+            )
+        }
+    )

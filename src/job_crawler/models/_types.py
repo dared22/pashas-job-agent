@@ -50,11 +50,17 @@ def normalize_country_code(value: str, *, strict: bool = False) -> str:
     return code
 
 
-def normalize_country_tuple(values: tuple[str, ...] | list[str], *, strict: bool = True) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(c for raw in values if (c := normalize_country_code(raw, strict=strict))))
+def normalize_country_tuple(
+    values: tuple[str, ...] | list[str], *, strict: bool = True
+) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(c for raw in values if (c := normalize_country_code(raw, strict=strict)))
+    )
 
 
-def _clean_str(value: Any, *, req: bool = False, allow_int: bool = False, allow_float: bool = False) -> str:
+def _clean_str(
+    value: Any, *, req: bool = False, allow_int: bool = False, allow_float: bool = False
+) -> str:
     if value is None:
         if req:
             raise ValueError("expected non-empty string, got NoneType")
@@ -77,7 +83,9 @@ def _clean_str(value: Any, *, req: bool = False, allow_int: bool = False, allow_
 
 def _no_bool(value: Any, *, require_int: bool = False) -> Any:
     if isinstance(value, bool) or (require_int and not isinstance(value, int)):
-        raise ValueError(f"expected {'integer' if require_int else 'number'}, got {type(value).__name__}")
+        raise ValueError(
+            f"expected {'integer' if require_int else 'number'}, got {type(value).__name__}"
+        )
     return value
 
 
@@ -129,7 +137,9 @@ def _opt_true_bool(value: Any) -> bool:
     return value
 
 
-def validate_str_mapping(value: Any, *, field_name: str, as_tuples: bool = False) -> MappingProxyType[str, Any]:
+def validate_str_mapping(
+    value: Any, *, field_name: str, as_tuples: bool = False
+) -> MappingProxyType[str, Any]:
     if value is None:
         return MappingProxyType({})
     if not isinstance(value, Mapping):
@@ -149,25 +159,50 @@ def none_to_empty(value: Any) -> Any:
 
 
 CountryCode = Annotated[str, AfterValidator(lambda v: normalize_country_code(v, strict=True))]
-BlankableCountryCode = Annotated[str | None, AfterValidator(lambda v: None if v is None or not v.strip() else normalize_country_code(v, strict=True))]
-CountryTuple = Annotated[tuple[str, ...], AfterValidator(lambda v: normalize_country_tuple(v, strict=True))]
+BlankableCountryCode = Annotated[
+    str | None,
+    AfterValidator(
+        lambda v: None if v is None or not v.strip() else normalize_country_code(v, strict=True)
+    ),
+]
+CountryTuple = Annotated[
+    tuple[str, ...], AfterValidator(lambda v: normalize_country_tuple(v, strict=True))
+]
 ProbFloat = Annotated[float, Field(ge=0.0, le=1.0), AfterValidator(_finite_float)]
 ThresholdFloat = Annotated[float, Field(ge=0.5, le=1.0), AfterValidator(_finite_float)]
 FitScoreFloat = Annotated[float, Field(ge=1.0, le=5.0), AfterValidator(_finite_float)]
 OptStr = Annotated[str, BeforeValidator(_clean_str)]
 OptDateStr = Annotated[str, BeforeValidator(lambda v: _clean_str(v, allow_int=True))]
-OptScalarStr = Annotated[str, BeforeValidator(lambda v: _clean_str(v, allow_int=True, allow_float=True))]
+OptScalarStr = Annotated[
+    str, BeforeValidator(lambda v: _clean_str(v, allow_int=True, allow_float=True))
+]
 ReqStr = Annotated[str, BeforeValidator(lambda v: _clean_str(v, req=True))]
 SlugId = Annotated[str, BeforeValidator(_slug)]
 JobId = Annotated[str, AfterValidator(_job_id)]
 CleanStrTuple = Annotated[tuple[str, ...], BeforeValidator(lambda v: _str_tuple(v, dedupe=True))]
 ParagraphTuple = Annotated[tuple[str, ...], BeforeValidator(lambda v: _str_tuple(v, dedupe=False))]
 StrictPosInt = Annotated[int, BeforeValidator(lambda v: _no_bool(v, require_int=True)), Field(ge=1)]
-ConfidenceInt = Annotated[int, BeforeValidator(lambda v: _no_bool(v, require_int=True)), Field(ge=0, le=100)]
-ScorePercentFloat = Annotated[float, BeforeValidator(lambda v: _finite_float(v, strict_type=True)), Field(ge=0.0, le=100.0)]
-RubricScoreFloat = Annotated[float, BeforeValidator(lambda v: _finite_float(v, strict_type=True)), Field(ge=0.0, le=10.0)]
+ConfidenceInt = Annotated[
+    int, BeforeValidator(lambda v: _no_bool(v, require_int=True)), Field(ge=0, le=100)
+]
+ScorePercentFloat = Annotated[
+    float, BeforeValidator(lambda v: _finite_float(v, strict_type=True)), Field(ge=0.0, le=100.0)
+]
+RubricScoreFloat = Annotated[
+    float, BeforeValidator(lambda v: _finite_float(v, strict_type=True)), Field(ge=0.0, le=10.0)
+]
 OptInt = Annotated[int | None, BeforeValidator(_no_bool)]
-OptFiniteFloat = Annotated[float | None, BeforeValidator(_no_bool), AfterValidator(lambda v: _finite_float(v, opt=True))]
+OptFiniteFloat = Annotated[
+    float | None, BeforeValidator(_no_bool), AfterValidator(lambda v: _finite_float(v, opt=True))
+]
 OptTrueBool = Annotated[bool, BeforeValidator(_opt_true_bool)]
-StrMap = Annotated[MappingProxyType[str, str], BeforeValidator(lambda v: validate_str_mapping(v, field_name="mapping")), PlainSerializer(dict)]
-AliasMap = Annotated[MappingProxyType[str, tuple[str, ...]], BeforeValidator(lambda v: validate_str_mapping(v, field_name="skill_aliases", as_tuples=True)), PlainSerializer(lambda v: {k: list(xs) for k, xs in v.items()})]
+StrMap = Annotated[
+    MappingProxyType[str, str],
+    BeforeValidator(lambda v: validate_str_mapping(v, field_name="mapping")),
+    PlainSerializer(dict),
+]
+AliasMap = Annotated[
+    MappingProxyType[str, tuple[str, ...]],
+    BeforeValidator(lambda v: validate_str_mapping(v, field_name="skill_aliases", as_tuples=True)),
+    PlainSerializer(lambda v: {k: list(xs) for k, xs in v.items()}),
+]

@@ -12,21 +12,38 @@ from unittest import mock
 import pytest
 from typer.testing import CliRunner
 
-from job_crawler.apply import AssistedApplyResult, format_qa_answers_for_clipboard, run_assisted_apply
+from job_crawler.apply import (
+    AssistedApplyResult,
+    format_qa_answers_for_clipboard,
+    run_assisted_apply,
+)
 from job_crawler.cli.app import CLIServices, create_app
 from job_crawler.cli.services import RuntimeFactories, build_default_services
-from job_crawler.config import default_sources_config, legacy_default_profile, save_profile, save_sources
+from job_crawler.config import (
+    default_sources_config,
+    legacy_default_profile,
+    save_profile,
+    save_sources,
+)
 from job_crawler.documents.models import ATSParseCheck, KeywordCoverageReport
 from job_crawler.dossier import load_dossier, save_dossier
 from job_crawler.models import PostingSnapshot
 from job_crawler.models.dossier import (
-    CandidateDossier, EducationEntry, ExperienceEntry, IdentityInfo, SkillGroup, StyleConfig,
+    CandidateDossier,
+    EducationEntry,
+    ExperienceEntry,
+    IdentityInfo,
+    SkillGroup,
+    StyleConfig,
     VerifiedBullet,
 )
 from job_crawler.models import VerifiedCandidate
 from job_crawler.models import SourceAttempt
 from job_crawler.models import (
-    AdversarialCritique, ApplicationPacketResult, TailorRoundRecord, VerificationReport,
+    AdversarialCritique,
+    ApplicationPacketResult,
+    TailorRoundRecord,
+    VerificationReport,
 )
 from job_crawler.pipeline.postings import list_posting_snapshots, save_posting_snapshot
 from job_crawler.tracker.store import ApplicationStore
@@ -222,7 +239,11 @@ def _write_fake_packet(
             {
                 "job_id": snapshot.job_id,
                 "best_round": 1,
-                "match_report": {"overall_fit": 78.0, "true_gaps": list(true_gaps), "reframeable_terms": ["PyTorch"]},
+                "match_report": {
+                    "overall_fit": 78.0,
+                    "true_gaps": list(true_gaps),
+                    "reframeable_terms": ["PyTorch"],
+                },
                 "ats_before": ats_before.model_dump(mode="json"),
                 "ats_after": ats_after.model_dump(mode="json"),
                 "ats_parse": ats_parse.model_dump(mode="json"),
@@ -269,7 +290,13 @@ def _write_fake_packet(
 
 
 class _FakeLLMClient:
-    def __init__(self, response: Any, *, base_url: str = "https://api.openai.com/v1", model: str = "gpt-5-mini") -> None:
+    def __init__(
+        self,
+        response: Any,
+        *,
+        base_url: str = "https://api.openai.com/v1",
+        model: str = "gpt-5-mini",
+    ) -> None:
         self.response = response
         self.base_url = base_url
         self.model = model
@@ -431,7 +458,11 @@ def test_run_caches_posting_snapshots_only_when_not_dry_run(tmp_path: Path) -> N
         open=True,
         evidence_verified=True,
     )
-    attempts = [SourceAttempt(id="greenhouse:optiver", country="NL", status="ok", fetched_count=1, new_count=1)]
+    attempts = [
+        SourceAttempt(
+            id="greenhouse:optiver", country="NL", status="ok", fetched_count=1, new_count=1
+        )
+    ]
     fake_extraction = mock.Mock(candidates=[candidate], triage=None)
 
     factories = RuntimeFactories(
@@ -442,12 +473,22 @@ def test_run_caches_posting_snapshots_only_when_not_dry_run(tmp_path: Path) -> N
 
     with (
         mock.patch("job_crawler.cli.services.discover_leads", return_value=([], attempts)),
-        mock.patch("job_crawler.cli.services.run_extraction_pipeline", return_value=fake_extraction),
+        mock.patch(
+            "job_crawler.cli.services.run_extraction_pipeline", return_value=fake_extraction
+        ),
     ):
         # Dry run must NOT persist posting snapshots
         dry_res = runner.invoke(
             app,
-            ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "run", "--dry-run"],
+            [
+                "--plain",
+                "--config-dir",
+                str(cfg_dir),
+                "--state-dir",
+                str(state_dir),
+                "run",
+                "--dry-run",
+            ],
         )
         assert dry_res.exit_code == 0, dry_res.output
         assert list_posting_snapshots(state_dir / "postings") == []
@@ -455,7 +496,15 @@ def test_run_caches_posting_snapshots_only_when_not_dry_run(tmp_path: Path) -> N
         # Real run MUST persist posting snapshots
         real_res = runner.invoke(
             app,
-            ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "run", "--no-deliver"],
+            [
+                "--plain",
+                "--config-dir",
+                str(cfg_dir),
+                "--state-dir",
+                str(state_dir),
+                "run",
+                "--no-deliver",
+            ],
         )
         assert real_res.exit_code == 0, real_res.output
         snaps = list_posting_snapshots(state_dir / "postings")
@@ -473,16 +522,30 @@ def test_run_caches_posting_snapshots_only_when_not_dry_run(tmp_path: Path) -> N
 def test_dossier_init_validate_and_show_cli(tmp_path: Path) -> None:
     cfg_dir, state_dir = tmp_path / "cfg", tmp_path / "state"
     cv_file = tmp_path / "cv.md"
-    cv_file.write_text("# Ada Lovelace\nML Engineer Intern at Nordic AI Labs\nPython, PyTorch\n", encoding="utf-8")
+    cv_file.write_text(
+        "# Ada Lovelace\nML Engineer Intern at Nordic AI Labs\nPython, PyTorch\n", encoding="utf-8"
+    )
 
     fake_llm = _FakeLLMClient(_sample_dossier())
     factories = RuntimeFactories(llm_client_factory=lambda _: fake_llm, now_fn=lambda: FIXED_NOW)
-    app = create_app(build_default_services(factories), env={"OPENAI_API_KEY": "sk-test-key"}, is_tty=True)
+    app = create_app(
+        build_default_services(factories), env={"OPENAI_API_KEY": "sk-test-key"}, is_tty=True
+    )
 
     # Declining disclosure aborts before calling LLM
     declined = runner.invoke(
         app,
-        ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "dossier", "init", "--from-cv", str(cv_file)],
+        [
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "dossier",
+            "init",
+            "--from-cv",
+            str(cv_file),
+        ],
         input="n\n",
     )
     assert declined.exit_code == 1
@@ -494,8 +557,16 @@ def test_dossier_init_validate_and_show_cli(tmp_path: Path) -> None:
     ok = runner.invoke(
         app,
         [
-            "--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir),
-            "dossier", "init", "--from-cv", str(cv_file), "--accept-disclosure",
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "dossier",
+            "init",
+            "--from-cv",
+            str(cv_file),
+            "--accept-disclosure",
         ],
     )
     assert ok.exit_code == 0, ok.output
@@ -510,8 +581,16 @@ def test_dossier_init_validate_and_show_cli(tmp_path: Path) -> None:
     blocked_overwrite = runner.invoke(
         app,
         [
-            "--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir),
-            "dossier", "init", "--from-cv", str(cv_file), "--accept-disclosure",
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "dossier",
+            "init",
+            "--from-cv",
+            str(cv_file),
+            "--accept-disclosure",
         ],
         input="n\n",
     )
@@ -521,7 +600,15 @@ def test_dossier_init_validate_and_show_cli(tmp_path: Path) -> None:
     # `dossier validate` passes
     val_ok = runner.invoke(
         app,
-        ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "dossier", "validate"],
+        [
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "dossier",
+            "validate",
+        ],
     )
     assert val_ok.exit_code == 0, val_ok.output
     _assert_no_ansi(val_ok.output)
@@ -542,7 +629,15 @@ def test_dossier_init_validate_and_show_cli(tmp_path: Path) -> None:
     save_dossier(_sample_dossier(email="not-an-email"), cfg_dir / "dossier.yaml")
     val_bad = runner.invoke(
         app,
-        ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "dossier", "validate"],
+        [
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "dossier",
+            "validate",
+        ],
     )
     assert val_bad.exit_code == 1
     assert "INVALID" in val_bad.output
@@ -556,8 +651,20 @@ def test_dossier_init_validate_and_show_cli(tmp_path: Path) -> None:
 def test_tailor_cli_by_job_id_and_top_n_with_and_without_critic(tmp_path: Path) -> None:
     cfg_dir, state_dir = tmp_path / "cfg", tmp_path / "state"
     save_dossier(_sample_dossier(), cfg_dir / "dossier.yaml")
-    snap_high = _sample_snapshot(job_id="aaaa111122223333", title="Quant ML Intern", company="Jane Street", url="https://jobs.lever.co/janestreet/1", score=95)
-    snap_low = _sample_snapshot(job_id="bbbb444455556666", title="Junior Data Engineer", company="Acme", url="https://jobs.lever.co/acme/2", score=72)
+    snap_high = _sample_snapshot(
+        job_id="aaaa111122223333",
+        title="Quant ML Intern",
+        company="Jane Street",
+        url="https://jobs.lever.co/janestreet/1",
+        score=95,
+    )
+    snap_low = _sample_snapshot(
+        job_id="bbbb444455556666",
+        title="Junior Data Engineer",
+        company="Acme",
+        url="https://jobs.lever.co/acme/2",
+        score=72,
+    )
     save_posting_snapshot(snap_low, state_dir / "postings")
     save_posting_snapshot(snap_high, state_dir / "postings")
 
@@ -569,7 +676,9 @@ def test_tailor_cli_by_job_id_and_top_n_with_and_without_critic(tmp_path: Path) 
         critic_factory_calls += 1
         return _FakeLLMClient(None, model="critic-model")
 
-    def _fake_tailor(dossier: Any, snapshot: PostingSnapshot, llm_client: Any, **kwargs: Any) -> ApplicationPacketResult:
+    def _fake_tailor(
+        dossier: Any, snapshot: PostingSnapshot, llm_client: Any, **kwargs: Any
+    ) -> ApplicationPacketResult:
         seen_calls.append({"job_id": snapshot.job_id, **kwargs})
         pkt = _write_fake_packet(
             kwargs["output_root"],
@@ -608,8 +717,17 @@ def test_tailor_cli_by_job_id_and_top_n_with_and_without_critic(tmp_path: Path) 
         res1 = runner.invoke(
             app,
             [
-                "--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "tailor",
-                snap_low.job_id, "--max-rounds", "2", "--feedback-file", str(notes),
+                "--plain",
+                "--config-dir",
+                str(cfg_dir),
+                "--state-dir",
+                str(state_dir),
+                "tailor",
+                snap_low.job_id,
+                "--max-rounds",
+                "2",
+                "--feedback-file",
+                str(notes),
             ],
         )
         assert res1.exit_code == 0, res1.output
@@ -623,13 +741,31 @@ def test_tailor_cli_by_job_id_and_top_n_with_and_without_critic(tmp_path: Path) 
         assert seen_calls[-1]["enable_critic"] is True
         assert seen_calls[-1]["critic_client"] is not None
 
-        by_id = ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "tailor", snap_low.job_id]
+        by_id = [
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "tailor",
+            snap_low.job_id,
+        ]
         models = ["--review-model", "alpha", "--review-model", "beta"]
         assert runner.invoke(app, by_id + models[:2]).exit_code == 2
         assert runner.invoke(app, by_id + models + ["--no-critic"]).exit_code == 2
-        panel = runner.invoke(app, by_id + models + [
-            "--case-answer-file", str(notes), "--target-score", "9.5", "--letter-model", "editor",
-        ])
+        panel = runner.invoke(
+            app,
+            by_id
+            + models
+            + [
+                "--case-answer-file",
+                str(notes),
+                "--target-score",
+                "9.5",
+                "--letter-model",
+                "editor",
+            ],
+        )
         assert panel.exit_code == 0, panel.output
         assert seen_calls[-1]["letter_client"].model == "editor"
         assert seen_calls[-1]["case_response"] == "Explain the trade-off."
@@ -640,7 +776,17 @@ def test_tailor_cli_by_job_id_and_top_n_with_and_without_critic(tmp_path: Path) 
         # Tailor --top 1 --no-critic picks highest score and skips critic client
         res2 = runner.invoke(
             app,
-            ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "tailor", "--top", "1", "--no-critic"],
+            [
+                "--plain",
+                "--config-dir",
+                str(cfg_dir),
+                "--state-dir",
+                str(state_dir),
+                "tailor",
+                "--top",
+                "1",
+                "--no-critic",
+            ],
         )
         assert res2.exit_code == 0, res2.output
         assert "Quant ML Intern" in res2.output
@@ -654,7 +800,17 @@ def test_tailor_cli_by_job_id_and_top_n_with_and_without_critic(tmp_path: Path) 
         # Passing both job_id and --top fails with exit code 2
         res_both = runner.invoke(
             app,
-            ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "tailor", snap_low.job_id, "--top", "2"],
+            [
+                "--plain",
+                "--config-dir",
+                str(cfg_dir),
+                "--state-dir",
+                str(state_dir),
+                "tailor",
+                snap_low.job_id,
+                "--top",
+                "2",
+            ],
         )
         assert res_both.exit_code == 2
 
@@ -690,7 +846,16 @@ def test_review_cli_displays_artifacts_and_handles_approve_skip_quit(tmp_path: P
     # --no-prompt displays artifacts without modifying status
     no_prompt = runner.invoke(
         app,
-        ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "review", snap.job_id, "--no-prompt"],
+        [
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "review",
+            snap.job_id,
+            "--no-prompt",
+        ],
     )
     assert no_prompt.exit_code == 0, no_prompt.output
     _assert_no_ansi(no_prompt.output)
@@ -721,7 +886,15 @@ def test_review_cli_displays_artifacts_and_handles_approve_skip_quit(tmp_path: P
     # Interactive Skip transitions to withdrawn
     skip_res = runner.invoke(
         app,
-        ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "review", snap.job_id],
+        [
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "review",
+            snap.job_id,
+        ],
         input="s\n",
     )
     assert skip_res.exit_code == 0, skip_res.output
@@ -758,8 +931,16 @@ def test_apply_cli_assisted_and_dry_run(tmp_path: Path) -> None:
     dry = runner.invoke(
         app,
         [
-            "--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir),
-            "apply", snap.job_id, "--assisted", "--mark-submitted", "--dry-run",
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "apply",
+            snap.job_id,
+            "--assisted",
+            "--mark-submitted",
+            "--dry-run",
         ],
     )
     assert dry.exit_code == 0, dry.output
@@ -771,8 +952,15 @@ def test_apply_cli_assisted_and_dry_run(tmp_path: Path) -> None:
     real = runner.invoke(
         app,
         [
-            "--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir),
-            "apply", snap.job_id, "--assisted", "--mark-submitted",
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "apply",
+            snap.job_id,
+            "--assisted",
+            "--mark-submitted",
         ],
     )
     assert real.exit_code == 0, real.output
@@ -786,7 +974,16 @@ def test_apply_cli_assisted_and_dry_run(tmp_path: Path) -> None:
     # --no-assisted rejected
     bad_mode = runner.invoke(
         app,
-        ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "apply", snap.job_id, "--no-assisted"],
+        [
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "apply",
+            snap.job_id,
+            "--no-assisted",
+        ],
     )
     assert bad_mode.exit_code == 2
 
@@ -799,11 +996,30 @@ def test_apply_cli_assisted_and_dry_run(tmp_path: Path) -> None:
 def test_track_list_set_and_stats_cli(tmp_path: Path) -> None:
     cfg_dir, state_dir = tmp_path / "cfg", tmp_path / "state"
     store = ApplicationStore(state_dir / "applications.json")
-    s1 = _sample_snapshot(job_id="1111222233334444", title="ML Intern", company="Optiver", url="https://boards.greenhouse.io/optiver/1", score=90)
-    s2 = _sample_snapshot(job_id="5555666677778888", title="Quant Dev", company="IMC", url="https://boards.greenhouse.io/imc/2", score=84)
+    s1 = _sample_snapshot(
+        job_id="1111222233334444",
+        title="ML Intern",
+        company="Optiver",
+        url="https://boards.greenhouse.io/optiver/1",
+        score=90,
+    )
+    s2 = _sample_snapshot(
+        job_id="5555666677778888",
+        title="Quant Dev",
+        company="IMC",
+        url="https://boards.greenhouse.io/imc/2",
+        score=84,
+    )
     store.upsert_from_snapshot(s1, now=FIXED_NOW)
     store.upsert_from_snapshot(s2, now=FIXED_NOW)
-    store.record_packet(s1.job_id, packet_dir=state_dir / "packets" / s1.job_id, ats_score_before=40.0, ats_score_after=80.0, critic_score=8.5, now=FIXED_NOW)
+    store.record_packet(
+        s1.job_id,
+        packet_dir=state_dir / "packets" / s1.job_id,
+        ats_score_before=40.0,
+        ats_score_after=80.0,
+        critic_score=8.5,
+        now=FIXED_NOW,
+    )
 
     app = create_app(CLIServices())
 
@@ -811,8 +1027,17 @@ def test_track_list_set_and_stats_cli(tmp_path: Path) -> None:
     set_res = runner.invoke(
         app,
         [
-            "--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir),
-            "track", "set", s1.job_id, "interviewing", "--note", "Technical screen Friday",
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "track",
+            "set",
+            s1.job_id,
+            "interviewing",
+            "--note",
+            "Technical screen Friday",
         ],
     )
     assert set_res.exit_code == 0, set_res.output
@@ -825,7 +1050,17 @@ def test_track_list_set_and_stats_cli(tmp_path: Path) -> None:
     # track list filtered by status
     list_res = runner.invoke(
         app,
-        ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "track", "list", "--status", "interviewing"],
+        [
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "track",
+            "list",
+            "--status",
+            "interviewing",
+        ],
     )
     assert list_res.exit_code == 0, list_res.output
     _assert_no_ansi(list_res.output)
@@ -835,7 +1070,17 @@ def test_track_list_set_and_stats_cli(tmp_path: Path) -> None:
     # track list invalid status fails
     bad_status = runner.invoke(
         app,
-        ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "track", "list", "--status", "bogus"],
+        [
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "track",
+            "list",
+            "--status",
+            "bogus",
+        ],
     )
     assert bad_status.exit_code == 2
 
@@ -891,10 +1136,17 @@ def test_tailor_failure_redacts_critic_api_key_and_base_url_credentials(tmp_path
     )
     res = runner.invoke(
         app,
-        ["--plain", "--config-dir", str(cfg_dir), "--state-dir", str(state_dir), "tailor", "a1b2c3d4e5f60718"],
+        [
+            "--plain",
+            "--config-dir",
+            str(cfg_dir),
+            "--state-dir",
+            str(state_dir),
+            "tailor",
+            "a1b2c3d4e5f60718",
+        ],
     )
     assert res.exit_code == 1
     assert "[REDACTED]" in res.output
     for leaked in (critic_key, critic_user, critic_pass, critic_tok):
         assert leaked not in res.output
-

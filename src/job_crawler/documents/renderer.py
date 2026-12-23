@@ -41,7 +41,8 @@ class _CVLayoutProfile(NamedTuple):
 
     def to_sys_inputs(self, data_json: str) -> dict[str, str]:
         return {
-            "data": data_json, "compact_level": str(self.compact_level),
+            "data": data_json,
+            "compact_level": str(self.compact_level),
             **{k: f"{getattr(self, k):g}" for k in self._fields[1:-1]},
         }
 
@@ -75,7 +76,9 @@ class DocumentRenderError(RuntimeError):
         self.published = published
 
 
-def _prepare_compiler(template_path: Path | None, default_template: Path, max_pages: int) -> tuple[Path, typst.Compiler]:
+def _prepare_compiler(
+    template_path: Path | None, default_template: Path, max_pages: int
+) -> tuple[Path, typst.Compiler]:
     if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
         raise ValueError("max_pages must be a positive integer")
     resolved = Path(template_path) if template_path is not None else default_template
@@ -88,7 +91,9 @@ def _prepare_compiler(template_path: Path | None, default_template: Path, max_pa
         raise DocumentRenderError(f"Typst compilation failed for '{template.name}': {exc}") from exc
 
 
-def _compile_format(compiler: typst.Compiler, template_name: str, fmt: str, sys_inputs: dict[str, str]) -> list[bytes]:
+def _compile_format(
+    compiler: typst.Compiler, template_name: str, fmt: str, sys_inputs: dict[str, str]
+) -> list[bytes]:
     try:
         raw = compiler.compile(format=fmt, sys_inputs=sys_inputs)
     except Exception as exc:
@@ -100,17 +105,23 @@ def _compile_format(compiler: typst.Compiler, template_name: str, fmt: str, sys_
     else:
         pages = []
     if not pages:
-        raise DocumentRenderError(f"Typst compilation produced empty {'SVG ' if fmt == 'svg' else ''}output for '{template_name}'.")
+        raise DocumentRenderError(
+            f"Typst compilation produced empty {'SVG ' if fmt == 'svg' else ''}output for '{template_name}'."
+        )
     return pages
 
 
-def _compile_pdf(compiler: typst.Compiler, template_name: str, sys_inputs: dict[str, str]) -> tuple[bytes, str, int]:
+def _compile_pdf(
+    compiler: typst.Compiler, template_name: str, sys_inputs: dict[str, str]
+) -> tuple[bytes, str, int]:
     pdf_bytes = _compile_format(compiler, template_name, "pdf", sys_inputs)[0]
     try:
         text, pages = extract_pdf_bytes_text(pdf_bytes)
         return pdf_bytes, text, pages
     except ValueError as exc:
-        raise DocumentRenderError(f"Rendered PDF from '{template_name}' could not be parsed: {exc}") from exc
+        raise DocumentRenderError(
+            f"Rendered PDF from '{template_name}' could not be parsed: {exc}"
+        ) from exc
 
 
 def _parse_svg_float(raw: str | None) -> float:
@@ -120,7 +131,14 @@ def _parse_svg_float(raw: str | None) -> float:
 def _compose(m: _Affine, t: _Affine) -> _Affine:
     a, b, c, d, e, f = m
     a2, b2, c2, d2, e2, f2 = t
-    return (a * a2 + c * b2, b * a2 + d * b2, a * c2 + c * d2, b * c2 + d * d2, a * e2 + c * f2 + e, b * e2 + d * f2 + f)
+    return (
+        a * a2 + c * b2,
+        b * a2 + d * b2,
+        a * c2 + c * d2,
+        b * c2 + d * d2,
+        a * e2 + c * f2 + e,
+        b * e2 + d * f2 + f,
+    )
 
 
 def _apply_svg_transform(transform: str, m: _Affine) -> _Affine:
@@ -190,7 +208,12 @@ def _svg_path_bbox(path_data: str) -> _BBox | None:
             if idx + 6 >= n:
                 break
             _inc(x, y)
-            rx, ry, ex, ey = abs(float(tokens[idx])), abs(float(tokens[idx + 1])), float(tokens[idx + 5]), float(tokens[idx + 6])
+            rx, ry, ex, ey = (
+                abs(float(tokens[idx])),
+                abs(float(tokens[idx + 1])),
+                float(tokens[idx + 5]),
+                float(tokens[idx + 6]),
+            )
             idx += 7
             ex, ey = (x + ex, y + ey) if rel else (ex, ey)
             _inc(ex, ey)
@@ -203,7 +226,11 @@ def _svg_path_bbox(path_data: str) -> _BBox | None:
 
 
 def _collect_svg_bbox(
-    root: ET.Element, symbol_bounds: dict[str, _BBox], *, skip_defs: bool, skip_root_white_bg: bool,
+    root: ET.Element,
+    symbol_bounds: dict[str, _BBox],
+    *,
+    skip_defs: bool,
+    skip_root_white_bg: bool,
 ) -> _BBox | None:
     min_x = min_y = math.inf
     max_x = max_y = -math.inf
@@ -214,7 +241,12 @@ def _collect_svg_bbox(
         a, b, c, d, e, f = m
         xs = (a * x0 + c * y0 + e, a * x1 + c * y0 + e, a * x0 + c * y1 + e, a * x1 + c * y1 + e)
         ys = (b * x0 + d * y0 + f, b * x1 + d * y0 + f, b * x0 + d * y1 + f, b * x1 + d * y1 + f)
-        min_x, min_y, max_x, max_y = min(min_x, *xs), min(min_y, *ys), max(max_x, *xs), max(max_y, *ys)
+        min_x, min_y, max_x, max_y = (
+            min(min_x, *xs),
+            min(min_y, *ys),
+            max(max_x, *xs),
+            max(max_y, *ys),
+        )
 
     def _walk(elem: ET.Element, m: _Affine, is_root_child: bool = False) -> None:
         tag = elem.tag.rsplit("}", 1)[-1]
@@ -228,17 +260,37 @@ def _collect_svg_bbox(
             lb = symbol_bounds.get(href[1:]) if href.startswith("#") else None
             _merge((lb[0] + ux, lb[1] + uy, lb[2] + ux, lb[3] + uy) if lb else (ux, uy, ux, uy), m)
         elif tag in ("path", "rect"):
-            fill, stroke = elem.attrib.get("fill", "").strip().lower(), elem.attrib.get("stroke", "").strip().lower()
-            if not (skip_root_white_bg and is_root_child and fill in ("#ffffff", "white") and stroke in ("", "none")):
-                pad = _parse_svg_float(elem.attrib.get("stroke-width")) * 0.5 if stroke not in ("", "none") else 0.0
-                lb = _svg_path_bbox(elem.attrib.get("d", "")) if tag == "path" else (
-                    (rx := _parse_svg_float(elem.attrib.get("x"))), (ry := _parse_svg_float(elem.attrib.get("y"))),
-                    rx + _parse_svg_float(elem.attrib.get("width")), ry + _parse_svg_float(elem.attrib.get("height")),
+            fill, stroke = (
+                elem.attrib.get("fill", "").strip().lower(),
+                elem.attrib.get("stroke", "").strip().lower(),
+            )
+            if not (
+                skip_root_white_bg
+                and is_root_child
+                and fill in ("#ffffff", "white")
+                and stroke in ("", "none")
+            ):
+                pad = (
+                    _parse_svg_float(elem.attrib.get("stroke-width")) * 0.5
+                    if stroke not in ("", "none")
+                    else 0.0
+                )
+                lb = (
+                    _svg_path_bbox(elem.attrib.get("d", ""))
+                    if tag == "path"
+                    else (
+                        (rx := _parse_svg_float(elem.attrib.get("x"))),
+                        (ry := _parse_svg_float(elem.attrib.get("y"))),
+                        rx + _parse_svg_float(elem.attrib.get("width")),
+                        ry + _parse_svg_float(elem.attrib.get("height")),
+                    )
                 )
                 if lb is not None:
                     _merge((lb[0] - pad, lb[1] - pad, lb[2] + pad, lb[3] + pad), m)
         elif tag == "line":
-            x1, y1, x2, y2 = (_parse_svg_float(elem.attrib.get(k)) for k in ("x1", "y1", "x2", "y2"))
+            x1, y1, x2, y2 = (
+                _parse_svg_float(elem.attrib.get(k)) for k in ("x1", "y1", "x2", "y2")
+            )
             pad = _parse_svg_float(elem.attrib.get("stroke-width")) * 0.5
             _merge((min(x1, x2) - pad, min(y1, y2) - pad, max(x1, x2) + pad, max(y1, y2) + pad), m)
         for child in elem:
@@ -253,14 +305,20 @@ def _measure_svg_fill_ratio(svg_bytes: bytes, *, margin_y_in: float) -> float:
     try:
         root = ET.fromstring(svg_bytes)
     except ET.ParseError as exc:
-        raise DocumentRenderError(f"Rendered SVG could not be parsed for layout measurement: {exc}") from exc
+        raise DocumentRenderError(
+            f"Rendered SVG could not be parsed for layout measurement: {exc}"
+        ) from exc
     vb = [float(n) for n in _SVG_NUM_RE.findall(root.attrib.get("viewBox", ""))]
     page_h = vb[3] if len(vb) >= 4 and vb[3] > 0 else _A4_HEIGHT_PT
     symbol_bounds: dict[str, _BBox] = {}
     for elem in root.iter():
         if elem.tag.rsplit("}", 1)[-1] == "defs":
             for d in elem:
-                if (did := d.attrib.get("id")) and (b := _collect_svg_bbox(d, symbol_bounds, skip_defs=False, skip_root_white_bg=False)):
+                if (did := d.attrib.get("id")) and (
+                    b := _collect_svg_bbox(
+                        d, symbol_bounds, skip_defs=False, skip_root_white_bg=False
+                    )
+                ):
                     symbol_bounds[did] = b
     ink = _collect_svg_bbox(root, symbol_bounds, skip_defs=True, skip_root_white_bg=True)
     margin_pt = margin_y_in * _PT_PER_IN
@@ -271,12 +329,22 @@ def _measure_svg_fill_ratio(svg_bytes: bytes, *, margin_y_in: float) -> float:
 
 
 def _finalize(
-    out_path: Path, pdf_bytes: bytes, *, extracted_text: str, page_count: int, max_pages: int,
-    compaction_steps: list[str], fill_ratio: float | None = None, font_size_pt: float | None = None,
+    out_path: Path,
+    pdf_bytes: bytes,
+    *,
+    extracted_text: str,
+    page_count: int,
+    max_pages: int,
+    compaction_steps: list[str],
+    fill_ratio: float | None = None,
+    font_size_pt: float | None = None,
 ) -> RenderResult:
     if page_count > max_pages:
         steps = ", ".join(compaction_steps) or "none"
-        raise DocumentRenderError(f"Rendered document has {page_count} pages, exceeding max_pages={max_pages} after compaction (steps: {steps}).")
+        raise DocumentRenderError(
+            f"Rendered document has {page_count} pages, exceeding max_pages={max_pages} after compaction (steps: {steps})."
+        )
+
     def _finalize_write() -> Path:
         published = False
 
@@ -285,23 +353,38 @@ def _finalize(
             published = True
 
         try:
-            return atomic_write_bytes(out_path, pdf_bytes, fsync_fn=fsync_directory, on_replaced=_mark)
+            return atomic_write_bytes(
+                out_path, pdf_bytes, fsync_fn=fsync_directory, on_replaced=_mark
+            )
         except OSError as exc:
             if published:
-                raise DocumentRenderError(f"Rendered PDF was published to '{out_path}', but directory durability sync failed: {exc}", published=True) from exc
-            raise DocumentRenderError(f"Failed to write rendered PDF to '{out_path}': {exc}", published=False) from exc
+                raise DocumentRenderError(
+                    f"Rendered PDF was published to '{out_path}', but directory durability sync failed: {exc}",
+                    published=True,
+                ) from exc
+            raise DocumentRenderError(
+                f"Failed to write rendered PDF to '{out_path}': {exc}", published=False
+            ) from exc
 
     _finalize_write()
 
     return RenderResult(
-        pdf_path=out_path, page_count=page_count, compacted=bool(compaction_steps),
-        compaction_steps=tuple(compaction_steps), extracted_text=extracted_text,
-        fill_ratio=fill_ratio, font_size_pt=font_size_pt,
+        pdf_path=out_path,
+        page_count=page_count,
+        compacted=bool(compaction_steps),
+        compaction_steps=tuple(compaction_steps),
+        extracted_text=extracted_text,
+        fill_ratio=fill_ratio,
+        font_size_pt=font_size_pt,
     )
 
 
 def render_cv_pdf(
-    data: RenderCVData, output_pdf_path: Path, *, max_pages: int = 1, template_path: Path | None = None,
+    data: RenderCVData,
+    output_pdf_path: Path,
+    *,
+    max_pages: int = 1,
+    template_path: Path | None = None,
 ) -> RenderResult:
     """Compile RenderCVData into an atomic PDF with monotonic binary-search typographic auto-fitting."""
     template, compiler = _prepare_compiler(template_path, DEFAULT_CV_TEMPLATE, max_pages)
@@ -313,7 +396,12 @@ def render_cv_pdf(
         if idx not in probe_cache:
             prof = profiles[idx]
             svgs = _compile_format(compiler, template.name, "svg", prof.to_sys_inputs(data_json))
-            probe_cache[idx] = (len(svgs), _measure_svg_fill_ratio(svgs[0], margin_y_in=prof.margin_y_in) if len(svgs) <= max_pages else None)
+            probe_cache[idx] = (
+                len(svgs),
+                _measure_svg_fill_ratio(svgs[0], margin_y_in=prof.margin_y_in)
+                if len(svgs) <= max_pages
+                else None,
+            )
         return probe_cache[idx]
 
     def _first_fit(lo: int, hi: int) -> int | None:
@@ -329,7 +417,11 @@ def render_cv_pdf(
     if max_pages == 1:
         first_fit = _first_fit(0, len(profiles) - 1)
         selected_idx = len(profiles) - 1 if first_fit is None else first_fit
-        if first_fit is not None and (sel_fill := _probe(first_fit)[1]) is not None and sel_fill > _TARGET_FILL_MAX:
+        if (
+            first_fit is not None
+            and (sel_fill := _probe(first_fit)[1]) is not None
+            and sel_fill > _TARGET_FILL_MAX
+        ):
             pen = lambda r: max(0.0, _TARGET_FILL_MIN - r, r - _TARGET_FILL_MAX)  # noqa: E731
             for cand_idx in range(first_fit + 1, min(first_fit + 3, len(profiles))):
                 cand_pages, cand_fill = _probe(cand_idx)
@@ -350,21 +442,38 @@ def render_cv_pdf(
 
     while True:
         profile = profiles[selected_idx]
-        pdf_bytes, text, pdf_pages = _compile_pdf(compiler, template.name, profile.to_sys_inputs(data_json))
+        pdf_bytes, text, pdf_pages = _compile_pdf(
+            compiler, template.name, profile.to_sys_inputs(data_json)
+        )
         if pdf_pages <= max_pages or selected_idx + 1 >= len(profiles):
             break
         selected_idx += 1
 
-    steps = [f"typographic_fit:{profile.name}(font={profile.font_size_pt:g}pt,leading={profile.leading_em:g}em)"] if selected_idx > _DEFAULT_PROFILE_INDEX else []
+    steps = (
+        [
+            f"typographic_fit:{profile.name}(font={profile.font_size_pt:g}pt,leading={profile.leading_em:g}em)"
+        ]
+        if selected_idx > _DEFAULT_PROFILE_INDEX
+        else []
+    )
     return _finalize(
-        Path(output_pdf_path), pdf_bytes, extracted_text=text, page_count=pdf_pages, max_pages=max_pages,
-        compaction_steps=steps, fill_ratio=_probe(selected_idx)[1] if pdf_pages <= max_pages else None,
+        Path(output_pdf_path),
+        pdf_bytes,
+        extracted_text=text,
+        page_count=pdf_pages,
+        max_pages=max_pages,
+        compaction_steps=steps,
+        fill_ratio=_probe(selected_idx)[1] if pdf_pages <= max_pages else None,
         font_size_pt=profile.font_size_pt,
     )
 
 
 def render_cover_letter_pdf(
-    data: RenderCoverLetterData, output_pdf_path: Path, *, max_pages: int = 1, template_path: Path | None = None,
+    data: RenderCoverLetterData,
+    output_pdf_path: Path,
+    *,
+    max_pages: int = 1,
+    template_path: Path | None = None,
 ) -> RenderResult:
     """Compile RenderCoverLetterData into an atomic PDF, tightening compact_level if over max_pages."""
     template, compiler = _prepare_compiler(template_path, DEFAULT_COVER_LETTER_TEMPLATE, max_pages)
@@ -372,7 +481,16 @@ def render_cover_letter_pdf(
     for level in (0, 1, 2):
         if level > 0:
             steps.append(f"compact_level={level}")
-        pdf_bytes, text, page_count = _compile_pdf(compiler, template.name, {"data": data_json, "compact_level": str(level)})
+        pdf_bytes, text, page_count = _compile_pdf(
+            compiler, template.name, {"data": data_json, "compact_level": str(level)}
+        )
         if page_count <= max_pages:
             break
-    return _finalize(Path(output_pdf_path), pdf_bytes, extracted_text=text, page_count=page_count, max_pages=max_pages, compaction_steps=steps)
+    return _finalize(
+        Path(output_pdf_path),
+        pdf_bytes,
+        extracted_text=text,
+        page_count=page_count,
+        max_pages=max_pages,
+        compaction_steps=steps,
+    )

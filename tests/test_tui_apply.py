@@ -214,7 +214,9 @@ def _seed_posting_and_packet(paths: AppPaths) -> tuple[PostingSnapshot, PostingS
 
 
 def _make_backend(tmp_path: Path) -> TUIBackend:
-    paths = resolve_paths(config_dir=tmp_path / "config", state_dir=tmp_path / "state", home=tmp_path)
+    paths = resolve_paths(
+        config_dir=tmp_path / "config", state_dir=tmp_path / "state", home=tmp_path
+    )
     save_profile(legacy_default_profile(), paths.profile_path)
     save_sources(default_sources_config(), paths.sources_path)
     paths.dossier_path.write_text("version: 1\n", encoding="utf-8")
@@ -233,9 +235,18 @@ def test_apply_studio_rendering_tabs_and_actions(tmp_path: Path, monkeypatch: An
     opened_paths: list[Path] = []
     copied_texts: list[str] = []
 
-    monkeypatch.setattr("job_crawler.tui.backend.open_url_in_browser", lambda url: (opened_urls.append(url), True)[1])
-    monkeypatch.setattr("job_crawler.tui.backend.open_path_in_os", lambda path: (opened_paths.append(Path(path)), True)[1])
-    monkeypatch.setattr("job_crawler.tui.backend.copy_text_to_system_clipboard", lambda txt: (copied_texts.append(txt), True)[1])
+    monkeypatch.setattr(
+        "job_crawler.tui.backend.open_url_in_browser",
+        lambda url: (opened_urls.append(url), True)[1],
+    )
+    monkeypatch.setattr(
+        "job_crawler.tui.backend.open_path_in_os",
+        lambda path: (opened_paths.append(Path(path)), True)[1],
+    )
+    monkeypatch.setattr(
+        "job_crawler.tui.backend.copy_text_to_system_clipboard",
+        lambda txt: (copied_texts.append(txt), True)[1],
+    )
 
     async def _run() -> None:
         app = PashasJobAgentApp(backend=backend)
@@ -299,7 +310,9 @@ def test_apply_studio_rendering_tabs_and_actions(tmp_path: Path, monkeypatch: An
             app._selected_apply_id = snap2.job_id
             app._render_apply_inspector()
             await pilot.pause()
-            assert "No tailored packet generated yet" in _rendered(app.query_one("#apply-inspector", Static))
+            assert "No tailored packet generated yet" in _rendered(
+                app.query_one("#apply-inspector", Static)
+            )
             await _press(pilot, "x")
             rec2 = ApplicationStore(backend.paths.applications_path).get(snap2.job_id)
             assert rec2 is not None and rec2.status == "withdrawn"
@@ -340,9 +353,20 @@ def test_apply_studio_mocked_packet_generation_worker(tmp_path: Path) -> None:
             ),
             encoding="utf-8",
         )
-        crit_p.write_text(json.dumps({"job_id": job_id, "best_round": 1, "critique": None, "rounds": []}), encoding="utf-8")
+        crit_p.write_text(
+            json.dumps({"job_id": job_id, "best_round": 1, "critique": None, "rounds": []}),
+            encoding="utf-8",
+        )
         diff_p.write_text("# clean\n", encoding="utf-8")
-        man_p.write_text(json.dumps({"job_id": job_id, "files": {"cv_pdf": cv_pdf.name, "cover_letter_pdf": cl_pdf.name}}), encoding="utf-8")
+        man_p.write_text(
+            json.dumps(
+                {
+                    "job_id": job_id,
+                    "files": {"cv_pdf": cv_pdf.name, "cover_letter_pdf": cl_pdf.name},
+                }
+            ),
+            encoding="utf-8",
+        )
         store = ApplicationStore(backend.paths.applications_path)
         store.record_packet(
             job_id,
@@ -479,7 +503,9 @@ def test_tracker_board_filters_status_modal_and_note_modal(tmp_path: Path) -> No
 
             updated2 = ApplicationStore(backend.paths.applications_path).get(snap1.job_id)
             assert updated2 is not None and "Prepare PyTorch systems design" in updated2.notes
-            assert "Prepare PyTorch systems design" in _rendered(app.query_one("#tracker-detail", Static))
+            assert "Prepare PyTorch systems design" in _rendered(
+                app.query_one("#tracker-detail", Static)
+            )
 
             # Filter by status dropdown
             app.query_one("#tracker-filter", Input).value = ""
@@ -525,7 +551,9 @@ def test_settings_critic_model_save_and_packet_path_safety(tmp_path: Path) -> No
 
             app.switch_view("apply")
             await pilot.pause()
-            assert "anthropic/claude-sonnet-5.5" in _rendered(app.query_one("#apply-subtitle", Static))
+            assert "anthropic/claude-sonnet-5.5" in _rendered(
+                app.query_one("#apply-subtitle", Static)
+            )
 
     asyncio.run(_run())
 
@@ -565,4 +593,3 @@ def test_apply_studio_surfaces_actionable_redacted_error_in_inspector(tmp_path: 
             assert "[REDACTED]" in inspector_text
 
     asyncio.run(_run())
-

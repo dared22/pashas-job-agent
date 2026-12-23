@@ -112,7 +112,9 @@ def _sample_dossier() -> CandidateDossier:
         style=StyleConfig(
             max_pages=1,
             banned_phrases=("world-class", "rockstar"),
-            voice_samples=("I built a small benchmark runner to measure latency regressions before shipping.",),
+            voice_samples=(
+                "I built a small benchmark runner to measure latency regressions before shipping.",
+            ),
         ),
     )
 
@@ -131,7 +133,9 @@ def _valid_plan() -> TailoredCVPlan:
         ),
         skill_groups=(
             RenderSkillGroup(category="Languages", items=("Python", "SQL")),
-            RenderSkillGroup(category="ML & Systems", items=("PyTorch", "Postgres", "Docker", "GitHub Actions")),
+            RenderSkillGroup(
+                category="ML & Systems", items=("PyTorch", "Postgres", "Docker", "GitHub Actions")
+            ),
         ),
         include_additional=True,
     )
@@ -215,7 +219,9 @@ def test_skill_lock_catches_fabricated_skills_and_allows_aliases() -> None:
     plan = _valid_plan().model_copy(
         update={
             "skill_groups": (
-                RenderSkillGroup(category="ML & Systems", items=("PyTorch", "Postgres", "Kubernetes", "Rust")),
+                RenderSkillGroup(
+                    category="ML & Systems", items=("PyTorch", "Postgres", "Kubernetes", "Rust")
+                ),
             )
         }
     )
@@ -249,7 +255,9 @@ def test_entity_lock_catches_unknown_bullet_id_and_tampered_identity() -> None:
     assert any("Impostor Name" in i.detail for i in entity_issues)
 
 
-def test_ai_tell_linter_catches_cliches_banned_phrases_contrast_slop_em_dash_bold_lead_and_canned_opener() -> None:
+def test_ai_tell_linter_catches_cliches_banned_phrases_contrast_slop_em_dash_bold_lead_and_canned_opener() -> (
+    None
+):
     dossier = _sample_dossier()
     plan = _valid_plan().model_copy(
         update={
@@ -344,7 +352,9 @@ def test_cover_letter_verifier_catches_canned_flattery_bridges_and_norwegian_cli
     assert any("canned closer" in d for d in no_details)
 
 
-def test_cover_letter_verifier_rejects_wall_of_text_and_warns_on_copied_bullets_and_missing_company() -> None:
+def test_cover_letter_verifier_rejects_wall_of_text_and_warns_on_copied_bullets_and_missing_company() -> (
+    None
+):
     dossier = _sample_dossier()
     plan = _valid_plan()
     cv_data = build_render_cv_data(dossier, plan)
@@ -375,7 +385,11 @@ def test_cover_letter_verifier_rejects_wall_of_text_and_warns_on_copied_bullets_
     report = verify_tailored_content(dossier, plan, cv_data, wall_letter, snapshot=snapshot)
     assert report.passed is False
     assert any(i.severity == "error" and "single long paragraph" in i.detail for i in report.issues)
-    warnings = [i.detail.lower() for i in report.issues if i.category == "structure" and i.severity == "warning"]
+    warnings = [
+        i.detail.lower()
+        for i in report.issues
+        if i.category == "structure" and i.severity == "warning"
+    ]
     assert any("verbatim" in w and "nai_b1" in w for w in warnings)
     assert any("never mentions target company" in w for w in warnings)
 
@@ -385,9 +399,13 @@ def test_cover_letter_verifier_rejects_wall_of_text_and_warns_on_copied_bullets_
             "salutation": "Dear Fjord Analytics Team,",
         }
     )
-    grounded_report = verify_tailored_content(dossier, plan, cv_data, grounded_letter, snapshot=snapshot)
+    grounded_report = verify_tailored_content(
+        dossier, plan, cv_data, grounded_letter, snapshot=snapshot
+    )
     assert grounded_report.passed is True
-    assert not any("never mentions target company" in i.detail.lower() for i in grounded_report.issues)
+    assert not any(
+        "never mentions target company" in i.detail.lower() for i in grounded_report.issues
+    )
 
 
 def test_verifier_catches_missing_experience_deleted_bullet_and_duplicate_experience() -> None:
@@ -418,27 +436,45 @@ def test_verifier_catches_missing_experience_deleted_bullet_and_duplicate_experi
     missing_exp_cv = full_cv.model_copy(update={"experiences": (full_cv.experiences[0],)})
     missing_exp_report = verify_tailored_content(dossier, plan, missing_exp_cv)
     assert missing_exp_report.passed is False
-    struct_errors = [i for i in missing_exp_report.issues if i.category == "structure" and i.severity == "error"]
-    assert any("fjord_data" in i.detail and "missing experience" in i.detail.lower() for i in struct_errors)
+    struct_errors = [
+        i for i in missing_exp_report.issues if i.category == "structure" and i.severity == "error"
+    ]
+    assert any(
+        "fjord_data" in i.detail and "missing experience" in i.detail.lower() for i in struct_errors
+    )
 
     # 2. Dropped bullet inside an experience -> structure error
-    trimmed_first = full_cv.experiences[0].model_copy(update={"bullets": (full_cv.experiences[0].bullets[0],)})
-    missing_bullet_cv = full_cv.model_copy(update={"experiences": (trimmed_first, full_cv.experiences[1])})
+    trimmed_first = full_cv.experiences[0].model_copy(
+        update={"bullets": (full_cv.experiences[0].bullets[0],)}
+    )
+    missing_bullet_cv = full_cv.model_copy(
+        update={"experiences": (trimmed_first, full_cv.experiences[1])}
+    )
     missing_bullet_report = verify_tailored_content(dossier, plan, missing_bullet_cv)
     assert missing_bullet_report.passed is False
-    bullet_errors = [i for i in missing_bullet_report.issues if i.category == "structure" and i.severity == "error"]
+    bullet_errors = [
+        i
+        for i in missing_bullet_report.issues
+        if i.category == "structure" and i.severity == "error"
+    ]
     assert any("nai_b2" in i.detail and "missing bullet" in i.detail.lower() for i in bullet_errors)
 
     # 3. Duplicated experience -> structure error
-    dup_exp_cv = full_cv.model_copy(update={"experiences": (full_cv.experiences[0], full_cv.experiences[0])})
+    dup_exp_cv = full_cv.model_copy(
+        update={"experiences": (full_cv.experiences[0], full_cv.experiences[0])}
+    )
     dup_report = verify_tailored_content(dossier, plan, dup_exp_cv)
     assert dup_report.passed is False
-    dup_errors = [i for i in dup_report.issues if i.category == "structure" and i.severity == "error"]
+    dup_errors = [
+        i for i in dup_report.issues if i.category == "structure" and i.severity == "error"
+    ]
     assert any("fjord_data" in i.detail for i in dup_errors)
     assert any("duplicate rendered experience" in i.detail.lower() for i in dup_errors)
 
 
-def test_verifier_catches_wrong_project_slot_count_duplicate_project_and_deleted_project_bullet() -> None:
+def test_verifier_catches_wrong_project_slot_count_duplicate_project_and_deleted_project_bullet() -> (
+    None
+):
     base = _sample_dossier()
     pool_projects = (
         ProjectEntry(
@@ -448,7 +484,11 @@ def test_verifier_catches_wrong_project_slot_count_duplicate_project_and_deleted
             featured=True,
             bullets=(
                 VerifiedBullet(id="pa_b1", text="Built Alpha API in Python.", skills=("Python",)),
-                VerifiedBullet(id="pa_b2", text="Added Docker deployment pipeline for Alpha.", skills=("Docker",)),
+                VerifiedBullet(
+                    id="pa_b2",
+                    text="Added Docker deployment pipeline for Alpha.",
+                    skills=("Docker",),
+                ),
             ),
         ),
         ProjectEntry(
@@ -457,7 +497,9 @@ def test_verifier_catches_wrong_project_slot_count_duplicate_project_and_deleted
             tagline="Beta harness",
             featured=True,
             bullets=(
-                VerifiedBullet(id="pb_b1", text="Implemented PyTorch benchmark suite.", skills=("PyTorch",)),
+                VerifiedBullet(
+                    id="pb_b1", text="Implemented PyTorch benchmark suite.", skills=("PyTorch",)
+                ),
             ),
         ),
         ProjectEntry(
@@ -466,7 +508,9 @@ def test_verifier_catches_wrong_project_slot_count_duplicate_project_and_deleted
             tagline="Gamma cache",
             featured=False,
             bullets=(
-                VerifiedBullet(id="pc_b1", text="Built PostgreSQL query cache.", skills=("PostgreSQL",)),
+                VerifiedBullet(
+                    id="pc_b1", text="Built PostgreSQL query cache.", skills=("PostgreSQL",)
+                ),
             ),
         ),
     )
@@ -504,17 +548,25 @@ def test_verifier_catches_wrong_project_slot_count_duplicate_project_and_deleted
     )
 
     # 3. Duplicate project occupying both slots -> structure error
-    dup_proj_cv = valid_cv.model_copy(update={"projects": (valid_cv.projects[0], valid_cv.projects[0])})
+    dup_proj_cv = valid_cv.model_copy(
+        update={"projects": (valid_cv.projects[0], valid_cv.projects[0])}
+    )
     dup_proj_report = verify_tailored_content(dossier, plan, dup_proj_cv)
     assert dup_proj_report.passed is False
     assert any(
-        i.category == "structure" and i.severity == "error" and "duplicate rendered project" in i.detail.lower()
+        i.category == "structure"
+        and i.severity == "error"
+        and "duplicate rendered project" in i.detail.lower()
         for i in dup_proj_report.issues
     )
 
     # 4. Selected project missing a bullet -> structure error
-    trimmed_alpha = valid_cv.projects[0].model_copy(update={"bullets": (valid_cv.projects[0].bullets[0],)})
-    missing_proj_bullet_cv = valid_cv.model_copy(update={"projects": (trimmed_alpha, valid_cv.projects[1])})
+    trimmed_alpha = valid_cv.projects[0].model_copy(
+        update={"bullets": (valid_cv.projects[0].bullets[0],)}
+    )
+    missing_proj_bullet_cv = valid_cv.model_copy(
+        update={"projects": (trimmed_alpha, valid_cv.projects[1])}
+    )
     missing_proj_bullet_report = verify_tailored_content(dossier, plan, missing_proj_bullet_cv)
     assert missing_proj_bullet_report.passed is False
     assert any(

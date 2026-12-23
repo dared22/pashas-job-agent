@@ -27,7 +27,13 @@ def test_app_paths_wave0_properties_and_ensure_dirs_compat(tmp_path: Path) -> No
     assert paths.packets_dir == tmp_path / "jc" / "state" / "packets"
     assert paths.applications_path == tmp_path / "jc" / "state" / "applications.json"
 
-    for attr in ("dossier_path", "templates_dir", "postings_dir", "packets_dir", "applications_path"):
+    for attr in (
+        "dossier_path",
+        "templates_dir",
+        "postings_dir",
+        "packets_dir",
+        "applications_path",
+    ):
         with pytest.raises((AttributeError, FrozenInstanceError)):
             setattr(paths, attr, tmp_path / "mutated")
 
@@ -146,7 +152,12 @@ def test_secrets_critic_url_override_without_key_blocks_cross_origin_leak() -> N
     assert separate_host.effective_critic_api_key() is None
 
     # HTTP downgrade or malformed URL must NOT inherit primary or OpenRouter credentials.
-    for bad_url in ("http://api.openai.com/v1", "http://openrouter.ai/api/v1", "https://user:pass@api.openai.com/v1", "http://[bad"):
+    for bad_url in (
+        "http://api.openai.com/v1",
+        "http://openrouter.ai/api/v1",
+        "https://user:pass@api.openai.com/v1",
+        "http://[bad",
+    ):
         downgraded = SecretsConfig(
             openai_api_key=SecretStr("sk-primary-openai"),
             openrouter_api_key=SecretStr("sk-or-primary"),
@@ -216,6 +227,8 @@ def test_load_secrets_reads_critic_env_precedence_and_masks_secret(tmp_path: Pat
     assert secrets.effective_critic_base_url() == "https://dotenv.example/v1"
     assert secrets.effective_critic_api_key() == "sk-critic-env-secret"
 
-    serialized = " ".join([repr(secrets), str(secrets), json.dumps(secrets.model_dump(mode="json"))])
+    serialized = " ".join(
+        [repr(secrets), str(secrets), json.dumps(secrets.model_dump(mode="json"))]
+    )
     assert "sk-critic-env-secret" not in serialized
     assert "sk-critic-dotenv" not in serialized

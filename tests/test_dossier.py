@@ -151,7 +151,9 @@ def _sample_dossier() -> CandidateDossier:
         ),
         skills=(
             SkillGroup(category="Languages", items=("Python", "SQL", "C++")),
-            SkillGroup(category="ML & Data", items=("PyTorch", "scikit-learn", "PySpark", "PostgreSQL")),
+            SkillGroup(
+                category="ML & Data", items=("PyTorch", "scikit-learn", "PySpark", "PostgreSQL")
+            ),
         ),
         skill_aliases={
             "PyTorch": ("Torch",),
@@ -229,7 +231,9 @@ def test_dossier_models_are_deeply_frozen() -> None:
 
 
 def test_slug_validation_and_priority_validation() -> None:
-    b = VerifiedBullet(id="  Exp-Alpha 01  ", text="  Delivered clean ETL pipelines for 10 teams.  ", priority=2)
+    b = VerifiedBullet(
+        id="  Exp-Alpha 01  ", text="  Delivered clean ETL pipelines for 10 teams.  ", priority=2
+    )
     assert b.id == "exp-alpha_01"
     assert b.text == "Delivered clean ETL pipelines for 10 teams."
     assert b.priority == 2
@@ -259,7 +263,9 @@ def test_unique_entry_ids_enforced_across_all_sections() -> None:
     edu = EducationEntry(id="shared_id", degree="BSc CS", institution="Uni")
 
     with pytest.raises(ValidationError, match="duplicate entry id"):
-        CandidateDossier(experiences=(exp, ExperienceEntry(id="shared_id", role="TA", organization="Uni")))
+        CandidateDossier(
+            experiences=(exp, ExperienceEntry(id="shared_id", role="TA", organization="Uni"))
+        )
     with pytest.raises(ValidationError, match="duplicate entry id"):
         CandidateDossier(experiences=(exp,), projects=(proj,))
     with pytest.raises(ValidationError, match="duplicate entry id"):
@@ -274,11 +280,15 @@ def test_unique_bullet_ids_enforced_across_experiences_and_projects() -> None:
 
     with pytest.raises(ValidationError, match="duplicate bullet id"):
         CandidateDossier(
-            experiences=(ExperienceEntry(id="exp_1", role="Intern", organization="Org", bullets=(b1, b2)),)
+            experiences=(
+                ExperienceEntry(id="exp_1", role="Intern", organization="Org", bullets=(b1, b2)),
+            )
         )
     with pytest.raises(ValidationError, match="duplicate bullet id"):
         CandidateDossier(
-            experiences=(ExperienceEntry(id="exp_1", role="Intern", organization="Org", bullets=(b1,)),),
+            experiences=(
+                ExperienceEntry(id="exp_1", role="Intern", organization="Org", bullets=(b1,)),
+            ),
             projects=(ProjectEntry(id="proj_1", name="App", bullets=(b2,)),),
         )
 
@@ -454,10 +464,7 @@ def test_store_errors_on_missing_malformed_or_invalid_dossier(tmp_path: Path) ->
 def test_store_rejects_unrecognized_top_level_and_nested_keys(tmp_path: Path) -> None:
     typo_nested = tmp_path / "typo_nested.yaml"
     typo_nested.write_text(
-        "version: 1\n"
-        "identity:\n"
-        "  name: Sam Candidate\n"
-        "  e-mail: sam@example.org\n",
+        "version: 1\nidentity:\n  name: Sam Candidate\n  e-mail: sam@example.org\n",
         encoding="utf-8",
     )
     with pytest.raises(DossierError, match="invalid dossier.yaml"):
@@ -465,8 +472,7 @@ def test_store_rejects_unrecognized_top_level_and_nested_keys(tmp_path: Path) ->
 
     typo_top = tmp_path / "typo_top.yaml"
     typo_top.write_text(
-        "version: 1\n"
-        "unknown_section: true\n",
+        "version: 1\nunknown_section: true\n",
         encoding="utf-8",
     )
     with pytest.raises(DossierError, match="invalid dossier.yaml"):
@@ -481,7 +487,9 @@ def test_store_rejects_unrecognized_top_level_and_nested_keys(tmp_path: Path) ->
 # ---------------------------------------------------------------------------
 
 
-def test_bootstrap_dossier_from_cv_auto_populates_voice_samples_with_priority_and_cap(tmp_path: Path) -> None:
+def test_bootstrap_dossier_from_cv_auto_populates_voice_samples_with_priority_and_cap(
+    tmp_path: Path,
+) -> None:
     cv_file = tmp_path / "candidate_cv.md"
     cv_file.write_text(
         "# Ada Example\n"
@@ -500,10 +508,18 @@ def test_bootstrap_dossier_from_cv_auto_populates_voice_samples_with_priority_an
                 role="ML Intern",
                 organization="Nordic Analytics Labs",
                 bullets=(
-                    VerifiedBullet(id="e1_b1", text="Secondary impact bullet from experience one.", priority=2),
-                    VerifiedBullet(id="e1_b2", text="Primary impact bullet from experience one.", priority=1),
-                    VerifiedBullet(id="e1_b3", text="Tertiary bullet from experience one.", priority=3),
-                    VerifiedBullet(id="e1_b4", text="Primary impact bullet from experience one.", priority=1),
+                    VerifiedBullet(
+                        id="e1_b1", text="Secondary impact bullet from experience one.", priority=2
+                    ),
+                    VerifiedBullet(
+                        id="e1_b2", text="Primary impact bullet from experience one.", priority=1
+                    ),
+                    VerifiedBullet(
+                        id="e1_b3", text="Tertiary bullet from experience one.", priority=3
+                    ),
+                    VerifiedBullet(
+                        id="e1_b4", text="Primary impact bullet from experience one.", priority=1
+                    ),
                 ),
             ),
             ExperienceEntry(
@@ -511,8 +527,14 @@ def test_bootstrap_dossier_from_cv_auto_populates_voice_samples_with_priority_an
                 role="Teaching Assistant",
                 organization="Nordic Technical University",
                 bullets=(
-                    VerifiedBullet(id="e2_b1", text="Led weekly lab sessions for 35 students.", priority=1),
-                    VerifiedBullet(id="e2_b2", text="Authored grading scripts for neural network labs.", priority=2),
+                    VerifiedBullet(
+                        id="e2_b1", text="Led weekly lab sessions for 35 students.", priority=1
+                    ),
+                    VerifiedBullet(
+                        id="e2_b2",
+                        text="Authored grading scripts for neural network labs.",
+                        priority=2,
+                    ),
                 ),
             ),
         ),
@@ -521,8 +543,16 @@ def test_bootstrap_dossier_from_cv_auto_populates_voice_samples_with_priority_an
                 id="proj_1",
                 name="RouteOpt",
                 bullets=(
-                    VerifiedBullet(id="p1_b1", text="Built an integer programming solver API in FastAPI.", priority=1),
-                    VerifiedBullet(id="p1_b2", text="Added end-to-end tests covering solver edge cases.", priority=2),
+                    VerifiedBullet(
+                        id="p1_b1",
+                        text="Built an integer programming solver API in FastAPI.",
+                        priority=1,
+                    ),
+                    VerifiedBullet(
+                        id="p1_b2",
+                        text="Added end-to-end tests covering solver edge cases.",
+                        priority=2,
+                    ),
                 ),
             ),
         ),
@@ -624,7 +654,9 @@ def test_bootstrap_works_with_real_openai_compat_client_json_validation(tmp_path
         dossier = bootstrap_dossier_from_cv(cv_file, client)
 
     assert dossier.identity.name == "Ada Example"
-    assert dossier.style.voice_samples == ("Evaluated forecasting models on synthetic industrial datasets.",)
+    assert dossier.style.voice_samples == (
+        "Evaluated forecasting models on synthetic industrial datasets.",
+    )
     assert dossier.qa_bank.work_authorization["NO"] == "Citizen"
 
 
@@ -742,9 +774,15 @@ def test_validate_dossier_missing_email_and_bullet_quality_warnings() -> None:
                 organization="Acme Corp",
                 bullets=(
                     VerifiedBullet(id="b_short", text="Did ML."),
-                    VerifiedBullet(id="b_marker", text="• Built an API with TODO metrics for testing."),
-                    VerifiedBullet(id="b_hyphen", text="Developed fore\u00adcasting pipeline with synergy."),
-                    VerifiedBullet(id="b_long", text="Built " + ("very detailed pipeline component " * 12)),
+                    VerifiedBullet(
+                        id="b_marker", text="• Built an API with TODO metrics for testing."
+                    ),
+                    VerifiedBullet(
+                        id="b_hyphen", text="Developed fore\u00adcasting pipeline with synergy."
+                    ),
+                    VerifiedBullet(
+                        id="b_long", text="Built " + ("very detailed pipeline component " * 12)
+                    ),
                 ),
             ),
         ),
@@ -784,7 +822,11 @@ def test_validate_dossier_url_edge_cases_malformed_brackets_and_schemeless_queri
                 id="proj_1",
                 name="Demo",
                 url="demo.example.org:8080/app?ref=https://foo.example.org",
-                bullets=(VerifiedBullet(id="p1_b1", text="Built and deployed interactive scheduling service."),),
+                bullets=(
+                    VerifiedBullet(
+                        id="p1_b1", text="Built and deployed interactive scheduling service."
+                    ),
+                ),
             ),
         ),
     )
@@ -828,7 +870,9 @@ def test_validate_dossier_url_edge_cases_malformed_brackets_and_schemeless_queri
     assert "project 'proj_1' has an invalid URL" in joined_errors
 
 
-def test_project_slots_and_featured_defaults_backwards_compat_and_validation(tmp_path: Path) -> None:
+def test_project_slots_and_featured_defaults_backwards_compat_and_validation(
+    tmp_path: Path,
+) -> None:
     # Existing dossier.yaml without style.project_slots or projects[].featured loads cleanly with defaults
     legacy_path = tmp_path / "legacy_dossier.yaml"
     legacy_path.write_text(
@@ -862,7 +906,9 @@ def test_project_slots_and_featured_defaults_backwards_compat_and_validation(tmp
     assert loaded.projects[2].featured is True
 
     # Round-trip explicit project_slots and featured values
-    updated = loaded.model_copy(update={"style": loaded.style.model_copy(update={"project_slots": 3})})
+    updated = loaded.model_copy(
+        update={"style": loaded.style.model_copy(update={"project_slots": 3})}
+    )
     saved_path = tmp_path / "roundtrip.yaml"
     save_dossier(updated, saved_path)
     reloaded = load_dossier(saved_path)

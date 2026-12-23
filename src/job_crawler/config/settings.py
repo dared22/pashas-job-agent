@@ -18,21 +18,46 @@ DEFAULT_JEV_MODEL = "typesafe/jev-1.14"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 _DEFAULT_OPENAI_ORIGIN = ("https", "api.openai.com", 443)
-_SECRET_FIELDS = frozenset({"openai_api_key", "openrouter_api_key", "critic_api_key", "brave_api_key", "telegram_bot_token"})
+_SECRET_FIELDS = frozenset(
+    {
+        "openai_api_key",
+        "openrouter_api_key",
+        "critic_api_key",
+        "brave_api_key",
+        "telegram_bot_token",
+    }
+)
 _ENV_KEYS = (
-    "OPENAI_API_KEY", "OPENROUTER_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL",
-    "CRITIC_MODEL", "CRITIC_API_KEY", "CRITIC_BASE_URL",
-    "JEV_MODEL", "JEV_API_URL", "BRAVE_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
+    "OPENAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "OPENAI_BASE_URL",
+    "OPENAI_MODEL",
+    "CRITIC_MODEL",
+    "CRITIC_API_KEY",
+    "CRITIC_BASE_URL",
+    "JEV_MODEL",
+    "JEV_API_URL",
+    "BRAVE_API_KEY",
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
 )
 _CONFIG_FILES = {
-    "profile_path": "profile.yaml", "sources_path": "sources.yaml",
-    "dossier_path": "dossier.yaml", "templates_dir": "templates", "config_env_path": ".env",
+    "profile_path": "profile.yaml",
+    "sources_path": "sources.yaml",
+    "dossier_path": "dossier.yaml",
+    "templates_dir": "templates",
+    "config_env_path": ".env",
 }
 _STATE_FILES = {
-    "ledger_path": "jobs.json", "legacy_seen_path": "seen_jobs.json",
-    "deliveries_path": "deliveries.json", "source_health_path": "source_health.json",
-    "last_digest_path": "last_digest.txt", "linkedin_staging_path": "linkedin_candidates.json",
-    "postings_dir": "postings", "packets_dir": "packets", "applications_path": "applications.json",
+    "ledger_path": "jobs.json",
+    "legacy_seen_path": "seen_jobs.json",
+    "deliveries_path": "deliveries.json",
+    "source_health_path": "source_health.json",
+    "last_digest_path": "last_digest.txt",
+    "linkedin_staging_path": "linkedin_candidates.json",
+    "postings_dir": "postings",
+    "packets_dir": "packets",
+    "applications_path": "applications.json",
 }
 
 
@@ -62,7 +87,14 @@ class AppPaths:
         self.state_dir.mkdir(parents=True, exist_ok=True)
 
 
-def _resolve_dir(explicit: Path | str | None, jc_home: str, jc_sub: str, xdg_val: str, default_rel: Path, home: Path) -> Path:
+def _resolve_dir(
+    explicit: Path | str | None,
+    jc_home: str,
+    jc_sub: str,
+    xdg_val: str,
+    default_rel: Path,
+    home: Path,
+) -> Path:
     if explicit is not None:
         return expand_user_path(explicit, home)
     if jc_home:
@@ -71,15 +103,31 @@ def _resolve_dir(explicit: Path | str | None, jc_home: str, jc_sub: str, xdg_val
 
 
 def resolve_paths(
-    config_dir: Path | str | None = None, state_dir: Path | str | None = None,
-    env: Mapping[str, str] | None = None, home: Path | None = None,
+    config_dir: Path | str | None = None,
+    state_dir: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> AppPaths:
     environ = os.environ if env is None else env
     resolved_home = Path.home() if home is None else home
     jc_home = (environ.get("JOB_CRAWLER_HOME") or "").strip()
     return AppPaths(
-        config_dir=_resolve_dir(config_dir, jc_home, "config", (environ.get("XDG_CONFIG_HOME") or "").strip(), Path(".config/job-crawler"), resolved_home),
-        state_dir=_resolve_dir(state_dir, jc_home, "state", (environ.get("XDG_DATA_HOME") or "").strip(), Path(".local/share/job-crawler"), resolved_home),
+        config_dir=_resolve_dir(
+            config_dir,
+            jc_home,
+            "config",
+            (environ.get("XDG_CONFIG_HOME") or "").strip(),
+            Path(".config/job-crawler"),
+            resolved_home,
+        ),
+        state_dir=_resolve_dir(
+            state_dir,
+            jc_home,
+            "state",
+            (environ.get("XDG_DATA_HOME") or "").strip(),
+            Path(".local/share/job-crawler"),
+            resolved_home,
+        ),
     )
 
 
@@ -104,7 +152,12 @@ def _endpoint_origin(url: str | None) -> tuple[str, str, int] | None:
     except ValueError:
         return None
     scheme, host = p.scheme.lower(), (p.hostname or "").lower()
-    if scheme not in ("http", "https") or not host or p.username is not None or p.password is not None:
+    if (
+        scheme not in ("http", "https")
+        or not host
+        or p.username is not None
+        or p.password is not None
+    ):
         return None
     return (scheme, host, port if port is not None else (443 if scheme == "https" else 80))
 
@@ -124,40 +177,94 @@ class SecretsConfig(FrozenModel):
     telegram_chat_id: str | None = None
 
     @property
-    def has_openai(self) -> bool: return self.openai_api_key is not None
+    def has_openai(self) -> bool:
+        return self.openai_api_key is not None
+
     @property
-    def has_openrouter(self) -> bool: return self.openrouter_api_key is not None
+    def has_openrouter(self) -> bool:
+        return self.openrouter_api_key is not None
+
     @property
-    def uses_openrouter(self) -> bool: return _is_openrouter_url(self.openai_base_url) if self.openai_base_url else ("/" in (self.openai_model or ""))
+    def uses_openrouter(self) -> bool:
+        return (
+            _is_openrouter_url(self.openai_base_url)
+            if self.openai_base_url
+            else ("/" in (self.openai_model or ""))
+        )
+
     @property
-    def has_dedicated_critic(self) -> bool: return any(_clean_opt(v) is not None for v in (self.critic_model, self.critic_base_url, self.get_critic_api_key()))
+    def has_dedicated_critic(self) -> bool:
+        return any(
+            _clean_opt(v) is not None
+            for v in (self.critic_model, self.critic_base_url, self.get_critic_api_key())
+        )
+
     @property
-    def has_llm(self) -> bool: return self.effective_llm_api_key() is not None
+    def has_llm(self) -> bool:
+        return self.effective_llm_api_key() is not None
+
     @property
-    def has_jev(self) -> bool: return self.effective_jev_api_key() is not None
+    def has_jev(self) -> bool:
+        return self.effective_jev_api_key() is not None
+
     @property
-    def has_brave(self) -> bool: return self.brave_api_key is not None
+    def has_brave(self) -> bool:
+        return self.brave_api_key is not None
+
     @property
-    def has_telegram(self) -> bool: return self.telegram_bot_token is not None and bool(self.telegram_chat_id)
+    def has_telegram(self) -> bool:
+        return self.telegram_bot_token is not None and bool(self.telegram_chat_id)
+
     @property
     def critic_uses_openrouter(self) -> bool:
         if cb := _clean_opt(self.critic_base_url):
             return _is_openrouter_url(cb)
         if cm := _clean_opt(self.critic_model):
-            return True if "/" in cm else (_is_openrouter_url(self.openai_base_url) if self.openai_base_url else False)
+            return (
+                True
+                if "/" in cm
+                else (_is_openrouter_url(self.openai_base_url) if self.openai_base_url else False)
+            )
         return self.uses_openrouter
 
-    def get_openai_api_key(self) -> str | None: return self.openai_api_key.get_secret_value() if self.openai_api_key else None
-    def get_openrouter_api_key(self) -> str | None: return self.openrouter_api_key.get_secret_value() if self.openrouter_api_key else None
-    def get_critic_api_key(self) -> str | None: return self.critic_api_key.get_secret_value() if self.critic_api_key else None
-    def get_brave_api_key(self) -> str | None: return self.brave_api_key.get_secret_value() if self.brave_api_key else None
-    def get_telegram_bot_token(self) -> str | None: return self.telegram_bot_token.get_secret_value() if self.telegram_bot_token else None
-    def effective_llm_base_url(self) -> str | None: return self.openai_base_url or (OPENROUTER_BASE_URL if self.uses_openrouter else None)
-    def effective_llm_api_key(self) -> str | None: return (self.get_openrouter_api_key() or self.get_openai_api_key()) if self.uses_openrouter else self.get_openai_api_key()
-    def effective_critic_model(self) -> str: return _clean_opt(self.critic_model) or self.openai_model
-    def effective_jev_api_key(self) -> str | None: return self.get_openrouter_api_key() or (self.get_openai_api_key() if _is_openrouter_url(self.openai_base_url) else None)
-    def effective_jev_api_url(self) -> str: return self.jev_api_url or OPENROUTER_DECISIONS_URL
-    def effective_jev_model(self, profile_model: str | None = None) -> str: return self.jev_model or _clean_opt(profile_model) or DEFAULT_JEV_MODEL
+    def get_openai_api_key(self) -> str | None:
+        return self.openai_api_key.get_secret_value() if self.openai_api_key else None
+
+    def get_openrouter_api_key(self) -> str | None:
+        return self.openrouter_api_key.get_secret_value() if self.openrouter_api_key else None
+
+    def get_critic_api_key(self) -> str | None:
+        return self.critic_api_key.get_secret_value() if self.critic_api_key else None
+
+    def get_brave_api_key(self) -> str | None:
+        return self.brave_api_key.get_secret_value() if self.brave_api_key else None
+
+    def get_telegram_bot_token(self) -> str | None:
+        return self.telegram_bot_token.get_secret_value() if self.telegram_bot_token else None
+
+    def effective_llm_base_url(self) -> str | None:
+        return self.openai_base_url or (OPENROUTER_BASE_URL if self.uses_openrouter else None)
+
+    def effective_llm_api_key(self) -> str | None:
+        return (
+            (self.get_openrouter_api_key() or self.get_openai_api_key())
+            if self.uses_openrouter
+            else self.get_openai_api_key()
+        )
+
+    def effective_critic_model(self) -> str:
+        return _clean_opt(self.critic_model) or self.openai_model
+
+    def effective_jev_api_key(self) -> str | None:
+        return self.get_openrouter_api_key() or (
+            self.get_openai_api_key() if _is_openrouter_url(self.openai_base_url) else None
+        )
+
+    def effective_jev_api_url(self) -> str:
+        return self.jev_api_url or OPENROUTER_DECISIONS_URL
+
+    def effective_jev_model(self, profile_model: str | None = None) -> str:
+        return self.jev_model or _clean_opt(profile_model) or DEFAULT_JEV_MODEL
 
     def effective_critic_base_url(self) -> str | None:
         if cb := _clean_opt(self.critic_base_url):
@@ -177,9 +284,14 @@ class SecretsConfig(FrozenModel):
             if origin[0] != "https" or origin[2] != 443:
                 return None
             return _clean_opt(self.get_openrouter_api_key()) or (
-                _clean_opt(self.get_openai_api_key()) if self.uses_openrouter and origin == _endpoint_origin(self.effective_llm_base_url()) else None
+                _clean_opt(self.get_openai_api_key())
+                if self.uses_openrouter
+                and origin == _endpoint_origin(self.effective_llm_base_url())
+                else None
             )
-        if (not self.uses_openrouter or _clean_opt(self.get_openrouter_api_key()) is not None) and origin == _endpoint_origin(self.openai_base_url):
+        if (
+            not self.uses_openrouter or _clean_opt(self.get_openrouter_api_key()) is not None
+        ) and origin == _endpoint_origin(self.openai_base_url):
             return _clean_opt(self.get_openai_api_key())
         return None
 
@@ -195,7 +307,10 @@ class SecretsConfig(FrozenModel):
 
 
 def candidate_env_files(
-    paths: AppPaths | None = None, cwd: Path | None = None, env: Mapping[str, str] | None = None, home: Path | None = None,
+    paths: AppPaths | None = None,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> list[Path]:
     environ = os.environ if env is None else env
     r_home = Path.home() if home is None else home
@@ -219,14 +334,23 @@ def candidate_env_files(
 
 
 def load_secrets(
-    paths: AppPaths | None = None, cwd: Path | None = None, env: Mapping[str, str] | None = None, home: Path | None = None,
+    paths: AppPaths | None = None,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> SecretsConfig:
     environ = os.environ if env is None else env
     merged: dict[str, str] = {}
     for env_file in candidate_env_files(paths=paths, cwd=cwd, env=environ, home=home):
         try:
             if env_file.is_file():
-                merged.update({k: v for k, v in dotenv_values(env_file, interpolate=False).items() if v is not None})
+                merged.update(
+                    {
+                        k: v
+                        for k, v in dotenv_values(env_file, interpolate=False).items()
+                        if v is not None
+                    }
+                )
         except (OSError, RuntimeError, UnicodeDecodeError):
             continue
     merged.update({k: environ[k] for k in _ENV_KEYS if k in environ})
@@ -234,5 +358,9 @@ def load_secrets(
     for key in _ENV_KEYS:
         field = key.lower()
         val = _clean_opt(merged.get(key))
-        kw[field] = SecretStr(val) if (field in _SECRET_FIELDS and val is not None) else (val or DEFAULT_OPENAI_MODEL if field == "openai_model" else val)
+        kw[field] = (
+            SecretStr(val)
+            if (field in _SECRET_FIELDS and val is not None)
+            else (val or DEFAULT_OPENAI_MODEL if field == "openai_model" else val)
+        )
     return SecretsConfig(**kw)  # type: ignore[arg-type]
