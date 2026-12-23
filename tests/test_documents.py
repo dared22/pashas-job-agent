@@ -595,8 +595,90 @@ def test_render_cover_letter_pdf_and_compaction(tmp_path: Path) -> None:
     assert uncompacted_cl.page_count == 2
     compacted_cl = render_cover_letter_pdf(long_cl, tmp_path / "cl_fit.pdf", max_pages=1)
     assert compacted_cl.compacted is True
-    assert compacted_cl.compaction_steps[0] == "compact_level=1"
+    assert compacted_cl.compaction_steps[0].startswith("typographic_fit:")
+    assert compacted_cl.fill_ratio is not None and 0.0 < compacted_cl.fill_ratio <= 1.0
+    assert compacted_cl.font_size_pt is not None and compacted_cl.font_size_pt < 10.8
     assert compacted_cl.page_count == 1
+
+
+def test_rystad_cover_letter_dedupes_signature_adds_clickable_links_and_smart_quotes(tmp_path: Path) -> None:
+    from pypdf import PdfReader
+
+    cl = RenderCoverLetterData(
+        name="Pavel Gulin",
+        location="Oslo, Norway",
+        phone="+47 465 50 837",
+        email="p.gulin@icloud.com",
+        linkedin="linkedin.com/in/pavel-gulin",
+        github="github.com/dared22",
+        date_str="18.12.2026",
+        recipient_company="Rystad Energy",
+        recipient_role="Data Scientist",
+        subject_line="Application for Data Scientist",
+        salutation="",
+        paragraphs=(
+            'The project was awarded "Most Socially Beneficial Solution" among 16 teams.',
+        ),
+        sign_off="Best regards,\nPavel Gulin",
+        signature_name="Pavel Gulin",
+    )
+    cl_pdf = tmp_path / "rystad_cl.pdf"
+    res = render_cover_letter_pdf(cl, cl_pdf)
+    assert res.page_count == 1
+    assert "Application for Data Scientist" in res.extracted_text
+    assert "“Most Socially Beneficial Solution”" in res.extracted_text
+    # Candidate name appears once in header + once in signature (never duplicated in signature!)
+    assert res.extracted_text.count("Pavel Gulin") == 2
+
+    # Standalone, inline, and punctuated duplicate signatures are deduplicated both in renderer and direct Typst
+    import json
+    import typst
+    from job_crawler.documents import DEFAULT_COVER_LETTER_TEMPLATE
+    from job_crawler.documents.ats_check import extract_pdf_bytes_text
+
+    for idx, variant in enumerate(
+        (
+            "Best regards, Pavel Gulin",
+            "Best regards, Pavel Gulin.",
+            "Sincerely,\nPavel Gulin.",
+            "Med vennlig hilsen Pavel Gulin!",
+        )
+    ):
+        variant_cl = cl.model_copy(update={"sign_off": variant})
+        rendered = render_cover_letter_pdf(variant_cl, tmp_path / f"rystad_sig_{idx}.pdf")
+        assert rendered.extracted_text.count("Pavel Gulin") == 2, f"Renderer duplicated name for {variant!r}"
+
+        raw_pdf = typst.compile(
+            str(DEFAULT_COVER_LETTER_TEMPLATE),
+            root=str(DEFAULT_COVER_LETTER_TEMPLATE.parent),
+            sys_inputs={"data": json.dumps(variant_cl.model_dump(mode="json")), "compact_level": "0"},
+        )
+        raw_text, _ = extract_pdf_bytes_text(raw_pdf)
+        assert raw_text.count("Pavel Gulin") == 2, f"Typst template duplicated name for {variant!r}"
+
+    reader = PdfReader(cl_pdf)
+    uris = [
+        annot.get_object()["/A"]["/URI"]
+        for annot in (reader.pages[0].get("/Annots") or [])
+        if "/A" in annot.get_object() and "/URI" in annot.get_object()["/A"]
+    ]
+    assert "mailto:p.gulin@icloud.com" in uris
+    assert "https://linkedin.com/in/pavel-gulin" in uris
+    assert "https://github.com/dared22" in uris
+
+    # CV also renders clickable contact links and smart quotes
+    cv = _sample_cv()
+    cv_pdf = tmp_path / "polished_cv.pdf"
+    cv_res = render_cv_pdf(cv, cv_pdf)
+    assert cv_res.page_count == 1
+    cv_reader = PdfReader(cv_pdf)
+    cv_uris = [
+        annot.get_object()["/A"]["/URI"]
+        for annot in (cv_reader.pages[0].get("/Annots") or [])
+        if "/A" in annot.get_object() and "/URI" in annot.get_object()["/A"]
+    ]
+    assert any(u.startswith("mailto:") for u in cv_uris)
+    assert any("linkedin.com" in u for u in cv_uris)
 
 
 def test_renderer_error_handling_and_validation(tmp_path: Path) -> None:

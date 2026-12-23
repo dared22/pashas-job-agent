@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from job_crawler.tailor.cover_letter import build_render_cover_letter_data, generate_cover_letter
+from job_crawler.tailor.cover_letter import (
+    build_render_cover_letter_data,
+    generate_cover_letter,
+    humanize_cover_letter,
+)
 from job_crawler.tailor.critic import build_critic_client, critique_application
 from job_crawler.tailor.cv_tailor import (
     build_baseline_cv_data,
@@ -26,6 +30,7 @@ __all__ = [
     "critique_application",
     "extract_job_requirements",
     "generate_cover_letter",
+    "humanize_cover_letter",
     "generate_cv_plan",
     "generate_qa_answers",
     "match_dossier_to_requirements",

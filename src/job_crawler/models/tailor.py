@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, field_validator
 
 from job_crawler.documents.models import ATSParseCheck, KeywordCoverageReport, RenderSkillGroup
 
@@ -169,14 +169,14 @@ class TailoredCVPlan(_TailorFrozenModel):
 class TailoredCoverLetter(_TailorFrozenModel):
     """Structured cover letter body produced by the generator."""
 
-    salutation: ReqStr
+    salutation: OptStr = ""
     paragraphs: ParagraphTuple = ()
-    sign_off: OptStr = "Best regards,"
+    sign_off: OptStr = "Sincerely,"
 
     @field_validator("sign_off")
     @classmethod
     def _default_sign_off(cls, value: str) -> str:
-        return value or "Best regards,"
+        return value or "Sincerely,"
 
 
 class QAAnswer(_TailorFrozenModel):
@@ -225,6 +225,9 @@ class AdversarialCritique(_TailorFrozenModel):
     verdict: CriticVerdict
     summary: OptStr = ""
     flagged_spans: tuple[CriticFlaggedSpan, ...] = ()
+    has_unverified_company_claim: StrictBool | None = None
+    sounds_like_ai_slop: StrictBool | None = None
+    voice_matches_samples: StrictBool | None = None
 
     @field_validator("flagged_spans", mode="before")
     @classmethod

@@ -420,6 +420,7 @@ def build_render_cv_data(
             venue=pub.venue,
             date=pub.date,
             status=pub.status,
+            url=pub.url,
         )
         for pub in selected_pubs
     )
@@ -482,6 +483,7 @@ def build_render_cv_data(
             name=proj.name,
             tagline=proj.tagline,
             dates=_format_dates(proj.start_date, proj.end_date),
+            url=proj.url,
             bullets=tuple(
                 RenderBullet(
                     id=b.id,

@@ -24,13 +24,63 @@ DEFAULT_COVER_LETTER_TEMPLATE = _TEMPLATES_DIR / "clean_cover_letter.typ"
 
 _A4_HEIGHT_PT = 841.88976378
 _PT_PER_IN = 72.0
+_MM_PER_IN = 25.4
 _TARGET_FILL_MIN = 0.88
 _TARGET_FILL_MAX = 0.96
+_CL_TARGET_FILL_MIN = 0.72
+_CL_TARGET_FILL_MAX = 0.90
 
 _SVG_TRANSFORM_RE = re.compile(r"(translate|scale|matrix|rotate)\(([^)]+)\)")
 _SVG_NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 _SVG_PATH_TOKEN_RE = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 _XLINK_HREF = "{http://www.w3.org/1999/xlink}href"
+
+
+def sanitize_cover_letter_sign_off(
+    sign_off: str,
+    *names: str,
+    default_if_empty: str | None = None,
+) -> str:
+    """Strip duplicate candidate names from sign_off (standalone lines, inline tails, or punctuated)."""
+    raw = (sign_off or "").strip()
+    if not raw:
+        return default_if_empty if default_if_empty is not None else ""
+
+    clean_names = [n.strip() for n in names if n and n.strip()]
+    if not clean_names:
+        return raw
+
+    def _norm(val: str) -> str:
+        return re.sub(r"[\s,.;:!?]+", " ", val.strip()).strip().casefold()
+
+    name_norms = {_norm(n) for n in clean_names if _norm(n)}
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    while lines and _norm(lines[-1]) in name_norms:
+        lines.pop()
+
+    if lines:
+        last = lines[-1]
+        for name in clean_names:
+            inline_re = re.compile(
+                rf"(?:,\s*|\s+){re.escape(name)}[\s,.;:!?]*$",
+                re.IGNORECASE,
+            )
+            if inline_re.search(last):
+                stripped = inline_re.sub("", last).strip().rstrip(".;:!")
+                if stripped:
+                    last = stripped if stripped.endswith(",") else f"{stripped},"
+                else:
+                    last = ""
+                break
+        if last:
+            lines[-1] = last
+        else:
+            lines.pop()
+
+    cleaned = "\n".join(lines).strip()
+    if not cleaned:
+        return default_if_empty if default_if_empty is not None else ""
+    return cleaned
 
 
 @dataclass(frozen=True)
@@ -82,6 +132,53 @@ _CV_LAYOUT_PROFILES: tuple[_CVLayoutProfile, ...] = (
     _CVLayoutProfile("compact_9", 8.4, 0.42, 5.0, 3.0, 1.5, 0.38, 0.48, 2),
 )
 _DEFAULT_PROFILE_INDEX = 5
+
+
+@dataclass(frozen=True)
+class _CoverLetterLayoutProfile:
+    """Continuous typographic parameter set for rendering the Rystad-inspired cover letter."""
+
+    name: str
+    font_size_pt: float
+    leading_em: float
+    par_spacing_em: float
+    block_gap_pt: float
+    margin_y_mm: float
+    margin_x_mm: float
+    compact_level: int
+
+    @property
+    def margin_y_in(self) -> float:
+        return self.margin_y_mm / _MM_PER_IN
+
+    def to_sys_inputs(self, data_json: str) -> dict[str, str]:
+        return {
+            "data": data_json,
+            "compact_level": str(self.compact_level),
+            "font_size_pt": f"{self.font_size_pt:g}",
+            "leading_em": f"{self.leading_em:g}",
+            "par_spacing_em": f"{self.par_spacing_em:g}",
+            "block_gap_pt": f"{self.block_gap_pt:g}",
+            "margin_y_mm": f"{self.margin_y_mm:g}",
+            "margin_x_mm": f"{self.margin_x_mm:g}",
+        }
+
+
+# Strictly monotonic spectrum from Rystad flagship spacious (index 0) to tightest readable (index 10).
+_COVER_LETTER_LAYOUT_PROFILES: tuple[_CoverLetterLayoutProfile, ...] = (
+    _CoverLetterLayoutProfile("spacious_2", 11.2, 0.72, 1.15, 13.0, 26.0, 25.0, 0),
+    _CoverLetterLayoutProfile("spacious_1", 11.0, 0.69, 1.10, 12.0, 25.0, 24.5, 0),
+    _CoverLetterLayoutProfile("balanced", 10.8, 0.66, 1.05, 11.0, 24.0, 24.0, 0),
+    _CoverLetterLayoutProfile("compact_1", 10.5, 0.62, 0.98, 10.2, 22.0, 22.5, 1),
+    _CoverLetterLayoutProfile("compact_2", 10.2, 0.59, 0.92, 9.6, 20.0, 21.0, 1),
+    _CoverLetterLayoutProfile("compact_3", 9.9, 0.56, 0.86, 9.0, 18.0, 19.5, 1),
+    _CoverLetterLayoutProfile("compact_4", 9.6, 0.54, 0.80, 8.4, 16.5, 18.5, 1),
+    _CoverLetterLayoutProfile("compact_5", 9.4, 0.52, 0.76, 7.8, 15.0, 17.5, 2),
+    _CoverLetterLayoutProfile("compact_6", 9.2, 0.50, 0.72, 7.2, 14.0, 16.5, 2),
+    _CoverLetterLayoutProfile("compact_7", 9.0, 0.48, 0.68, 6.8, 13.0, 15.5, 2),
+    _CoverLetterLayoutProfile("compact_8", 8.8, 0.46, 0.64, 6.4, 12.0, 15.0, 2),
+)
+_DEFAULT_CL_PROFILE_INDEX = 2
 
 
 class DocumentRenderError(RuntimeError):
@@ -533,12 +630,17 @@ def _measure_svg_fill_ratio(svg_bytes: bytes, *, margin_y_in: float) -> float:
     return round(min(1.0, max(0.0, ratio)), 4)
 
 
-def _fill_band_penalty(fill_ratio: float) -> float:
-    """Distance outside the ideal printable fill band [0.88, 0.96] (0.0 inside the band)."""
-    if fill_ratio < _TARGET_FILL_MIN:
-        return _TARGET_FILL_MIN - fill_ratio
-    if fill_ratio > _TARGET_FILL_MAX:
-        return fill_ratio - _TARGET_FILL_MAX
+def _fill_band_penalty(
+    fill_ratio: float,
+    *,
+    min_fill: float = _TARGET_FILL_MIN,
+    max_fill: float = _TARGET_FILL_MAX,
+) -> float:
+    """Distance outside the ideal printable fill band [min_fill, max_fill] (0.0 inside the band)."""
+    if fill_ratio < min_fill:
+        return min_fill - fill_ratio
+    if fill_ratio > max_fill:
+        return fill_ratio - max_fill
     return 0.0
 
 
@@ -709,29 +811,130 @@ def render_cover_letter_pdf(
     max_pages: int = 1,
     template_path: Path | None = None,
 ) -> RenderResult:
-    """Compile a RenderCoverLetterData payload into an atomic PDF, tightening layout if over max_pages.
+    """Compile a RenderCoverLetterData payload into an atomic PDF with smooth typographic auto-fitting.
 
-    Raises DocumentRenderError (leaving any existing output untouched) if it cannot fit.
+    When max_pages == 1, binary-searches an ordered Rystad-inspired layout spectrum to keep
+    typical letters spacious and airy (~72%-90% fill) while smoothly compacting longer letters
+    onto 1 page. Raises DocumentRenderError (leaving any existing output untouched) if it cannot fit.
     """
     _validate_max_pages(max_pages)
     template = _resolve_template(template_path, DEFAULT_COVER_LETTER_TEMPLATE)
-    compaction_steps: list[str] = []
-    payload = data.model_dump(mode="json")
+    sanitized_sign_off = sanitize_cover_letter_sign_off(
+        data.sign_off,
+        data.signature_name,
+        data.name,
+    )
+    normalized_data = (
+        data
+        if sanitized_sign_off == data.sign_off
+        else data.model_copy(update={"sign_off": sanitized_sign_off})
+    )
+    data_json = json.dumps(normalized_data.model_dump(mode="json"), ensure_ascii=False)
+    compiler = _create_compiler(template)
+    profiles = _COVER_LETTER_LAYOUT_PROFILES
 
-    pdf_bytes = _compile_typst(template, payload, compact_level=0)
-    text, page_count = _inspect_pdf_bytes(pdf_bytes, template.name)
-    for next_level in (1, 2):
+    probe_cache: dict[int, tuple[int, float | None]] = {}
+
+    def _probe(idx: int) -> tuple[int, float | None]:
+        cached = probe_cache.get(idx)
+        if cached is not None:
+            return cached
+        profile = profiles[idx]
+        svg_pages = _compile_svg_pages(compiler, template.name, profile.to_sys_inputs(data_json))
+        page_count = len(svg_pages)
+        fill: float | None = None
         if page_count <= max_pages:
-            break
-        compaction_steps.append(f"compact_level={next_level}")
-        pdf_bytes = _compile_typst(template, payload, compact_level=next_level)
-        text, page_count = _inspect_pdf_bytes(pdf_bytes, template.name)
+            fill = _measure_svg_fill_ratio(
+                svg_pages[0],
+                margin_y_in=profile.margin_y_in,
+            )
+        result = (page_count, fill)
+        probe_cache[idx] = result
+        return result
+
+    if max_pages == 1:
+        lo, hi = 0, len(profiles) - 1
+        first_fit: int | None = None
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            pages, _ = _probe(mid)
+            if pages <= 1:
+                first_fit = mid
+                hi = mid - 1
+            else:
+                lo = mid + 1
+
+        if first_fit is None:
+            selected_idx = len(profiles) - 1
+        else:
+            selected_idx = first_fit
+            _, selected_fill = _probe(first_fit)
+            if selected_fill is not None and selected_fill > _CL_TARGET_FILL_MAX:
+                for cand_idx in range(first_fit + 1, min(first_fit + 3, len(profiles))):
+                    cand_pages, cand_fill = _probe(cand_idx)
+                    if cand_pages > 1 or cand_fill is None:
+                        continue
+                    if _CL_TARGET_FILL_MIN <= cand_fill <= _CL_TARGET_FILL_MAX:
+                        selected_idx = cand_idx
+                        selected_fill = cand_fill
+                        break
+                    if _fill_band_penalty(
+                        cand_fill, min_fill=_CL_TARGET_FILL_MIN, max_fill=_CL_TARGET_FILL_MAX
+                    ) < _fill_band_penalty(
+                        selected_fill, min_fill=_CL_TARGET_FILL_MIN, max_fill=_CL_TARGET_FILL_MAX
+                    ):
+                        selected_idx = cand_idx
+                        selected_fill = cand_fill
+                    if cand_fill < _CL_TARGET_FILL_MIN:
+                        break
+    else:
+        default_pages, _ = _probe(_DEFAULT_CL_PROFILE_INDEX)
+        if default_pages <= max_pages:
+            selected_idx = _DEFAULT_CL_PROFILE_INDEX
+        else:
+            lo, hi = _DEFAULT_CL_PROFILE_INDEX + 1, len(profiles) - 1
+            first_fit = None
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                pages, _ = _probe(mid)
+                if pages <= max_pages:
+                    first_fit = mid
+                    hi = mid - 1
+                else:
+                    lo = mid + 1
+            selected_idx = first_fit if first_fit is not None else len(profiles) - 1
+
+    profile = profiles[selected_idx]
+    pdf_bytes = _compile_pdf_bytes(compiler, template.name, profile.to_sys_inputs(data_json))
+    text, pdf_page_count = _inspect_pdf_bytes(pdf_bytes, template.name)
+
+    while pdf_page_count > max_pages and selected_idx + 1 < len(profiles):
+        selected_idx += 1
+        profile = profiles[selected_idx]
+        pdf_bytes = _compile_pdf_bytes(compiler, template.name, profile.to_sys_inputs(data_json))
+        text, pdf_page_count = _inspect_pdf_bytes(pdf_bytes, template.name)
+
+    final_fill: float | None = None
+    if pdf_page_count <= max_pages:
+        cached = probe_cache.get(selected_idx)
+        if cached is not None and cached[1] is not None:
+            final_fill = cached[1]
+        else:
+            _, final_fill = _probe(selected_idx)
+
+    compaction_steps: list[str] = []
+    if selected_idx > _DEFAULT_CL_PROFILE_INDEX:
+        compaction_steps.append(
+            f"typographic_fit:{profile.name}(font={profile.font_size_pt:g}pt,leading={profile.leading_em:g}em)"
+        )
 
     return _finalize(
         Path(output_pdf_path),
         pdf_bytes,
         extracted_text=text,
-        page_count=page_count,
+        page_count=pdf_page_count,
         max_pages=max_pages,
         compaction_steps=compaction_steps,
+        fill_ratio=final_fill,
+        font_size_pt=profile.font_size_pt,
     )

@@ -27,7 +27,11 @@ from job_crawler.models.tailor import (
     TailoredCVPlan,
     VerificationReport,
 )
-from job_crawler.tailor.cover_letter import build_render_cover_letter_data, generate_cover_letter
+from job_crawler.tailor.cover_letter import (
+    build_render_cover_letter_data,
+    generate_cover_letter,
+    humanize_cover_letter,
+)
 from job_crawler.tailor.critic import critique_application
 from job_crawler.tailor.cv_tailor import (
     build_baseline_cv_data,
@@ -39,7 +43,10 @@ from job_crawler.tailor.matcher import match_dossier_to_requirements
 from job_crawler.tailor.packet import write_application_packet
 from job_crawler.tailor.qa_filler import generate_qa_answers
 from job_crawler.tailor.requirements import extract_job_requirements
-from job_crawler.tailor.verifier import verify_tailored_content
+from job_crawler.tailor.verifier import (
+    verify_humanizer_fact_preservation,
+    verify_tailored_content,
+)
 from job_crawler.tracker.store import ApplicationStore
 
 
@@ -147,6 +154,18 @@ def _build_revision_feedback(
                 letter_lines.append(line)
             else:
                 cv_lines.append(line)
+        if critique.has_unverified_company_claim is True:
+            letter_lines.append(
+                "- [critic/unverified_company_claim] Remove any company fact or metric not explicitly stated in the posting."
+            )
+        if critique.sounds_like_ai_slop is True:
+            letter_lines.append(
+                "- [critic/ai_slop] Strip remaining AI tells (colon aphorisms, staging contrasts, hype phrasing, uniform sentence cadence)."
+            )
+        if critique.voice_matches_samples is False:
+            letter_lines.append(
+                "- [critic/voice_mismatch] Rewrite in the calm, plain declarative Nordic engineering voice of <voice_samples>."
+            )
         if not critique.flagged_spans and critique.summary:
             cv_lines.append(f"- [critic] {critique.summary}")
             letter_lines.append(f"- [critic] {critique.summary}")
@@ -178,14 +197,15 @@ def tailor_application_packet(
     tracker_store: ApplicationStore | None = None,
     max_rounds: int = 3,
     enable_critic: bool = True,
+    enable_humanizer: bool = True,
     now: datetime | None = None,
 ) -> ApplicationPacketResult:
-    """Run the bounded Generator -> Verifier -> Typst -> ATS -> Critic GAN loop and write packet."""
+    """Run the bounded Generator -> Humanizer -> Verifier -> Typst -> ATS -> Critic GAN loop and write packet."""
     if isinstance(max_rounds, bool) or not isinstance(max_rounds, int) or max_rounds < 1:
         raise ValueError("max_rounds must be a positive integer")
 
     ts = ensure_utc(now)
-    date_str = ts.strftime("%B %d, %Y")
+    date_str = ts.strftime("%d.%m.%Y")
 
     reqs: JobRequirements = extract_job_requirements(snapshot, llm_client)
     match_report = match_dossier_to_requirements(dossier, reqs)
@@ -227,19 +247,79 @@ def tailor_application_packet(
                 plan,
                 fallback_project_ids=fallback_project_ids,
             )
-            letter = generate_cover_letter(
+            draft_letter = generate_cover_letter(
                 dossier,
                 snapshot,
                 reqs,
                 match_report,
                 llm_client,
                 feedback=letter_feedback,
+                current_date=date_str,
             )
+            letter = draft_letter
+            used_humanizer = False
+            draft_check: VerificationReport | None = None
+            # Gate Stage 2 humanizer on critic verification so uncritiqued rewrites are
+            # never published without an explicit passing critique.
+            if enable_humanizer and enable_critic:
+                draft_check = verify_tailored_content(
+                    dossier,
+                    plan,
+                    cv_data,
+                    draft_letter,
+                    snapshot=snapshot,
+                )
+                draft_cl_issues = tuple(
+                    i for i in draft_check.issues if i.location.startswith("cover_letter")
+                )
+                try:
+                    polished = humanize_cover_letter(
+                        dossier,
+                        snapshot,
+                        reqs,
+                        draft_letter,
+                        llm_client,
+                        feedback=letter_feedback,
+                        verifier_issues=draft_cl_issues,
+                        true_gaps=match_report.true_gaps,
+                    )
+                except LLMError:
+                    polished = None
+                if polished is not None:
+                    polished_check = verify_tailored_content(
+                        dossier,
+                        plan,
+                        cv_data,
+                        polished,
+                        snapshot=snapshot,
+                    )
+                    draft_cl_errors = sum(
+                        1
+                        for i in draft_check.issues
+                        if i.severity == "error" and i.location.startswith("cover_letter")
+                    )
+                    polished_cl_errors = sum(
+                        1
+                        for i in polished_check.issues
+                        if i.severity == "error" and i.location.startswith("cover_letter")
+                    )
+                    fact_drift_issues = verify_humanizer_fact_preservation(
+                        draft_letter,
+                        polished,
+                        dossier,
+                        match_report,
+                        snapshot=snapshot,
+                    )
+                    if polished_cl_errors <= draft_cl_errors and not fact_drift_issues:
+                        letter = polished
+                        used_humanizer = True
+
             letter_data = build_render_cover_letter_data(
                 dossier,
                 snapshot,
                 letter,
                 date_str=date_str,
+                posting_language=reqs.posting_language,
             )
 
             verification = verify_tailored_content(
@@ -318,6 +398,7 @@ def tailor_application_packet(
                             snapshot,
                             dossier.style.voice_samples,
                             critic_client,
+                            reqs=reqs,
                         )
                     except LLMError:
                         dedicated_critic_failed = True
@@ -329,6 +410,7 @@ def tailor_application_packet(
                             snapshot,
                             dossier.style.voice_samples,
                             llm_client,
+                            reqs=reqs,
                         )
                     except LLMError:
                         critic_unavailable = True
@@ -343,14 +425,43 @@ def tailor_application_packet(
             rounds.append(round_record)
 
             if verification.passed:
-                candidate = _RoundCandidate(
-                    round_record=round_record,
-                    plan=plan,
-                    cv_pdf_bytes=round_cv_pdf.read_bytes(),
-                    cover_letter_pdf_bytes=round_letter_pdf.read_bytes(),
-                )
-                if best_candidate is None or _candidate_rank(round_record) > _candidate_rank(best_candidate.round_record):
-                    best_candidate = candidate
+                publish_letter_bytes: bytes | None = round_letter_pdf.read_bytes()
+                publish_record = round_record
+                # Never retain an unapproved humanized rewrite as a publishable candidate:
+                # if critic did not explicitly pass, fall back to the verified Stage 1 draft PDF.
+                if used_humanizer and not (critique is not None and critique.verdict == "pass"):
+                    publish_letter_bytes = None
+                    if draft_check is not None and draft_check.passed:
+                        fallback_letter_data = build_render_cover_letter_data(
+                            dossier,
+                            snapshot,
+                            draft_letter,
+                            date_str=date_str,
+                            posting_language=reqs.posting_language,
+                        )
+                        fallback_letter_pdf = tmp_dir / f"round_{round_num}_draft_cover_letter.pdf"
+                        try:
+                            render_cover_letter_pdf(
+                                fallback_letter_data,
+                                fallback_letter_pdf,
+                                max_pages=1,
+                            )
+                            publish_letter_bytes = fallback_letter_pdf.read_bytes()
+                            publish_record = round_record.model_copy(
+                                update={"verification": draft_check}
+                            )
+                        except DocumentRenderError:
+                            publish_letter_bytes = None
+
+                if publish_letter_bytes is not None:
+                    candidate = _RoundCandidate(
+                        round_record=publish_record,
+                        plan=plan,
+                        cv_pdf_bytes=round_cv_pdf.read_bytes(),
+                        cover_letter_pdf_bytes=publish_letter_bytes,
+                    )
+                    if best_candidate is None or _candidate_rank(publish_record) > _candidate_rank(best_candidate.round_record):
+                        best_candidate = candidate
 
             if verification.passed and ats_parse.passed:
                 if not enable_critic or critic_unavailable:
